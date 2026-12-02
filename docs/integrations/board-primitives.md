@@ -7,8 +7,8 @@
 - **Intended integration target:** `board-v1.1` (then `beta`, following the branch's usual merge path)
 - **Last updated:** 2026-12-01
 - **Owning feature branch/ref:** `feat/board-primitives`
-- **Latest immutable recovery checkpoint:** see `git log feat/board-primitives`
-- **Feature implementation commit(s):** see `git log 63f3f4f..feat/board-primitives`
+- **Latest immutable recovery checkpoint:** `1fb9728` (implementation, tests and docs; a later dossier-only commit may follow)
+- **Feature implementation commit(s):** `1fb9728`
 - **Inspiration / canonical references:** operator request: "a bounty board left item that allows me to view the primitives, that way I can see the primitives / see what we can push on, and then the ledger/reports are just what is immediately impactful that I can submit." Coordinator follow-up: the user sees "primitive", never "dormant" or "gadget".
 
 ## Intent
@@ -46,4 +46,4 @@ Unchanged: ledger and MapStore data (nothing is written), `/api/data`, `/api/map
 
 ## Decision record
 
-- 2026-12-01: created on `feat/board-primitives` from `63f3f4f`; Primitives view, `/api/primitives`, Findings default and labels implemented.
+- 2026-12-01: created on `feat/board-primitives` from `63f3f4f`; Primitives view, `/api/primitives`, Findings default and labels implemented in `1fb9728`. Resume point: operator review, then merge into `board-v1.1` and restart the service.
