@@ -1,6 +1,6 @@
 # Primitives view and Findings default integration dossier
 
-- **Status:** feature, review-ready (not merged, not pushed, service not restarted)
+- **Status:** accepted; merged into `beta` (local `board-v1.1`) on 2026-12-01 and retired from the target in the merge commit
 - **Owner:** Bounty Board maintainers
 - **Branch:** `feat/board-primitives`
 - **Base commit:** `63f3f4f` (local `board-v1.1` tip, which the live `bounty-board.service` runs). `origin/beta` has since moved to `a614046` (user preferences); not merged here.
@@ -31,7 +31,8 @@ Unchanged: ledger and MapStore data (nothing is written), `/api/data`, `/api/map
 - `npm test` (2026-12-01, `CHROME_BIN=~/.local/bin/google-chrome`): branch 294 tests, 287 pass, 7 fail. Base `63f3f4f` (unmodified `git archive`): 285 tests, 278 pass, the same 7 fail (`artifact-uploads` upload/cancel, 6 in `collaboration-recovery-blockers`; see `BUGFIXES.md`).
 - `python3 -W error::ResourceWarning tests/safe_suite.py`: branch 941 tests, failures 4, errors 1, skipped 23; base 926 tests, failures 2, errors 1, skipped 23. Every branch failure also fails on the base (deterministic: `test_config...explicit_acknowledgement`, `test_collaboration_api...fixture_publication`; load-dependent, reproduced on the base alone: `test_terminal_ports...per_ip_cap`, `test_report_retention_capacity...other_process_publication`). All 15 new tests pass.
 - Manual (real `~/Shared`, second instance on 127.0.0.1:9123 from this worktree, no `--bbh`, `--live-edit`, uploads, collaboration or autosave, scratch `--state-dir`): `/api/primitives` 669 primitives in 30 programs and 81 lanes in about 0.2 s, 613 shown by default, 56 archived/superseded hidden; Ready 58, Deferred 119, Watch 271, Other 2, Not recorded 163; 100 with a ledger source FID, 2 with a promotion record; `nord-security` alias counted once as `nord-security-mbb`; POST and cross-site GET refused (403); no page errors or non-GET requests. Findings: abercrombie/web 2 confirmed shown (Primitive 9, Unconfirmed 1, Archived 7 behind toggles), epicgames/web 6 (Primitive 16, Unproven 4, Unconfirmed 1, Archived 6), iciparisxl/web 1 (the `confirmed` + `DORMANT_ACTIVE` finding), klaviyo/web none ("No confirmed findings in this lane."); "dormant" never shown. No new SQLite side files under `~/Shared`; instance stopped.
-- Independent review: none yet.
+- Independent review: coordinator review of the diff (endpoint bounds, route wiring, label mapping) before merge; no defects found.
+- Integration on `origin/beta` `a614046` (user preferences): conflicts in `static/app.js` (state init, change handler) and `package.json` (test list union). "Show primitives, unproven and unconfirmed" now persists like "Show archived": `bounty-board-show-unconfirmed` added to the preference allowlists (`user_preferences.py`, `static/modules/user-preferences.js`, `static/tests/preference-write-check.cjs`) and rehydrated on `board-preferences-ready`. The primitives browser tests now accept preference saves only (`assertPreferencesOnly`) instead of no writes. Merge result: `npm test` 327 tests, 320 pass, 7 fail (the same artifact-uploads and 6 collaboration-recovery-blockers failures as the base); `tests/safe_suite.py` 956 tests, failures 5, errors 1: the known base failures plus `test_terminal_service` hardening timing tests, which also fail intermittently on an unmodified `origin/beta` (`test_stalled_viewer_is_dropped` failed 1 of 2 isolated runs there; see `BUGFIXES.md`).
 
 ## Blockers and deferred work
 
@@ -47,3 +48,4 @@ Unchanged: ledger and MapStore data (nothing is written), `/api/data`, `/api/map
 ## Decision record
 
 - 2026-12-01: created on `feat/board-primitives` from `63f3f4f`; Primitives view, `/api/primitives`, Findings default and labels implemented in `1fb9728`. Resume point: operator review, then merge into `board-v1.1` and restart the service.
+- 2026-12-01: accepted. Merged `--no-ff` onto `origin/beta` `a614046` with the integration changes above, pushed to `beta`, live service restarted from the main checkout. Deferred (not blocking): rename of the lane "Gadgets" tab, pending operator choice. Dossier removed from the target in the merge commit.
