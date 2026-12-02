@@ -65,7 +65,8 @@ def make_root(root):
     root = Path(root)
     # ---- acme-demo/web ----
     acme = [
-        entry('Ready redirect primitive', 'redirect/_surface/ready/index.md', ts='2026-11-30T10:00:00Z', surface='open-redirect'),
+        entry('Ready redirect primitive', 'redirect/_surface/ready/index.md', ts='2026-11-30T10:00:00Z', surface='open-redirect',
+              tags=('gadget', 'close-to-bug')),
         entry('Residual oracle primitive', 'xss/_surface/oracle/index.md', ts='2026-11-29T10:00:00Z', tags=('gadget', 'residual')),
         entry('Archived primitive', 'xss/_surface/archived/index.md', ts='2026-11-28T10:00:00Z', status='archived'),
         entry('Superseded primitive', 'xss/_surface/superseded/index.md', ts='2026-11-27T10:00:00Z',
