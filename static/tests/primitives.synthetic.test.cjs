@@ -220,6 +220,10 @@ test('findings ledger lists confirmed findings by default; primitives, unproven 
     // A finding opened by link (search, dashboard, report) is shown even when hidden by default.
     await page.goto(origin + '/#/programs/web_bounty%2Facme-demo/web/findings/A02');
     await page.locator('tr[data-finding-id="A02"].highlight').waitFor({timeout: 10000});
+    // An archived finding opened by link (a primitive's source FID) is shown too, without "Show archived".
+    await page.goto(origin + '/#/programs/web_bounty%2Facme-demo/web/findings/A04');
+    await page.locator('tr[data-finding-id="A04"].highlight').waitFor({timeout: 10000});
+    assert.equal(await page.getByLabel('Show archived').isChecked(), false);
 
     assertPreferencesOnly(writes, origin, []);   // display only: no ledger writes
     assert.deepEqual(errors, []);

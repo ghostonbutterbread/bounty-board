@@ -159,8 +159,9 @@
   // or "Unproven". Display only: no ledger value changes. Dashboard counts are unchanged.
   const FG = window.BoardFindingGroups;
   const statusText = finding => FG.statusLabel(finding);
-  // A finding the user navigated to (search, dashboard, report link) always shows.
-  const ledgerShown = finding => {const group=FG.ledgerGroup(finding);return group==='archived' ? state.showArchived : group==='confirmed' || state.showUnconfirmed || (finding?.id!=null && String(finding.id)===state.highlight);};
+  // A finding the user navigated to (search, dashboard, report link, a primitive's
+  // source link) always shows, archived ones included.
+  const ledgerShown = finding => {if(finding?.id!=null && String(finding.id)===state.highlight)return true;const group=FG.ledgerGroup(finding);return group==='archived' ? state.showArchived : group==='confirmed' || state.showUnconfirmed;};
   const unconfirmedToggle = counts => `<label class="archive-toggle"><input type="checkbox" data-show-unconfirmed ${state.showUnconfirmed?'checked':''}><span>${esc(FG.toggleText(counts))}</span>${FG.HIDDEN.filter(g=>counts[g]).map(g=>`<span class="badge outline" data-hidden-count="${g}">${esc(FG.BADGES[g])} ${counts[g]}</span>`).join('')}</label>`;
   // Hook for finding-actions pickers: a badge wrapped in a button when the module is loaded.
   const pickButton = (kind, label, inner) => window.BoardFindingActions ? `<button type="button" class="pick-trigger" data-${kind}-pick aria-haspopup="menu" aria-expanded="false" aria-label="${esc(label)}">${inner}</button>` : inner;
