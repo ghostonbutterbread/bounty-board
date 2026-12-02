@@ -1,0 +1,231 @@
+'use strict';
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const {spawn} = require('node:child_process');
+const {chromium} = require('playwright');
+const {assertPreferencesOnly} = require('./preference-write-check.cjs');
+
+// Synthetic backend (tests/primitives_browser_fixture.py, data from tests/primitives_fixture.py) and browser.
+// SHOT_DIR (optional) receives light and phone screenshots of synthetic data.
+async function start() {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bpv-'));
+  const root = path.join(base, 'root');
+  fs.mkdirSync(root);
+  const repo = path.resolve(__dirname, '../..');
+  const child = spawn('python3', ['-u', 'tests/primitives_browser_fixture.py', root], {cwd: repo, env: {...process.env, PYTHONPATH: repo}, stdio: ['ignore', 'pipe', 'inherit']});
+  const port = await new Promise((resolve, reject) => {child.once('error', reject); child.once('exit', code => reject(new Error(`fixture exited ${code}`))); child.stdout.once('data', d => resolve(Number(String(d).trim())));});
+  const browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
+  return {child, browser, origin: `http://127.0.0.1:${port}`};
+}
+async function newPage(browser, origin, init) {
+  const context = await browser.newContext({viewport: {width: 1360, height: 1000}});
+  if (init) await context.addInitScript(init);
+  const page = await context.newPage();
+  const errors = [], outside = [], writes = [];
+  page.on('pageerror', e => errors.push(String(e)));
+  // Only Board preference saves (POST /api/user-preferences) may leave the page; checked by assertPreferencesOnly.
+  page.on('request', r => { if (!['GET', 'HEAD'].includes(r.method())) writes.push({method: r.method(), url: r.url(), body: r.postData()}); });
+  await page.route('**/*', route => { const u = new URL(route.request().url()); if (u.hostname === '127.0.0.1') return route.continue(); outside.push(u.hostname); return route.abort(); });
+  return {page, errors, outside, writes};
+}
+
+test('primitives view: sidebar item, cross-program rows, hidden by default, filters, detail, read-only', async () => {
+  const {child, browser, origin} = await start();
+  try {
+    const {page, errors, outside, writes} = await newPage(browser, origin);
+    const shots = process.env.SHOT_DIR;
+    if (shots) fs.mkdirSync(shots, {recursive: true});
+    const shot = async name => { if (shots) await page.screenshot({path: path.join(shots, name), fullPage: true}); };
+    await page.goto(origin + '/#/dashboard');
+    const nav = page.locator('.sidebar a[data-view="primitives"]');
+    await nav.waitFor({timeout: 20000});
+    assert.equal(await nav.getAttribute('href'), '#/primitives');
+    // The item sits after Submissions and before Recon intel in the Workspace navigation.
+    assert.deepEqual(await page.locator('.sidebar .nav:not(.nav-foot) a[data-view]').evaluateAll(as => as.map(a => a.dataset.view)),
+      ['dashboard', 'recent', 'submissions', 'primitives', 'recon', 'program']);
+    await nav.click();
+    await page.waitForFunction(() => location.hash === '#/primitives');
+    const host = page.locator('#primitives-host');
+    await host.locator('[data-pv-state="loaded"]').waitFor({timeout: 20000});
+    assert.equal(await page.locator('#breadcrumb').innerText(), 'Primitives');
+    assert.equal(await page.title(), 'Primitives · Bounty Board');
+    assert.equal(await nav.getAttribute('aria-current'), 'page');
+
+    // Every program and lane, each primitive once; archived and superseded hidden behind the toggle.
+    const rows = host.locator('[data-pv-row]');
+    assert.equal(await rows.count(), 12);
+    assert.equal(await host.locator('[data-pv-count]').innerText(), '12 of 12');
+    assert.equal(await host.locator('[data-pv-hidden-count]').innerText(), 'Hidden 2');
+    const text = await host.innerText();
+    for (const title of ['Ready redirect primitive', 'API watch primitive', 'Globex upload primitive', 'APK exported activity primitive', 'Duplicate path new title'])
+      assert.match(text, new RegExp(title));
+    for (const title of ['Archived primitive', 'Superseded primitive', 'Duplicate path old title', 'Dropped gadget tag', 'Not a gadget', 'Campaign gadget', 'Unknown lane gadget'])
+      assert.doesNotMatch(text, new RegExp(title));
+    assert.equal((text.match(/Duplicate path/g) || []).length, 1);
+    assert.doesNotMatch(text, /acme-alias/);
+    assert.doesNotMatch(text, /\bgadgets?\b/i); // user-facing text says "primitive"
+    assert.match(await host.locator('[data-pv-warnings]').innerText(), /web_bounty\/broken-demo \/ web/);
+
+    // A full row: program and lane, title, surface, class, grants, still needs, chain, promotion, source, age.
+    const ready = rows.filter({hasText: 'Ready redirect primitive'});
+    assert.equal(await ready.locator('.pv-where').innerText(), 'acme-demo / web');
+    assert.equal(await ready.locator('.pv-where').getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/gadgets');
+    assert.equal(await ready.locator('.pv-surface').innerText(), 'open-redirect');
+    assert.equal(await ready.locator('[data-pv-chain]').first().innerText(), 'Ready');
+    assert.match(await ready.locator('[data-pv-field="grants"]').innerText(), /Grants\s+navigation of the victim/);
+    assert.match(await ready.locator('[data-pv-field="requires"]').innerText(), /Still needs\s+a victim who follows/);
+    assert.match(await ready.locator('[data-pv-field="chain_watch"]').innerText(), /Chain watch\s+any token-in-fragment/);
+    assert.equal(await ready.locator('[data-pv-field="tried"] li').count(), 2);
+    assert.match(await ready.locator('[data-pv-field="untried"]').innerText(), /unicode dot host/);
+    assert.match(await ready.locator('[data-pv-field="blocked"]').innerText(), /needs a second account/);
+    assert.equal(await ready.locator('a[data-pv-source]').innerText(), 'A01');
+    assert.equal(await ready.locator('a[data-pv-source]').getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/findings/A01');
+    assert.match(await ready.locator('time.pv-age').getAttribute('datetime'), /^2026-11-30T10:00:00Z$/);
+    const residual = rows.filter({hasText: 'Residual oracle primitive'});
+    assert.equal(await residual.locator('.pv-class').innerText(), 'oracle');
+    assert.equal(await residual.locator('[data-pv-field="tried"]').count(), 0); // no promotion record: nothing extra
+    assert.equal(await residual.locator('[data-pv-chain]').first().innerText(), 'Deferred');
+    assert.match(await rows.filter({hasText: 'Other chain primitive'}).locator('[data-pv-chain]').first().innerText(), /Chain: d19-filed/);
+    assert.match(await rows.filter({hasText: 'No path primitive'}).innerText(), /No body recorded/);
+
+    // Hostile strings stay inert.
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    assert.match(text, /<img src=x onerror=/);
+    await shot('primitives-light.png');
+
+    // Hidden toggle (kept in the link) shows archived and superseded entries, marked.
+    await host.locator('[data-pv-hidden-toggle]').check();
+    await page.waitForFunction(() => location.hash === '#/primitives?hidden=show');
+    assert.equal(await rows.count(), 14);
+    assert.equal(await host.locator('[data-pv-hidden]').count(), 2);
+    await host.locator('[data-pv-hidden-toggle]').uncheck();
+    assert.equal(await rows.count(), 12);
+
+    // Filters: program, surface, class, chain status (chips too) and text, with counts and links.
+    for (const facet of ['program', 'surface', 'class', 'chain'])  // nothing is preselected
+      assert.equal(await host.locator(`select[data-pv-facet="${facet}"]`).inputValue(), '', facet);
+    await host.locator('select[data-pv-facet="class"]').selectOption('-');  // "(none)": no residual class recorded
+    await page.waitForFunction(() => location.hash === '#/primitives?class=-');
+    assert.equal(await rows.count(), 10);
+    await host.locator('select[data-pv-facet="class"]').selectOption('');
+    await host.locator('select[data-pv-facet="program"]').selectOption('web_bounty/globex-demo');
+    assert.equal(await rows.count(), 2);
+    await page.waitForFunction(() => location.hash === '#/primitives?program=web_bounty%2Fglobex-demo');
+    await host.locator('[data-pv-clear]').first().click();
+    assert.equal(await rows.count(), 12);
+    await host.locator('select[data-pv-facet="surface"]').selectOption('intent');
+    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['APK exported activity primitive']);
+    await host.locator('select[data-pv-facet="surface"]').selectOption('');
+    await host.locator('select[data-pv-facet="class"]').selectOption('oracle');
+    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Residual oracle primitive']);
+    await host.locator('select[data-pv-facet="class"]').selectOption('');
+    await host.locator('[data-pv-chain-chip="ready"]').click();
+    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Ready redirect primitive']);
+    assert.equal(await host.locator('select[data-pv-facet="chain"]').inputValue(), 'ready');
+    await host.locator('[data-pv-chain-chip="ready"]').click();
+    assert.equal(await rows.count(), 12);
+    await host.locator('#pv-search').fill('svg cdn');
+    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Globex upload primitive']);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'pv-search'); // typing keeps focus
+    await page.waitForFunction(() => location.hash === '#/primitives?q=svg+cdn');
+    await page.reload();
+    await host.locator('[data-pv-state="loaded"]').waitFor({timeout: 20000});
+    assert.equal(await rows.count(), 1);
+    assert.equal(await host.locator('#pv-search').inputValue(), 'svg cdn');
+    await host.locator('#pv-search').fill('');
+    assert.equal(await rows.count(), 12);
+
+    // A row opens the existing MapStore detail (GET /api/map-observation), shown as inert text.
+    await ready.locator('[data-pv-open]').click();
+    const detail = ready.locator('[data-pv-detail]');
+    await detail.locator('pre.observation-body').waitFor({timeout: 10000});
+    assert.equal(await ready.locator('[data-pv-open]').getAttribute('aria-expanded'), 'true');
+    assert.match(await detail.locator('pre.observation-body').innerText(), /Capability:\n- grants: navigation of the victim/);
+    await rows.filter({hasText: 'hostile title'}).locator('[data-pv-open]').click();
+    const hostile = rows.filter({hasText: 'hostile title'}).locator('pre.observation-body');
+    await hostile.waitFor({timeout: 10000});
+    assert.match(await hostile.innerText(), /<script>window.__pwned=2<\/script>/);
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    await ready.locator('[data-pv-open]').click();
+    assert.equal(await detail.isHidden(), true);
+
+    // The source FID opens the ledger finding.
+    await ready.locator('a[data-pv-source]').click();
+    await page.locator('tr[data-finding-id="A01"].highlight').waitFor({timeout: 10000});
+    assert.match(await page.evaluate(() => location.hash), /^#\/programs\/web_bounty%2Facme-demo\/web\/findings/);
+
+    // Phone: no horizontal overflow.
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto(origin + '/#/primitives');
+    await host.locator('[data-pv-state="loaded"]').waitFor({timeout: 20000});
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone layout overflows');
+    await shot('primitives-phone.png');
+
+    assertPreferencesOnly(writes, origin, []);   // read-only: preference saves at most
+    assert.deepEqual(errors, []);
+    assert.deepEqual(outside, []);
+  } finally {
+    await browser.close();
+    child.kill();
+  }
+});
+
+test('findings ledger lists confirmed findings by default; primitives, unproven and archived behind toggles', async () => {
+  const {child, browser, origin} = await start();
+  try {
+    const {page, errors, outside, writes} = await newPage(browser, origin);
+    await page.goto(origin + '/#/programs/web_bounty%2Facme-demo/web/findings');
+    const table = page.locator('.ledger-table');
+    await table.waitFor({timeout: 20000});
+    const ids = () => page.locator('.ledger-table tbody tr').evaluateAll(trs => trs.map(tr => tr.dataset.findingId));
+    // A06 is confirmed by status despite a DORMANT_ACTIVE tier; A07 has a CONFIRMED tier.
+    assert.deepEqual(await ids(), ['A01', 'A06', 'A07']);
+    const toggle = page.locator('label.archive-toggle:has([data-show-unconfirmed])');
+    assert.match(await toggle.innerText(), /Show primitives, unproven and unconfirmed\s*Primitive 1\s*Unproven 1\s*Unconfirmed 1/);
+    assert.equal(await page.locator('[data-archived-count]').innerText(), 'Archived 1');
+    assert.equal(await page.locator('.filters .result-count').innerText(), '3 of 3');
+    assert.doesNotMatch(await page.locator('#app').innerText(), /dormant/i);
+
+    await page.locator('[data-show-unconfirmed]').check();
+    assert.deepEqual(await ids(), ['A01', 'A02', 'A03', 'A05', 'A06', 'A07']);
+    // Display labels replace "dormant" in the status column (stored values are unchanged).
+    const status = id => page.locator(`tr[data-finding-id="${id}"] select[data-metadata="status"]`);
+    assert.equal(await status('A02').locator('option:checked').innerText(), 'Primitive');
+    assert.equal(await status('A02').inputValue(), 'dormant');
+    assert.equal(await status('A03').locator('option:checked').innerText(), 'Unproven');
+    assert.equal(await status('A05').locator('option:checked').innerText(), 'raw');
+    assert.doesNotMatch(await page.locator('.ledger-table').innerText(), /dormant/i);
+    // The Status filter offers the same labels.
+    await page.locator('.filter-trigger[data-filter="status"]').click();
+    const values = await page.locator('.filter-popover .option span:nth-of-type(1)').allInnerTexts();
+    assert.ok(values.includes('Primitive') && values.includes('Unproven') && !values.some(v => /dormant/i.test(v)), values.join(','));
+    await page.locator('.filter-popover .option', {hasText: 'Unproven'}).locator('input').check();
+    await page.locator('.filter-popover [data-filter-done]').click();
+    assert.deepEqual(await ids(), ['A03']);
+    await page.locator('[data-clear-filters]').first().click();
+
+    // The choice persists like "Show archived"; archived stays behind its own toggle.
+    await page.reload();
+    await table.waitFor({timeout: 20000});
+    assert.deepEqual(await ids(), ['A01', 'A02', 'A03', 'A05', 'A06', 'A07']);
+    await page.getByLabel('Show archived').check();
+    assert.ok((await ids()).includes('A04'));
+    await page.getByLabel('Show archived').uncheck();
+    await page.locator('[data-show-unconfirmed]').uncheck();
+    assert.deepEqual(await ids(), ['A01', 'A06', 'A07']);
+
+    // A finding opened by link (search, dashboard, report) is shown even when hidden by default.
+    await page.goto(origin + '/#/programs/web_bounty%2Facme-demo/web/findings/A02');
+    await page.locator('tr[data-finding-id="A02"].highlight').waitFor({timeout: 10000});
+
+    assertPreferencesOnly(writes, origin, []);   // display only: no ledger writes
+    assert.deepEqual(errors, []);
+    assert.deepEqual(outside, []);
+  } finally {
+    await browser.close();
+    child.kill();
+  }
+});

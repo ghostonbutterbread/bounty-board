@@ -1,6 +1,6 @@
 // Distinguish bounded UI preference writes from any source/report write.
 const assert = require('node:assert/strict');
-const allowed = new Set(['bounty-board-theme','bounty-board-show-archived','bounty-board-sidebar-collapsed',
+const allowed = new Set(['bounty-board-theme','bounty-board-show-archived','bounty-board-show-unconfirmed','bounty-board-sidebar-collapsed',
   'bounty-board-finding-sort','bounty-board-dashboard-work','bounty-board-class-group',
   'bounty-board-report-list-hide-na','bounty-board-report-list-open','bounty-board-recent-programs',
   'bounty-board-last-program','bounty-board-recent-panel-show-na',

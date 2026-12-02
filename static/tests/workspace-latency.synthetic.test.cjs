@@ -16,6 +16,9 @@ for (const source of ['map_entries','coverage']) test(`selected lane works while
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(new Error(`fixture exited ${code}`)));child.stdout.once('data',data=>resolve(Number(String(data).trim())));});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     const alphaGate=new Promise(resolve=>{releaseAlpha=resolve;});
     await page.route('**/api/lane?*',async route=>{
@@ -66,6 +69,7 @@ test('changing programs while another selection is held keeps the newer selectio
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exited ${code}`)));child.stdout.once('data',data=>resolve(Number(String(data).trim())));});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     await page.goto(`http://127.0.0.1:${port}`);
     await page.getByRole('button',{name:'Open workspace'}).click();

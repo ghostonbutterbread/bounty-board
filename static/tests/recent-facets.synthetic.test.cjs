@@ -164,7 +164,7 @@ test('A pill edit keeps the row in place as "No longer matches" across polls unt
 
 test('Submissions lists submitted, valid and duplicate reports as Recent rows; Duplicate filter; empty states; kept rows',{timeout:150000},()=>withBoard('writer',async({page,url,finding})=>{
   const nav=page.locator('.nav a[data-view]');
-  assert.deepEqual(await nav.evaluateAll(as=>as.map(a=>a.dataset.view)),['dashboard','recent','submissions','recon','program','settings']);
+  assert.deepEqual(await nav.evaluateAll(as=>as.map(a=>a.dataset.view)),['dashboard','recent','submissions','primitives','recon','program','settings']); // Primitives: feat/board-primitives
   await page.locator('.nav a[data-view="submissions"]').click();
   await page.locator('.recent-table tr[data-recent-row]').first().waitFor();
   assert.equal(await page.title(),'Submissions · Bounty Board');

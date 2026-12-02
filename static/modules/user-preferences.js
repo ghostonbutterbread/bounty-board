@@ -4,7 +4,7 @@
 (() => {
   'use strict';
   const keys = [
-    'bounty-board-theme', 'bounty-board-show-archived', 'bounty-board-sidebar-collapsed',
+    'bounty-board-theme', 'bounty-board-show-archived', 'bounty-board-show-unconfirmed', 'bounty-board-sidebar-collapsed',
     'bounty-board-finding-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
     'bounty-board-report-list-hide-na', 'bounty-board-report-list-open', 'bounty-board-recent-programs',
     'bounty-board-last-program',
@@ -27,7 +27,7 @@
   function validLegacy(key, raw) {
     if (new TextEncoder().encode(raw).length > 8192) return false;
     if (key === 'bounty-board-theme') return ['light','dark','dusk'].includes(raw);
-    if (['bounty-board-show-archived','bounty-board-sidebar-collapsed','bounty-board-report-list-hide-na','bounty-board-report-list-open'].includes(key)) return ['true','false'].includes(raw);
+    if (['bounty-board-show-archived','bounty-board-show-unconfirmed','bounty-board-sidebar-collapsed','bounty-board-report-list-hide-na','bounty-board-report-list-open'].includes(key)) return ['true','false'].includes(raw);
     if (key === 'bounty-board-recent-panel-show-na') return ['0','1'].includes(raw);
     const value = parse(raw, null);
     if (key === 'bounty-board-dashboard-work') return ['all','open'].includes(value);

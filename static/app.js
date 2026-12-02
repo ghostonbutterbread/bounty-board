@@ -2,7 +2,7 @@
   'use strict';
   const app = document.querySelector('#app');
   const themeButton = document.querySelector('#theme-button');
-  const state = {showArchived:window.BoardPreferences?.get('bounty-board-show-archived')==='true', data:null, view:'dashboard', dashboardProgram:'', section:'findings', program:'', lane:'', filters:{severity:[],class:[],status:[],submission:[],query:''}, report:'', drafts:new Map(), loading:true, error:'', metadataPending:false, metadataErrors:[], metadataDrafts:new Map(), rationaleDrafts:new Map(),
+  const state = {showArchived:window.BoardPreferences?.get('bounty-board-show-archived')==='true', showUnconfirmed:window.BoardPreferences?.get('bounty-board-show-unconfirmed')==='true', data:null, view:'dashboard', dashboardProgram:'', section:'findings', program:'', lane:'', filters:{severity:[],class:[],status:[],submission:[],query:''}, report:'', drafts:new Map(), loading:true, error:'', metadataPending:false, metadataErrors:[], metadataDrafts:new Map(), rationaleDrafts:new Map(),
     // Presentation state (UI redesign): persisted sort, dashboard work filter,
     // expanded breakdown row, program search, how the program was chosen.
     sort:{key:'',dir:'asc'}, dashWork:'all', dashExpanded:'', scopedExpanded:{}, programQuery:'', programOrigin:'default', highlight:''};
@@ -66,6 +66,7 @@
     if(target.view==='recent')return recentRoute(target.query);
     if(target.view==='submissions')return submissionsRoute(target.query);
     if(target.view==='recon')return reconRoute(target.query);
+    if(target.view==='primitives')return primitivesRoute(target.query);
     if(target.view==='settings')return '#/settings';
     const program=target.program==null ? state.program : String(target.program);
     if(!program)return '#/programs';
@@ -152,6 +153,15 @@
   const isArchived = finding => ['archive','archived'].includes(String(finding?.status ?? '').trim().toLowerCase());
   const shownFinding = finding => state.showArchived || !isArchived(finding);
   const archiveToggle = count => `<label class="archive-toggle"><input type="checkbox" data-show-archived ${state.showArchived?'checked':''}><span>Show archived</span><span class="badge outline" data-archived-count>Archived ${count}</span></label>`;
+  // Findings ledger default (feat/board-primitives, static/finding-groups.js): only
+  // confirmed findings show unless "Show primitives, unproven and unconfirmed" is on;
+  // archived findings keep "Show archived". Dormant findings are shown as "Primitive"
+  // or "Unproven". Display only: no ledger value changes. Dashboard counts are unchanged.
+  const FG = window.BoardFindingGroups;
+  const statusText = finding => FG.statusLabel(finding);
+  // A finding the user navigated to (search, dashboard, report link) always shows.
+  const ledgerShown = finding => {const group=FG.ledgerGroup(finding);return group==='archived' ? state.showArchived : group==='confirmed' || state.showUnconfirmed || (finding?.id!=null && String(finding.id)===state.highlight);};
+  const unconfirmedToggle = counts => `<label class="archive-toggle"><input type="checkbox" data-show-unconfirmed ${state.showUnconfirmed?'checked':''}><span>${esc(FG.toggleText(counts))}</span>${FG.HIDDEN.filter(g=>counts[g]).map(g=>`<span class="badge outline" data-hidden-count="${g}">${esc(FG.BADGES[g])} ${counts[g]}</span>`).join('')}</label>`;
   // Hook for finding-actions pickers: a badge wrapped in a button when the module is loaded.
   const pickButton = (kind, label, inner) => window.BoardFindingActions ? `<button type="button" class="pick-trigger" data-${kind}-pick aria-haspopup="menu" aria-expanded="false" aria-label="${esc(label)}">${inner}</button>` : inner;
   const programLabel = p => p ? String(p.name || p.id || 'Unknown program') : 'Unknown program';
@@ -473,7 +483,7 @@
   // the Recent filters without a render, so they are also refreshed just before
   // the pointer or keyboard can use them (hover status, middle-click, menu).
   function syncNavLinks() {
-    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : '#/dashboard'));
+    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='primitives' ? primitivesRoute(state.primitivesQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : '#/dashboard'));
   }
   for(const type of ['pointerover','pointerdown','focusin','contextmenu'])document.querySelector('.sidebar .nav')?.addEventListener(type,syncNavLinks,true);
   document.querySelectorAll('[data-view]').forEach(link => link.addEventListener('click', event => {if(!plainClick(event))return;event.preventDefault();state.view=link.dataset.view;state.routeNotice='';routePush=true;render();}));
@@ -508,8 +518,9 @@
     applyTheme(window.BoardPreferences.get('bounty-board-theme') || 'light',false);
     setSidebar(readStore('bounty-board-sidebar-collapsed',false)===true,false);
     const oldHide=state.reportHideNa;
-    const before=JSON.stringify([state.showArchived,state.sort,state.dashWork,state.classGroupBy,state.reportHideNa]);
+    const before=JSON.stringify([state.showArchived,state.showUnconfirmed,state.sort,state.dashWork,state.classGroupBy,state.reportHideNa]);
     state.showArchived=window.BoardPreferences.get('bounty-board-show-archived')==='true';
+    state.showUnconfirmed=window.BoardPreferences.get('bounty-board-show-unconfirmed')==='true';
     const sort=readStore('bounty-board-finding-sort',null);
     if(sort && typeof sort.key==='string' && ['title','severity','class','status','id','first_seen','last_seen'].includes(sort.key) && ['asc','desc'].includes(sort.dir))state.sort=sort;
     state.dashWork=readStore('bounty-board-dashboard-work','all')==='open'?'open':'all';
@@ -525,7 +536,7 @@
           state.program=last.program; state.lane=typeof last.lane==='string'?last.lane:''; state.programOrigin='last-used'; normalizeSelection(); selectionChanged=true;
         }
       }
-      if(state.view==='dashboard' && idle && (selectionChanged || before!==JSON.stringify([state.showArchived,state.sort,state.dashWork,state.classGroupBy,state.reportHideNa])))render();
+      if(state.view==='dashboard' && idle && (selectionChanged || before!==JSON.stringify([state.showArchived,state.showUnconfirmed,state.sort,state.dashWork,state.classGroupBy,state.reportHideNa])))render();
       const details=app.querySelector('[data-report-browser]');
       if(details && !details.contains(document.activeElement)) {
         if(oldHide!==state.reportHideNa && Array.isArray(rows('reports'))) {details.outerHTML=reportBrowser(listedReports(rows('reports'))); applyReportFilter();}
@@ -1005,7 +1016,7 @@
     const days=(Date.now()-t)/86400000;
     return days<=7 ? AGE_BUCKETS[0] : days<=30 ? AGE_BUCKETS[1] : days<=90 ? AGE_BUCKETS[2] : AGE_BUCKETS[3];
   };
-  const filterValue = (row,key) => key==='submission' ? submissionLabel(row) : key==='age' ? ageBucket(row) : String(row[key] ?? '');
+  const filterValue = (row,key) => key==='submission' ? submissionLabel(row) : key==='age' ? ageBucket(row) : key==='status' ? statusText(row) : String(row[key] ?? '');
   const filterValues = (key, findings) => {
     const counts=new Map();for(const r of findings){const v=filterValue(r,key);if(v)counts.set(v,(counts.get(v)||0)+1);}
     return [...counts].sort((a,b)=>key==='severity' ? sevRank(a[0])-sevRank(b[0]) || a[0].localeCompare(b[0]) : key==='age' ? AGE_BUCKETS.indexOf(a[0])-AGE_BUCKETS.indexOf(b[0]) : a[0].localeCompare(b[0]));
@@ -1049,9 +1060,9 @@
     const sev='';
     // Severity: INFO is BBH's informational value; N/A is shown and ranked but
     // BBH stores it as UNKNOWN, so it is offered disabled until BBH supports it.
-    const label=v=>key==='severity' && WRITE_SEVERITY_LABELS[v] ? WRITE_SEVERITY_LABELS[v] : v;
+    const label=v=>key==='severity' && WRITE_SEVERITY_LABELS[v] ? WRITE_SEVERITY_LABELS[v] : key==='status' ? statusText({status:v,review_tier:row.review_tier}) || v : v;
     const na=key==='severity' && writable && !values.includes('N/A') ? '<option value="N/A" disabled>N/A (not supported by BBH yet)</option>' : '';
-    return `<select data-metadata="${key}" data-id="${esc(row.id??'')}"${sev} aria-label="${esc(key)} for ${esc(row.title||row.id||'finding')}" ${cap?'aria-describedby="metadata-warning"':''} ${writable?'':'disabled'}>${value ? '' : opt('','Unknown',true)}${values.map(v=>opt(v,label(v),v===value)).join('')}${na}</select>`;
+    return `<select data-metadata="${key}" data-id="${esc(row.id??'')}"${sev} aria-label="${esc(key)} for ${esc(row.title||row.id||'finding')}" ${cap?'aria-describedby="metadata-warning"':''} ${writable?'':'disabled'}>${value ? '' : opt('',key==='status' && statusText(row) || 'Unknown',true)}${values.map(v=>opt(v,label(v),v===value)).join('')}${na}</select>`;
   }
   function rationale(row) {
     const label=String(row.title||row.id||'finding'), edit=state.rationaleDrafts.get(rationaleKey(state.program,state.lane,row.id));
@@ -1062,7 +1073,7 @@
   // One sort system for the findings table: header buttons and the Sort menu
   // both set state.sort. Severity ascending is scale order (EXCEPTIONAL first);
   // dates start newest first. Missing dates always sort last; ties keep ledger order.
-  const SORTS={title:r=>String(r.title||'').toLowerCase(),severity:r=>sevRank(r.severity),class:r=>String(r.class||'').toLowerCase(),status:r=>String(r.status||'').toLowerCase(),id:r=>String(r.id??''),first_seen:r=>ledgerTime(r.first_seen),last_seen:r=>ledgerTime(r.last_seen)};
+  const SORTS={title:r=>String(r.title||'').toLowerCase(),severity:r=>sevRank(r.severity),class:r=>String(r.class||'').toLowerCase(),status:r=>statusText(r).toLowerCase(),id:r=>String(r.id??''),first_seen:r=>ledgerTime(r.first_seen),last_seen:r=>ledgerTime(r.last_seen)};
   const SORT_FIRST_DIR={first_seen:'desc',last_seen:'desc'};
   const SORT_MENU=[['','asc','Ledger order'],['severity','asc','Severity, highest first'],['severity','desc','Severity, lowest first'],['first_seen','desc','First seen, newest first'],['first_seen','asc','First seen, oldest first'],['last_seen','desc','Last seen, newest first'],['last_seen','asc','Last seen, oldest first'],['title','asc','Title, A to Z'],['class','asc','Class, A to Z'],['status','asc','Status, A to Z']];
   function sortFindings(items) {
@@ -1084,15 +1095,17 @@
   }
   function findings() {
     const loadedRows=rows('findings'); if (!loadedRows) return unavailable('Findings ledger');
-    const all=loadedRows.filter(shownFinding), archivedCount=loadedRows.filter(isArchived).length;
+    const all=loadedRows.filter(ledgerShown), archivedCount=loadedRows.filter(isArchived).length;
+    const groups=FG.groupCounts(loadedRows), unconfirmedTotal=FG.HIDDEN.reduce((n,g)=>n+groups[g],0);
+    const hiddenUnconfirmed=state.showUnconfirmed ? 0 : loadedRows.filter(r=>FG.HIDDEN.includes(FG.ledgerGroup(r)) && !ledgerShown(r)).length;
     const f=state.filters, query=f.query.trim().toLowerCase();
-    const filtered=sortFindings(all.filter(r=>FILTERS.every(([k])=>!(f[k]||[]).length || f[k].includes(filterValue(r,k))) && (!query||[r.title,r.id,r.class,r.status,r.severity].some(v=>String(v??'').toLowerCase().includes(query)))));
+    const filtered=sortFindings(all.filter(r=>FILTERS.every(([k])=>!(f[k]||[]).length || f[k].includes(filterValue(r,k))) && (!query||[r.title,r.id,r.class,r.status,statusText(r),r.severity].some(v=>String(v??'').toLowerCase().includes(query)))));
     const program=currentProgram(), laneName=state.lane;
     const body=filtered.map(r=>`<tr data-finding-id="${esc(r.id??'')}" data-program="${esc(program?.id??'')}" data-lane="${esc(laneName)}" data-sev="${sevKey(r.severity)}"${r.id!=null && String(r.id)===state.highlight?' class="highlight"':''}><td><span class="finding-title">${esc(r.title||'Untitled finding')}</span><div class="finding-meta"><span class="id">${esc(r.id??'ID unavailable')}</span>${(rid=>rid?`<a class="report-ref" href="${esc(hrefFor({program:program?.id,lane:laneName,section:'reports',report:rid}))}" title="Open report ${esc(rid)}">${icon('file-text-o')}<span>Report</span></a>`:'')(reportIdFor(currentLane(),r))}${(eid=>eid?`<a class="evidence-ref evidence-report" href="${esc(hrefFor({program:program?.id,lane:laneName,section:'reports',report:eid}))}" aria-label="Evidence: ${esc(eid)}" data-tip="Open evidence: ${esc(eid)}">${icon('paperclip')}<span>Evidence</span></a>`:'')(evidenceIdFor(program,currentLane(),r))}${r.submission_status || r.platform_outcome ? `${r.submission_status ? `<span class="hint">Submission: ${esc(r.submission_status)}</span>` : ''}${r.platform_outcome ? `<span class="hint">Platform outcome: ${esc(r.platform_outcome)}</span>` : ''}` : pickButton('submission',`Submission: ${submissionLabel(r)}. Change submission`,submissionBadge(r))}</div></td><td>${metadataCell(r,'severity')}${severityNote(r)}${rationale(r)}</td><td>${metadataCell(r,'class')}${classNote(r)}</td><td>${metadataCell(r,'status')}</td><td class="date">${seenCell(r)}</td><td class="actions"><button type="button" class="button ghost icon-only sm" data-row-menu="${esc(r.id??'')}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(r.title||r.id||'finding')}" title="Actions">${icon('ellipsis-v')}</button></td></tr>`).join('');
     const cap=BoardAPI.capability(state.data,'findingMetadata');
     const chips=FILTERS.flatMap(([k,label])=>(f[k]||[]).map(v=>`<span class="chip" data-filter-chip><span class="chip-key">${esc(label)}</span><span>${esc(v)}</span><button type="button" data-remove-filter="${k}" data-value="${esc(v)}" aria-label="Remove filter ${esc(label)} ${esc(v)}">${icon('times')}</button></span>`));
     const anyFilter=chips.length || query;
-    return `<section class="panel"><div class="panel-head"><div><h2>Findings ledger</h2><p class="hint">Filter, sort and open the findings in this lane.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title','Finding')}${sortHeader('severity','Severity')}${sortHeader('class','Class')}${sortHeader('status','Status')}${sortHeader('first_seen','First seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
+    return `<section class="panel"><div class="panel-head"><div><h2>Findings ledger</h2><p class="hint">${state.showUnconfirmed?'Findings in this lane, including primitives, unproven and unconfirmed ones':'Confirmed findings in this lane: what can be submitted now'}. Filter, sort and open them; primitives to push on are also in the Primitives view.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${unconfirmedTotal?unconfirmedToggle(groups):''}${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title','Finding')}${sortHeader('severity','Severity')}${sortHeader('class','Class')}${sortHeader('status','Status')}${sortHeader('first_seen','First seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':hiddenUnconfirmed?'No confirmed findings in this lane.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':hiddenUnconfirmed?`<span class="hint" data-unconfirmed-hidden>Hidden: ${esc(FG.HIDDEN.filter(g=>groups[g]).map(g=>`${groups[g]} ${g==='primitive' && groups[g]!==1 ? 'primitives' : g}`).join(', '))}.</span><button type="button" class="link-button" data-show-unconfirmed-now>${esc(FG.toggleText(groups))}</button>`:''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
   }
   function seenCell(r) {
     const first=shortDate(r.first_seen), last=shortDate(r.last_seen);
@@ -1111,7 +1124,7 @@
       if(extra.length){if(items.length)items.push({separator:true});items.push(...extra);}
     }
     if(items.length)items.push({separator:true});
-    only('severity','severity',row.severity);only('class','class',row.class);only('status','status',row.status);
+    only('severity','severity',row.severity);only('class','class',row.class);only('status','status',statusText(row));
     openMenu(trigger,items,{label:`Actions for ${title}`,align:'end',reanchor:()=>null});
   }
   function unavailable(name){return `<section class="panel panel-pad"><h2>${esc(name)}</h2><div class="state">This collection was not provided by the backend.</div></section>`;}
@@ -1814,7 +1827,7 @@
   function pageTitle() {
     if(state.loading)return 'Bounty Board';
     if(state.error)return 'Workspace unavailable · Bounty Board';
-    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',settings:'Settings'};
+    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Primitives',settings:'Settings'};
     if(views[state.view])return `${views[state.view]} · Bounty Board`;
     const program=currentProgram();if(!program)return 'Programs · Bounty Board';
     const report=state.section==='reports' && state.report ? reportById(state.report) : null;
@@ -1839,12 +1852,12 @@
     portfolioButton.disabled=!!state.data?._portfolioLoading;
     document.querySelectorAll('[data-view]').forEach(b=>{const active=b.dataset.view===state.view;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     syncNavLinks();
-    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='settings'?'Settings':'Programs';
+    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Primitives':state.view==='settings'?'Settings':'Programs';
     const trail=document.querySelector('#breadcrumb-trail'), crumbProgram=state.view==='program' && !state.loading ? currentProgram() : null;
     if(trail)trail.innerHTML=crumbProgram ? [programLabel(crumbProgram),state.lane,(sections.find(([k])=>k===state.section)||[])[1]].filter(Boolean).map(part=>`<span class="sep" aria-hidden="true">/</span> <span class="crumb-current">${esc(part)}</span>`).join(' ') : '';
     if(state.loading) app.innerHTML=skeleton();
     else if(state.error) app.innerHTML=`<div class="panel empty error-state" role="alert">${icon('exclamation-circle')}<h2>Workspace unavailable</h2><p>${esc(state.error)}</p></div>`;
-    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='recon'?reconView():state.view==='settings'?settingsView():workspace();
+    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='settings'?settingsView():workspace();
     document.title=pageTitle();
     for(const old of keptHosts){const fresh=app.querySelector(`#${old.id}`);if(fresh && ['family','program','lane','path','reportId'].every(k=>fresh.dataset[k]===old.dataset[k]))fresh.replaceWith(old);}
     const reportList=app.querySelector('.report-links');if(reportList && reportListScroll)reportList.scrollTop=reportListScroll;
@@ -1890,6 +1903,12 @@
   // and duplicate reports) and owns the #/submissions?<query> keys.
   function submissionsView() {
     return `${title('Submissions','Submitted reports across every program and lane: awaiting a result, valid or duplicate.')}<div class="stack">${rootWarning()}<div id="submissions-host"><div class="panel state">Loading submitted reports…</div></div></div>`;
+  }
+  // Primitives view (feat/board-primitives): the page frame only; static/modules/primitives.js
+  // fills #primitives-host from GET /api/primitives (gadget-tagged MapStore entries across
+  // every program and lane) and owns the #/primitives?<query> keys.
+  function primitivesView() {
+    return `${title('Primitives','Primitives across every program and lane: what each grants, what it still needs, and what to push on next. Findings and reports hold what can be submitted now.')}<div class="stack">${rootWarning()}<div id="primitives-host"><div class="panel state">Loading primitives…</div></div></div>`;
   }
   // Recon intel view: the page frame only; static/modules/recon-intel.js fills
   // #recon-intel-host from /api/recon/* and owns the #/recon?<query> keys.
@@ -1937,6 +1956,7 @@
   function recentRoute(query) { return `#/recent${query ? '?'+String(query) : ''}`; }
   function reconRoute(query) { return `#/recon${query ? '?'+String(query) : ''}`; }
   function submissionsRoute(query) { return `#/submissions${query ? '?'+String(query) : ''}`; }
+  function primitivesRoute(query) { return `#/primitives${query ? '?'+String(query) : ''}`; }
   function programRoute() {
     if(!state.program)return '#/programs';
     return `#/programs/${encodeURIComponent(state.program)}/${encodeURIComponent(state.lane)}/${state.section}${state.section==='reports' && state.report ? '/'+encodeURIComponent(state.report) : state.section==='scope' && state.scopeQuery ? '?'+String(state.scopeQuery) : ''}`;
@@ -1945,6 +1965,7 @@
     if(state.view==='recent')return recentRoute(state.recentQuery);
     if(state.view==='submissions')return submissionsRoute(state.submissionsQuery);
     if(state.view==='recon')return reconRoute(state.reconQuery);
+    if(state.view==='primitives')return primitivesRoute(state.primitivesQuery);
     if(state.view==='settings')return '#/settings';
     if(state.view!=='program')return '#/dashboard';
     return programRoute();
@@ -1954,6 +1975,7 @@
     if((mark<0 ? raw : raw.slice(0,mark))==='recent')return {view:'recent',recentQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='recon')return {view:'recon',reconQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='submissions')return {view:'submissions',submissionsQuery:mark<0 ? '' : raw.slice(mark+1)};
+    if((mark<0 ? raw : raw.slice(0,mark))==='primitives')return {view:'primitives',primitivesQuery:mark<0 ? '' : raw.slice(mark+1)};
     // Program routes encode every path part, so a raw "?" starts the Scope section's query.
     const path=raw.startsWith('programs/') && mark>=0 ? raw.slice(0,mark) : raw, query=path===raw ? '' : raw.slice(mark+1);
     const parts=path.split('/').map(part=>{try {return decodeURIComponent(part);} catch {return '';}});
@@ -1977,6 +1999,7 @@
     if(next.view==='recent' && typeof next.recentQuery==='string')state.recentQuery=next.recentQuery;
     if(next.view==='recon' && typeof next.reconQuery==='string')state.reconQuery=next.reconQuery;
     if(next.view==='submissions' && typeof next.submissionsQuery==='string')state.submissionsQuery=next.submissionsQuery;
+    if(next.view==='primitives' && typeof next.primitivesQuery==='string')state.primitivesQuery=next.primitivesQuery;
     if(typeof next.scopeQuery==='string')state.scopeQuery=next.scopeQuery;
     if(next.program!==undefined && next.program!==state.program){
       ++laneGeneration;state.program=next.program;state.lane=next.lane||'';state.report='';state.filters=emptyFilters();normalizeSelection();
@@ -2080,6 +2103,7 @@
       render();
     }
     else if(target.hasAttribute('data-dismiss-route-notice')){state.routeNotice='';render();}
+    else if(target.hasAttribute('data-show-unconfirmed-now'))setShowUnconfirmed(true);
     else if(target.hasAttribute('data-sort')){
       const key=target.dataset.sort, current=state.sort||{};
       const first=SORT_FIRST_DIR[key]||'asc', second=first==='asc'?'desc':'asc';
@@ -2117,6 +2141,7 @@
     try {const response=await BoardAPI.write(state.data,'findingMetadata',{programId:program,program:name,family,lane, findingId:id,field:key,value,expectedRevision:row.metadata_revision,rootInstance}); if(response?.value!==value)throw new Error('Unverified value'); row[key]=response.value;row.metadata_revision=response.revision;window.BoardFindingView?.rebase?.(row,response.revisions);/* ledger-actions: roll untouched rows forward */state.metadataPending=false;render();}
     catch (error) {const sequence=++metadataDraftSequence;state.metadataPending=false;state.metadataErrors.push(`${metadataFailure(error)} ${program} / ${lane} / ${id} (${key}). The source may have changed; refresh before retrying.`);state.metadataDrafts.set(JSON.stringify([origin,key,sequence]),{sequence,field:key,value,message:`Unsaved value for ${program} / ${lane} / ${id}${/^[a-f0-9]{64}$/.test(rootInstance || '')?` (source ${rootInstance.slice(0,8)})`:' (source unknown)'}; refresh and review before retrying.`});render();}
   }
+  function setShowUnconfirmed(value){state.showUnconfirmed=value;try{localStorage.setItem('bounty-board-show-unconfirmed',String(value));}catch{}window.BoardPreferences?.set('bounty-board-show-unconfirmed',String(value));render();app.querySelector('[data-show-unconfirmed]')?.focus();}
   app.addEventListener('change',async event=>{
     const el=event.target;
     if(el.id==='dashboard-program'){const focused=document.activeElement===el;state.dashboardProgram=el.value;render();if(focused)app.querySelector('#dashboard-program')?.focus();}
@@ -2124,6 +2149,7 @@
     else if(el.id==='lane-select'){++laneGeneration;state.lane=el.value;state.report='';state.filters=emptyFilters();markProgramUsed();routePush=true;render();}
     else if(el.id==='report-select'){state.report=el.value;routePush=true;render();}
     else if(el.matches('[data-show-archived]')){state.showArchived=el.checked;try{localStorage.setItem('bounty-board-show-archived',String(el.checked));}catch{}window.BoardPreferences?.set('bounty-board-show-archived',String(el.checked));render();app.querySelector('[data-show-archived]')?.focus();}
+    else if(el.matches('[data-show-unconfirmed]'))setShowUnconfirmed(el.checked);
     else if(el.id==='report-nav-toggle'){state.reportNav=el.checked;render();app.querySelector('#report-nav-toggle')?.focus();}
     else if(el.id==='report-hide-na'){state.reportHideNa=el.checked;writeStore('bounty-board-report-list-hide-na',el.checked);render();app.querySelector('#report-hide-na')?.focus();}
     else if(el.dataset.metadata)saveMetadata(el.dataset.metadata,el.dataset.id,el.value);
@@ -2165,6 +2191,7 @@
     if(initialRoute.view==='recent')state.recentQuery=initialRoute.recentQuery;
     if(initialRoute.view==='recon')state.reconQuery=initialRoute.reconQuery;
     if(initialRoute.view==='submissions')state.submissionsQuery=initialRoute.submissionsQuery;
+    if(initialRoute.view==='primitives')state.primitivesQuery=initialRoute.primitivesQuery;
     if(initialRoute.view==='program' && initialRoute.program){state.program=initialRoute.program;state.lane=initialRoute.lane;state.section=initialRoute.section;state.report=initialRoute.report;state.linkedReport=initialRoute.report;state.highlight=initialRoute.highlight||'';state.scopeQuery=initialRoute.scopeQuery||'';state.scrollToHighlight=!!initialRoute.highlight;state.programOrigin='route';}
   }
   // Public UI helpers for feature modules (see style.css header for tokens).

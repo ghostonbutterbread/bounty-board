@@ -15,6 +15,9 @@ async function fixture(run, env={}) {
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(new Error(`fixture exited ${code}`)));child.stdout.once('data',data=>resolve(Number(String(data).trim())));});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixture findings have no status, so the page opts in to show them, as a user would.
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     await run({root,page,url:`http://127.0.0.1:${port}`});
   } finally {

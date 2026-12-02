@@ -9,7 +9,7 @@ from pathlib import Path
 # Keys correspond to existing browser preferences. Terminal Settings are stored
 # individually so a stale tab changing a shortcut cannot reset another setting.
 KEYS = frozenset({
-    'bounty-board-theme', 'bounty-board-show-archived', 'bounty-board-sidebar-collapsed',
+    'bounty-board-theme', 'bounty-board-show-archived', 'bounty-board-show-unconfirmed', 'bounty-board-sidebar-collapsed',
     'bounty-board-finding-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
     'bounty-board-report-list-hide-na', 'bounty-board-report-list-open',
     'bounty-board-recent-programs', 'bounty-board-last-program',
@@ -30,7 +30,7 @@ def validate(values):
             raise ValueError('invalid value')
         if key == 'bounty-board-theme' and value not in ('light', 'dark', 'dusk'):
             raise ValueError('invalid theme')
-        if key in ('bounty-board-show-archived', 'bounty-board-sidebar-collapsed',
+        if key in ('bounty-board-show-archived', 'bounty-board-show-unconfirmed', 'bounty-board-sidebar-collapsed',
                    'bounty-board-report-list-hide-na', 'bounty-board-report-list-open') and value not in ('true', 'false'):
             raise ValueError('invalid flag')
         if key == 'bounty-board-recent-panel-show-na' and value not in ('0', '1'):

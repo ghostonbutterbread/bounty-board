@@ -29,6 +29,9 @@ async function withWorkspace(t,run){
   const context=await browser.newContext({viewport:{width:1440,height:900}});
   const foreign=[];
   await context.route('**/*',route=>{const host=new URL(route.request().url()).hostname;if(host==='127.0.0.1')return route.continue();foreign.push(host);return route.abort();});
+  // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+  // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+  await context.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
   const page=await context.newPage();
   const errors=[];page.on('pageerror',e=>errors.push(String(e)));page.on('console',m=>{if(m.type()==='error' && !/Failed to load resource/.test(m.text()))errors.push(m.text());});
   const lane=path.join(base,'data/web_bounty/acme-cloud/web');

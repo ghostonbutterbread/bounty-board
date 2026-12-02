@@ -31,6 +31,9 @@ test('portfolio filtering, ledger and unassessed inventory end to end', async ()
     assert.ok(port);
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome'});
     const page=await browser.newPage();
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     await page.goto(`http://127.0.0.1:${port}`);
     const filter=page.getByLabel('Dashboard program');
@@ -122,6 +125,9 @@ test('same-name programs have distinguishable keyboard-accessible choices', asyn
     fs.writeFileSync(path.join(lane,'ledgers/ledger.json'),JSON.stringify({findings:[{fid:'X1',title:'Binary alpha'}]}));
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN||'/usr/bin/google-chrome'});
     const page=await browser.newPage();
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     await page.goto(`http://127.0.0.1:${port}`);
     const filter=page.getByLabel('Dashboard program');

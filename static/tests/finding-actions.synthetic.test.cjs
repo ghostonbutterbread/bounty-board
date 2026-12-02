@@ -22,6 +22,9 @@ async function withBoard(mode,run,{theme}={}){
     await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:`http://127.0.0.1:${port}`});
     await context.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     if(theme)await context.addInitScript(t=>{try{localStorage.setItem('bounty-board-theme',t);}catch{}},theme);
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+    await context.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     const page=await context.newPage();page.setDefaultTimeout(10000);
     const errors=[];page.on('pageerror',e=>errors.push(String(e)));
     await page.goto(`http://127.0.0.1:${port}`);
@@ -188,6 +191,7 @@ test('delete archives with confirm and undo; archived hidden by default, shown w
   await until(()=>finding('alpha','A04').status==='archive','A04 archived again');
   const other=await page.context().browser().newContext({viewport:{width:1360,height:900}});
   try {
+    await other.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     const page2=await other.newPage();page2.setDefaultTimeout(10000);
     await page2.goto(page.url());await page2.locator('tr[data-finding-id]').first().waitFor();
     await page2.getByLabel('Show archived').check();
