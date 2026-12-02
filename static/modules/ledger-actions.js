@@ -378,6 +378,8 @@
         const result = await exclusive(() => post('/api/finding/new', {family: program.family, program: program.name, lane: lane.name, root_instance: rootInstance(), finding}));
         if (!result?.finding?.fid) throw new Error('Unverified finding');
         if (Array.isArray(lane.findings)) { const added = normalized(result.finding); lane.findings.push(added); rebase(added, result.revisions); }
+        // A new finding is usually unconfirmed, which the ledger hides by default; highlight it so it stays in view.
+        ctx.state.highlight = String(result.finding.fid);
         show(box, `Added ${result.finding.fid}.`, 'success'); ctx.render();
       } catch (error) { show(box, `${error.code === 'busy' ? 'Another update is in progress.' : failure(error)} Your entries are still in this form.`, 'warning'); sync(); ctx.render(); }
     });

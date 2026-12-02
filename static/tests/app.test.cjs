@@ -22,10 +22,18 @@ const server = http.createServer((req,res) => {
   fs.readFile(file,(err,data)=>{ if(err){res.writeHead(404);return res.end();} const ext=path.extname(file); res.setHeader('content-type',({'.html':'text/html','.js':'text/javascript','.css':'text/css'})[ext]||'text/plain');res.end(data); });
 });
 let browser, base;
+// These synthetic findings carry fictional statuses (Draft, Submitted, ...). The Findings
+// ledger lists only confirmed findings by default (feat/board-primitives), so every page in
+// this file opts in to "Show primitives, unproven and unconfirmed", as a user would.
+function withUnconfirmedShown(instance) {
+  const newPage = instance.newPage.bind(instance);
+  instance.newPage = async (...args) => { const page = await newPage(...args); await page.addInitScript(() => { try { localStorage.setItem('bounty-board-show-unconfirmed', 'true'); } catch {} }); return page; };
+  return instance;
+}
 test('loads a truthful ledger and filters synthetic findings', async () => {
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   base=`http://127.0.0.1:${server.address().port}`;
-  browser=await chromium.launch({headless:true, executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome'});
+  browser=withUnconfirmedShown(await chromium.launch({headless:true, executablePath:process.env.CHROME_BIN || '/usr/bin/google-chrome'}));
   const page=await browser.newPage();
   await page.goto(base);
   await page.getByRole('link',{name:'Programs',exact:true}).click();

@@ -123,13 +123,14 @@ def ledger_snapshot(lane):
             if isinstance(f.get('fid'), str) and fids.count(f['fid']) == 1}
 
 
-def map_entries(lane, warnings):
+def map_entries(lane, warnings, extra_fields=()):
     try:
         raw = read_file(lane, 'recon/maps/map.jsonl').decode('utf-8')
         entries = [json.loads(line) for line in raw.splitlines() if line.strip()]
         if any(not isinstance(item, dict) or not isinstance(item.get('tags', []), list) for item in entries):
             raise ValueError('unsupported map shape')
-        fields = ('title', 'url', 'surface', 'scope', 'status', 'path', 'tags', 'timestamp')
+        # extra_fields: additional index keys for one caller (primitives.py adds superseded_by).
+        fields = ('title', 'url', 'surface', 'scope', 'status', 'path', 'tags', 'timestamp') + tuple(extra_fields)
         result = [{key: item.get(key) for key in fields} for item in entries]
         # Check at the actual portfolio nesting depth, before it can break the
         # response for every other lane during final JSON encoding.
@@ -1626,6 +1627,10 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 return scope_request(self, url, scope_inventory, FAMILIES)
             if url.path == '/api/archive-state':
                 return self.archive_state_request(url)
+            if url.path == '/api/primitives':
+                # Read-only: gadget-tagged MapStore entries across every program and lane (primitives.py).
+                from primitives import handle_request as primitives_request
+                return primitives_request(self, url, root_snapshot, FAMILIES, map_entries)
             if url.path == '/api/collaboration':
                 return self.collaboration_admitted()
             if url.path == '/api/collaboration/recovery':

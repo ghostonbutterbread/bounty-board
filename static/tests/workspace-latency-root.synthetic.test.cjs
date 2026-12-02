@@ -20,6 +20,9 @@ test('report index warning survives later lane apply and clears after refresh', 
     fs.mkdirSync(hidden);fs.writeFileSync(path.join(hidden,'fixed.md'),'# valid report');fs.chmodSync(hidden,0);
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();page.setDefaultTimeout(5000);
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     let ready;const arrived=new Promise(r=>ready=r), gate=new Promise(r=>release=r);
     await page.route('**/api/lane?*',async route=>{const response=await route.fetch();ready();await gate;await route.fulfill({response});});
@@ -70,6 +73,7 @@ test('lane-first warnings retain their owners until complete snapshot replaces t
     fs.writeFileSync(path.join(lane,'recon/maps/map.jsonl'),'{bad\n');
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();page.setDefaultTimeout(5000);
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     const fullGate=new Promise(resolve=>releaseFull=resolve);
     await page.route('**/api/data?phase=complete*',async route=>{await fullGate;await route.continue();});
@@ -118,6 +122,7 @@ test('deferred selected lane rejects a root swap before apply', {timeout:30000},
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exited ${code}`)));child.stdout.once('data',data=>resolve(Number(String(data).trim())));});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     let ready;const arrived=new Promise(r=>ready=r), gate=new Promise(r=>release=r);
     await page.route('**/api/lane?*',async route=>{const response=await route.fetch();ready();await gate;await route.fulfill({response});});
@@ -144,6 +149,7 @@ test('deferred selected apply from an earlier A cannot apply after A-B-A', {time
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exited ${code}`)));child.stdout.once('data',data=>resolve(Number(String(data).trim())));});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     let firstReady,secondReady,count=0;
     const firstArrived=new Promise(r=>firstReady=r), secondArrived=new Promise(r=>secondReady=r);
@@ -181,6 +187,7 @@ test('selected report body received before root swap is never rendered', {timeou
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exited ${code}`)));child.stdout.once('data',data=>resolve(Number(String(data).trim())));});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     let ready;const arrived=new Promise(r=>ready=r), gate=new Promise(r=>release=r);
     await page.route('**/api/report?*',async route=>{const response=await route.fetch();assert.equal(response.status(),200);ready();await gate;await route.fulfill({response});});
@@ -205,6 +212,7 @@ test('selected report index received before root swap is never rendered', {timeo
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exited ${code}`)));child.stdout.once('data',data=>resolve(Number(String(data).trim())));});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page=await browser.newPage();
+    await page.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
     let ready;const arrived=new Promise(r=>ready=r), gate=new Promise(r=>release=r);
     await page.route('**/api/lane-reports?*',async route=>{const response=await route.fetch();assert.equal(response.status(),200);ready();await gate;await route.fulfill({response});});

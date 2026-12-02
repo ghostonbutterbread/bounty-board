@@ -17,6 +17,9 @@ test('taxonomy labels and coverage drill-down render from real API data', async 
     const port = await new Promise((resolve, reject) => {child.once('error', reject); child.once('exit', code => reject(new Error(`fixture exited ${code}`))); child.stdout.once('data', d => resolve(Number(String(d).trim())));});
     browser = await chromium.launch({headless: true, executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome', args: ['--no-sandbox', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const page = await browser.newPage({viewport: {width: 1280, height: 1000}});
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+    await page.addInitScript(() => { try { localStorage.setItem('bounty-board-show-unconfirmed', 'true'); } catch {} });
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());

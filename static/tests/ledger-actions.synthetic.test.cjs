@@ -21,6 +21,9 @@ async function withBoard(mode,run){
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     const context=await browser.newContext({viewport:{width:1360,height:900}});
     await context.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
+    // The Findings ledger lists only confirmed findings by default (feat/board-primitives); these
+    // fixtures exercise unconfirmed rows too, so the page opts in to show them, as a user would.
+    await context.addInitScript(()=>{try{localStorage.setItem('bounty-board-show-unconfirmed','true');}catch{}});
     const page=await context.newPage();page.setDefaultTimeout(10000);
     const errors=[];page.on('pageerror',e=>errors.push(String(e)));
     await page.goto(`http://127.0.0.1:${port}`);
@@ -248,6 +251,11 @@ test('add finding through the form; duplicate and conflict feedback',{timeout:60
   await page.locator('tr[data-finding-id="D06"]').waitFor();
   assert.equal(await save.isDisabled(),true,'no accidental second add');
   await dialog.getByRole('button',{name:'Cancel'}).click();
+  // The new finding has no status (unconfirmed): with the confirmed-only default it stays in view, highlighted.
+  await page.locator('[data-show-unconfirmed]').uncheck();
+  await page.locator('tr[data-finding-id="D06"].highlight').waitFor();
+  assert.equal(await page.locator('tr[data-finding-id="D03"]').count(),0);
+  await page.locator('[data-show-unconfirmed]').check();
   fs.writeFileSync(path.join(base,'mode'),'dedupe');
   await page.getByRole('button',{name:'Add finding'}).click();
   await dialog.getByLabel('Title').fill('Synthetic added');

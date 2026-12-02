@@ -9,7 +9,8 @@ const pickSeverity=async(trigger,value,options={})=>{await trigger.click(options
 
 const root = path.resolve(__dirname,'..');
 let instance='a'.repeat(64), writes=[];
-const data=()=>({root_identity:'f'.repeat(64),root_instance:instance,programs:[{id:'p',name:'Program',family:'test',lanes:[{name:'web',findings:[{id:'same',title:'Finding',severity:'LOW',severity_rationale:'source',metadata_revision:'1'.repeat(64)}],coverage:[],reports:[],map:[],gadgets:[],warnings:[]}]}],capabilities:{findingMetadata:{enabled:true,method:'PATCH',url:'/api/meta',options:{severity:['LOW','HIGH']},textFields:['severity_rationale']}},warnings:[]});
+// The finding is confirmed so the Findings ledger lists it by default (feat/board-primitives); status is not under test here.
+const data=()=>({root_identity:'f'.repeat(64),root_instance:instance,programs:[{id:'p',name:'Program',family:'test',lanes:[{name:'web',findings:[{id:'same',title:'Finding',severity:'LOW',status:'confirmed',severity_rationale:'source',metadata_revision:'1'.repeat(64)}],coverage:[],reports:[],map:[],gadgets:[],warnings:[]}]}],capabilities:{findingMetadata:{enabled:true,method:'PATCH',url:'/api/meta',options:{severity:['LOW','HIGH']},textFields:['severity_rationale']}},warnings:[]});
 const server=http.createServer((req,res)=>{
   const pathname=new URL(req.url,'http://localhost').pathname;
   if(pathname==='/api/data'){res.setHeader('content-type','application/json');return res.end(JSON.stringify(data()));}
