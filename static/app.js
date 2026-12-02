@@ -154,12 +154,12 @@
   const shownFinding = finding => state.showArchived || !isArchived(finding);
   const archiveToggle = count => `<label class="archive-toggle"><input type="checkbox" data-show-archived ${state.showArchived?'checked':''}><span>Show archived</span><span class="badge outline" data-archived-count>Archived ${count}</span></label>`;
   // Findings ledger default (feat/board-primitives, static/finding-groups.js): only
-  // confirmed findings show unless "Show primitives, unproven and unconfirmed" is on;
-  // archived findings keep "Show archived". Dormant findings are shown as "Primitive"
+  // confirmed findings show unless "Show gadgets, unproven and unconfirmed" is on;
+  // archived findings keep "Show archived". Dormant findings are shown as "Gadget"
   // or "Unproven". Display only: no ledger value changes. Dashboard counts are unchanged.
   const FG = window.BoardFindingGroups;
   const statusText = finding => FG.statusLabel(finding);
-  // A finding the user navigated to (search, dashboard, report link, a primitive's
+  // A finding the user navigated to (search, dashboard, report link, a gadget's
   // source link) always shows, archived ones included.
   const ledgerShown = finding => {if(finding?.id!=null && String(finding.id)===state.highlight)return true;const group=FG.ledgerGroup(finding);return group==='archived' ? state.showArchived : group==='confirmed' || state.showUnconfirmed;};
   const unconfirmedToggle = counts => `<label class="archive-toggle"><input type="checkbox" data-show-unconfirmed ${state.showUnconfirmed?'checked':''}><span>${esc(FG.toggleText(counts))}</span>${FG.HIDDEN.filter(g=>counts[g]).map(g=>`<span class="badge outline" data-hidden-count="${g}">${esc(FG.BADGES[g])} ${counts[g]}</span>`).join('')}</label>`;
@@ -1106,7 +1106,7 @@
     const cap=BoardAPI.capability(state.data,'findingMetadata');
     const chips=FILTERS.flatMap(([k,label])=>(f[k]||[]).map(v=>`<span class="chip" data-filter-chip><span class="chip-key">${esc(label)}</span><span>${esc(v)}</span><button type="button" data-remove-filter="${k}" data-value="${esc(v)}" aria-label="Remove filter ${esc(label)} ${esc(v)}">${icon('times')}</button></span>`));
     const anyFilter=chips.length || query;
-    return `<section class="panel"><div class="panel-head"><div><h2>Findings ledger</h2><p class="hint">${state.showUnconfirmed?'Findings in this lane, including primitives, unproven and unconfirmed ones':'Confirmed findings in this lane: what can be submitted now'}. Filter, sort and open them; primitives to push on are also in the Primitives view.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${unconfirmedTotal?unconfirmedToggle(groups):''}${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title','Finding')}${sortHeader('severity','Severity')}${sortHeader('class','Class')}${sortHeader('status','Status')}${sortHeader('first_seen','First seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':hiddenUnconfirmed?'No confirmed findings in this lane.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':hiddenUnconfirmed?`<span class="hint" data-unconfirmed-hidden>Hidden: ${esc(FG.HIDDEN.filter(g=>groups[g]).map(g=>`${groups[g]} ${g==='primitive' && groups[g]!==1 ? 'primitives' : g}`).join(', '))}.</span><button type="button" class="link-button" data-show-unconfirmed-now>${esc(FG.toggleText(groups))}</button>`:''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
+    return `<section class="panel"><div class="panel-head"><div><h2>Findings ledger</h2><p class="hint">${state.showUnconfirmed?'Findings in this lane, including gadgets, unproven and unconfirmed ones':'Confirmed findings in this lane: what can be submitted now'}. Filter, sort and open them; gadgets to push on are also in the Gadgets view.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${unconfirmedTotal?unconfirmedToggle(groups):''}${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title','Finding')}${sortHeader('severity','Severity')}${sortHeader('class','Class')}${sortHeader('status','Status')}${sortHeader('first_seen','First seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':hiddenUnconfirmed?'No confirmed findings in this lane.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':hiddenUnconfirmed?`<span class="hint" data-unconfirmed-hidden>Hidden: ${esc(FG.HIDDEN.filter(g=>groups[g]).map(g=>`${groups[g]} ${g==='gadget' && groups[g]!==1 ? 'gadgets' : g}`).join(', '))}.</span><button type="button" class="link-button" data-show-unconfirmed-now>${esc(FG.toggleText(groups))}</button>`:''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
   }
   function seenCell(r) {
     const first=shortDate(r.first_seen), last=shortDate(r.last_seen);
@@ -1828,7 +1828,7 @@
   function pageTitle() {
     if(state.loading)return 'Bounty Board';
     if(state.error)return 'Workspace unavailable · Bounty Board';
-    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Primitives',settings:'Settings'};
+    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Gadgets',settings:'Settings'};
     if(views[state.view])return `${views[state.view]} · Bounty Board`;
     const program=currentProgram();if(!program)return 'Programs · Bounty Board';
     const report=state.section==='reports' && state.report ? reportById(state.report) : null;
@@ -1853,7 +1853,7 @@
     portfolioButton.disabled=!!state.data?._portfolioLoading;
     document.querySelectorAll('[data-view]').forEach(b=>{const active=b.dataset.view===state.view;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     syncNavLinks();
-    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Primitives':state.view==='settings'?'Settings':'Programs';
+    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='settings'?'Settings':'Programs';
     const trail=document.querySelector('#breadcrumb-trail'), crumbProgram=state.view==='program' && !state.loading ? currentProgram() : null;
     if(trail)trail.innerHTML=crumbProgram ? [programLabel(crumbProgram),state.lane,(sections.find(([k])=>k===state.section)||[])[1]].filter(Boolean).map(part=>`<span class="sep" aria-hidden="true">/</span> <span class="crumb-current">${esc(part)}</span>`).join(' ') : '';
     if(state.loading) app.innerHTML=skeleton();
@@ -1905,11 +1905,11 @@
   function submissionsView() {
     return `${title('Submissions','Submitted reports across every program and lane: awaiting a result, valid or duplicate.')}<div class="stack">${rootWarning()}<div id="submissions-host"><div class="panel state">Loading submitted reports…</div></div></div>`;
   }
-  // Primitives view (feat/board-primitives): the page frame only; static/modules/primitives.js
+  // Gadgets view (feat/board-primitives; internal name primitives): the page frame only; static/modules/primitives.js
   // fills #primitives-host from GET /api/primitives (gadget-tagged MapStore entries across
-  // every program and lane) and owns the #/primitives?<query> keys.
+  // every program and lane) and owns the #/gadgets?<query> keys (#/primitives still opens it).
   function primitivesView() {
-    return `${title('Primitives','Primitives across every program and lane: what each grants, what it still needs, and what to push on next. Findings and reports hold what can be submitted now.')}<div class="stack">${rootWarning()}<div id="primitives-host"><div class="panel state">Loading primitives…</div></div></div>`;
+    return `${title('Gadgets','Gadgets across every program and lane: what each grants, what it still needs, and what to push on next. Findings and reports hold what can be submitted now.')}<div class="stack">${rootWarning()}<div id="primitives-host"><div class="panel state">Loading primitives…</div></div></div>`;
   }
   // Recon intel view: the page frame only; static/modules/recon-intel.js fills
   // #recon-intel-host from /api/recon/* and owns the #/recon?<query> keys.
@@ -1957,7 +1957,7 @@
   function recentRoute(query) { return `#/recent${query ? '?'+String(query) : ''}`; }
   function reconRoute(query) { return `#/recon${query ? '?'+String(query) : ''}`; }
   function submissionsRoute(query) { return `#/submissions${query ? '?'+String(query) : ''}`; }
-  function primitivesRoute(query) { return `#/primitives${query ? '?'+String(query) : ''}`; }
+  function primitivesRoute(query) { return `#/gadgets${query ? '?'+String(query) : ''}`; }
   function programRoute() {
     if(!state.program)return '#/programs';
     return `#/programs/${encodeURIComponent(state.program)}/${encodeURIComponent(state.lane)}/${state.section}${state.section==='reports' && state.report ? '/'+encodeURIComponent(state.report) : state.section==='scope' && state.scopeQuery ? '?'+String(state.scopeQuery) : ''}`;
@@ -1976,7 +1976,7 @@
     if((mark<0 ? raw : raw.slice(0,mark))==='recent')return {view:'recent',recentQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='recon')return {view:'recon',reconQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='submissions')return {view:'submissions',submissionsQuery:mark<0 ? '' : raw.slice(mark+1)};
-    if((mark<0 ? raw : raw.slice(0,mark))==='primitives')return {view:'primitives',primitivesQuery:mark<0 ? '' : raw.slice(mark+1)};
+    if(['gadgets','primitives'].includes(mark<0 ? raw : raw.slice(0,mark)))return {view:'primitives',primitivesQuery:mark<0 ? '' : raw.slice(mark+1)};
     // Program routes encode every path part, so a raw "?" starts the Scope section's query.
     const path=raw.startsWith('programs/') && mark>=0 ? raw.slice(0,mark) : raw, query=path===raw ? '' : raw.slice(mark+1);
     const parts=path.split('/').map(part=>{try {return decodeURIComponent(part);} catch {return '';}});

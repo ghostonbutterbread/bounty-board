@@ -10,9 +10,9 @@ const item = (extra = {}) => ({program: 'web_bounty/acme-demo', program_name: 'a
 
 test('primitives query keys round-trip and validate', () => {
   const s = pv.parseQuery('program=web_bounty%2Facme-demo&surface=xss&class=oracle&chain=ready&q=token+flow&sort=chain&hidden=show');
-  assert.deepEqual(s, {program: 'web_bounty/acme-demo', surface: 'xss', class: 'oracle', chain: 'ready', q: 'token flow', sort: 'chain', hidden: true});
+  assert.deepEqual(s, {program: 'web_bounty/acme-demo', surface: 'xss', class: 'oracle', chain: 'ready', q: 'token flow', sort: 'chain', hidden: true, close: false});
   assert.equal(pv.buildQuery(s), 'program=web_bounty%2Facme-demo&surface=xss&class=oracle&chain=ready&q=token+flow&sort=chain&hidden=show');
-  assert.deepEqual(pv.parseQuery('chain=__proto__&sort=evil&hidden=1'), {program: '', surface: '', class: '', chain: '', q: '', sort: 'newest', hidden: false});
+  assert.deepEqual(pv.parseQuery('chain=__proto__&sort=evil&hidden=1'), {program: '', surface: '', class: '', chain: '', q: '', sort: 'newest', hidden: false, close: false});
   assert.equal(pv.buildQuery(pv.parseQuery('')), '');
 });
 
@@ -73,26 +73,26 @@ test('a ledger source links to the loaded program and lane it names', () => {
   assert.equal(pv.sourceTarget(null, programs, 'web_bounty'), null);
 });
 
-test('findings labels: dormant is shown as Primitive or Unproven, never "dormant"', () => {
-  assert.equal(fg.statusLabel({status: 'dormant', review_tier: 'DORMANT_ACTIVE'}), 'Primitive');
+test('findings labels: dormant is shown as Gadget or Unproven, never "dormant"', () => {
+  assert.equal(fg.statusLabel({status: 'dormant', review_tier: 'DORMANT_ACTIVE'}), 'Gadget');
   assert.equal(fg.statusLabel({status: 'Dormant', review_tier: 'dormant_hypothetical'}), 'Unproven');
-  assert.equal(fg.statusLabel({status: 'dormant'}), 'Primitive');
+  assert.equal(fg.statusLabel({status: 'dormant'}), 'Gadget');
   assert.equal(fg.statusLabel({status: '', review_tier: 'DORMANT_HYPOTHETICAL'}), 'Unproven');
-  assert.equal(fg.statusLabel({review_tier: 'DORMANT_ACTIVE'}), 'Primitive');
+  assert.equal(fg.statusLabel({review_tier: 'DORMANT_ACTIVE'}), 'Gadget');
   // Any other recorded status is shown as recorded.
   for (const status of ['confirmed', 'raw', 'pending-review', 'archive', 'merged']) assert.equal(fg.statusLabel({status, review_tier: 'DORMANT_ACTIVE'}), status);
   assert.equal(fg.statusLabel({}), '');
 });
 
-test('findings default: only confirmed show; primitives, unproven, unconfirmed and archived are grouped', () => {
+test('findings default: only confirmed show; gadgets, unproven, unconfirmed and archived are grouped', () => {
   const cases = [
     [{status: 'confirmed', review_tier: 'CONFIRMED'}, 'confirmed'],
     [{status: 'confirmed', review_tier: 'DORMANT_ACTIVE'}, 'confirmed'], // explicit status wins
     [{status: 'active', review_tier: 'CONFIRMED'}, 'confirmed'],
     [{status: 'raw', review_tier: 'MANUAL_CONFIRMED'}, 'confirmed'],
-    [{status: 'dormant', review_tier: 'DORMANT_ACTIVE'}, 'primitive'],
+    [{status: 'dormant', review_tier: 'DORMANT_ACTIVE'}, 'gadget'],
     [{status: 'dormant', review_tier: 'DORMANT_HYPOTHETICAL'}, 'unproven'],
-    [{status: 'dormant'}, 'primitive'],
+    [{status: 'dormant'}, 'gadget'],
     [{status: 'archive', review_tier: 'DORMANT_HYPOTHETICAL'}, 'archived'],
     [{status: 'archived', review_tier: 'CONFIRMED'}, 'archived'],
     [{status: 'raw', review_tier: 'INCONCLUSIVE'}, 'unconfirmed'],
@@ -102,11 +102,29 @@ test('findings default: only confirmed show; primitives, unproven, unconfirmed a
   ];
   for (const [finding, group] of cases) assert.equal(fg.ledgerGroup(finding), group, JSON.stringify(finding));
   const counts = fg.groupCounts(cases.map(([f]) => f));
-  assert.deepEqual(counts, {confirmed: 4, primitive: 2, unproven: 1, unconfirmed: 4, archived: 2});
-  assert.equal(fg.toggleText(counts), 'Show primitives, unproven and unconfirmed');
-  assert.equal(fg.toggleText({primitive: 2, unproven: 0, unconfirmed: 0}), 'Show primitives');
-  assert.equal(fg.toggleText({primitive: 1, unproven: 1}), 'Show primitives and unproven');
+  assert.deepEqual(counts, {confirmed: 4, gadget: 2, unproven: 1, unconfirmed: 4, archived: 2});
+  assert.equal(fg.toggleText(counts), 'Show gadgets, unproven and unconfirmed');
+  assert.equal(fg.toggleText({gadget: 2, unproven: 0, unconfirmed: 0}), 'Show gadgets');
+  assert.equal(fg.toggleText({gadget: 1, unproven: 1}), 'Show gadgets and unproven');
   assert.equal(fg.toggleText({confirmed: 3}), '');
-  assert.deepEqual(fg.HIDDEN, ['primitive', 'unproven', 'unconfirmed']);
+  assert.deepEqual(fg.HIDDEN, ['gadget', 'unproven', 'unconfirmed']);
   assert.doesNotMatch(JSON.stringify(fg.BADGES), /dormant/i);
+});
+
+test('close-to-bug: query key, filter and sort', () => {
+
+  const close = {title: 'c', tags: ['gadget', 'close-to-bug'], timestamp: '2026-11-01T00:00:00Z', chain_key: 'ready'};
+  const plain = {title: 'p', tags: ['gadget'], timestamp: '2026-11-30T00:00:00Z', chain_key: 'ready'};
+  assert.equal(pv.isClose(close), true);
+  assert.equal(pv.isClose(plain), false);
+  assert.equal(pv.isClose({title: 'no tags'}), false);
+  const s = pv.parseQuery('close=1&sort=close');
+  assert.equal(s.close, true);
+  assert.equal(s.sort, 'close');
+  assert.equal(pv.buildQuery(s), 'sort=close&close=1');
+  assert.equal(pv.parseQuery('close=yes').close, false);
+  assert.deepEqual(pv.filterItems([plain, close], s).map(i => i.title), ['c']);
+  assert.deepEqual(pv.filterItems([plain, close], s, 'close').map(i => i.title), ['p', 'c']);
+  assert.deepEqual(pv.sortItems([plain, close], 'close').map(i => i.title), ['c', 'p']);
+  assert.deepEqual(pv.sortItems([plain, close], 'newest').map(i => i.title), ['p', 'c']);
 });

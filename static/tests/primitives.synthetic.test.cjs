@@ -42,16 +42,19 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     await page.goto(origin + '/#/dashboard');
     const nav = page.locator('.sidebar a[data-view="primitives"]');
     await nav.waitFor({timeout: 20000});
-    assert.equal(await nav.getAttribute('href'), '#/primitives');
+    assert.equal(await nav.getAttribute('href'), '#/gadgets');
+    assert.equal(await nav.innerText(), 'Gadgets');
+    // Distinct accessible name: each lane also has a "Gadgets" tab.
+    assert.equal(await nav.getAttribute('aria-label'), 'Gadgets across all programs');
     // The item sits after Submissions and before Recon intel in the Workspace navigation.
     assert.deepEqual(await page.locator('.sidebar .nav:not(.nav-foot) a[data-view]').evaluateAll(as => as.map(a => a.dataset.view)),
       ['dashboard', 'recent', 'submissions', 'primitives', 'recon', 'program']);
     await nav.click();
-    await page.waitForFunction(() => location.hash === '#/primitives');
+    await page.waitForFunction(() => location.hash === '#/gadgets');
     const host = page.locator('#primitives-host');
     await host.locator('[data-pv-state="loaded"]').waitFor({timeout: 20000});
-    assert.equal(await page.locator('#breadcrumb').innerText(), 'Primitives');
-    assert.equal(await page.title(), 'Primitives · Bounty Board');
+    assert.equal(await page.locator('#breadcrumb').innerText(), 'Gadgets');
+    assert.equal(await page.title(), 'Gadgets · Bounty Board');
     assert.equal(await nav.getAttribute('aria-current'), 'page');
 
     // Every program and lane, each primitive once; archived and superseded hidden behind the toggle.
@@ -66,7 +69,9 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
       assert.doesNotMatch(text, new RegExp(title));
     assert.equal((text.match(/Duplicate path/g) || []).length, 1);
     assert.doesNotMatch(text, /acme-alias/);
-    assert.doesNotMatch(text, /\bgadgets?\b/i); // user-facing text says "primitive"
+    // User-facing view text says "gadget" (fixture titles may still contain "primitive").
+    assert.doesNotMatch((await host.locator('.panel-head, .pv-summary, .pv-filters').allInnerTexts()).join(' '), /primitive/i);
+    assert.equal(await host.locator('#pv-search').getAttribute('placeholder'), 'Search gadgets');
     assert.match(await host.locator('[data-pv-warnings]').innerText(), /web_bounty\/broken-demo \/ web/);
 
     // A full row: program and lane, title, surface, class, grants, still needs, chain, promotion, source, age.
@@ -84,6 +89,19 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     assert.equal(await ready.locator('a[data-pv-source]').innerText(), 'A01');
     assert.equal(await ready.locator('a[data-pv-source]').getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/findings/A01');
     assert.match(await ready.locator('time.pv-age').getAttribute('datetime'), /^2026-11-30T10:00:00Z$/);
+    // close-to-bug: badge on the row, a chip with its count, a filter kept in the link, and a sort.
+    assert.equal(await ready.locator('[data-pv-close]').innerText(), 'Close to a bug');
+    assert.equal(await ready.getAttribute('data-close'), '');
+    assert.equal(await host.locator('[data-pv-close]').count(), 1);
+    const closeChip = host.locator('[data-pv-close-chip]');
+    assert.match(await closeChip.innerText(), /Close to a bug\s*1/);
+    await closeChip.click();
+    await page.waitForFunction(() => location.hash === '#/gadgets?close=1');
+    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Ready redirect primitive']);
+    assert.equal(await host.locator('[data-pv-close-chip]').getAttribute('aria-pressed'), 'true');
+    await host.locator('[data-pv-close-chip]').click();
+    await page.waitForFunction(() => location.hash === '#/gadgets');
+    assert.equal(await rows.count(), 12);
     const residual = rows.filter({hasText: 'Residual oracle primitive'});
     assert.equal(await residual.locator('.pv-class').innerText(), 'oracle');
     assert.equal(await residual.locator('[data-pv-field="tried"]').count(), 0); // no promotion record: nothing extra
@@ -98,7 +116,7 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
 
     // Hidden toggle (kept in the link) shows archived and superseded entries, marked.
     await host.locator('[data-pv-hidden-toggle]').check();
-    await page.waitForFunction(() => location.hash === '#/primitives?hidden=show');
+    await page.waitForFunction(() => location.hash === '#/gadgets?hidden=show');
     assert.equal(await rows.count(), 14);
     assert.equal(await host.locator('[data-pv-hidden]').count(), 2);
     await host.locator('[data-pv-hidden-toggle]').uncheck();
@@ -108,12 +126,12 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     for (const facet of ['program', 'surface', 'class', 'chain'])  // nothing is preselected
       assert.equal(await host.locator(`select[data-pv-facet="${facet}"]`).inputValue(), '', facet);
     await host.locator('select[data-pv-facet="class"]').selectOption('-');  // "(none)": no residual class recorded
-    await page.waitForFunction(() => location.hash === '#/primitives?class=-');
+    await page.waitForFunction(() => location.hash === '#/gadgets?class=-');
     assert.equal(await rows.count(), 10);
     await host.locator('select[data-pv-facet="class"]').selectOption('');
     await host.locator('select[data-pv-facet="program"]').selectOption('web_bounty/globex-demo');
     assert.equal(await rows.count(), 2);
-    await page.waitForFunction(() => location.hash === '#/primitives?program=web_bounty%2Fglobex-demo');
+    await page.waitForFunction(() => location.hash === '#/gadgets?program=web_bounty%2Fglobex-demo');
     await host.locator('[data-pv-clear]').first().click();
     assert.equal(await rows.count(), 12);
     await host.locator('select[data-pv-facet="surface"]').selectOption('intent');
@@ -130,7 +148,7 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     await host.locator('#pv-search').fill('svg cdn');
     assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Globex upload primitive']);
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'pv-search'); // typing keeps focus
-    await page.waitForFunction(() => location.hash === '#/primitives?q=svg+cdn');
+    await page.waitForFunction(() => location.hash === '#/gadgets?q=svg+cdn');
     await page.reload();
     await host.locator('[data-pv-state="loaded"]').waitFor({timeout: 20000});
     assert.equal(await rows.count(), 1);
@@ -159,8 +177,9 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
 
     // Phone: no horizontal overflow.
     await page.setViewportSize({width: 390, height: 844});
-    await page.goto(origin + '/#/primitives');
+    await page.goto(origin + '/#/primitives');   // the earlier route still opens the Gadgets view
     await host.locator('[data-pv-state="loaded"]').waitFor({timeout: 20000});
+    await page.waitForFunction(() => location.hash === '#/gadgets');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), 'phone layout overflows');
     await shot('primitives-phone.png');
 
@@ -184,7 +203,7 @@ test('findings ledger lists confirmed findings by default; primitives, unproven 
     // A06 is confirmed by status despite a DORMANT_ACTIVE tier; A07 has a CONFIRMED tier.
     assert.deepEqual(await ids(), ['A01', 'A06', 'A07']);
     const toggle = page.locator('label.archive-toggle:has([data-show-unconfirmed])');
-    assert.match(await toggle.innerText(), /Show primitives, unproven and unconfirmed\s*Primitive 1\s*Unproven 1\s*Unconfirmed 1/);
+    assert.match(await toggle.innerText(), /Show gadgets, unproven and unconfirmed\s*Gadget 1\s*Unproven 1\s*Unconfirmed 1/);
     assert.equal(await page.locator('[data-archived-count]').innerText(), 'Archived 1');
     assert.equal(await page.locator('.filters .result-count').innerText(), '3 of 3');
     assert.doesNotMatch(await page.locator('#app').innerText(), /dormant/i);
@@ -193,7 +212,7 @@ test('findings ledger lists confirmed findings by default; primitives, unproven 
     assert.deepEqual(await ids(), ['A01', 'A02', 'A03', 'A05', 'A06', 'A07']);
     // Display labels replace "dormant" in the status column (stored values are unchanged).
     const status = id => page.locator(`tr[data-finding-id="${id}"] select[data-metadata="status"]`);
-    assert.equal(await status('A02').locator('option:checked').innerText(), 'Primitive');
+    assert.equal(await status('A02').locator('option:checked').innerText(), 'Gadget');
     assert.equal(await status('A02').inputValue(), 'dormant');
     assert.equal(await status('A03').locator('option:checked').innerText(), 'Unproven');
     assert.equal(await status('A05').locator('option:checked').innerText(), 'raw');
@@ -201,7 +220,7 @@ test('findings ledger lists confirmed findings by default; primitives, unproven 
     // The Status filter offers the same labels.
     await page.locator('.filter-trigger[data-filter="status"]').click();
     const values = await page.locator('.filter-popover .option span:nth-of-type(1)').allInnerTexts();
-    assert.ok(values.includes('Primitive') && values.includes('Unproven') && !values.some(v => /dormant/i.test(v)), values.join(','));
+    assert.ok(values.includes('Gadget') && values.includes('Unproven') && !values.some(v => /dormant/i.test(v)), values.join(','));
     await page.locator('.filter-popover .option', {hasText: 'Unproven'}).locator('input').check();
     await page.locator('.filter-popover [data-filter-done]').click();
     assert.deepEqual(await ids(), ['A03']);

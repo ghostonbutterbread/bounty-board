@@ -1,22 +1,25 @@
-/* Primitives view (#/primitives?<query>, sidebar "Primitives"): every gadget-tagged
+/* Gadgets view (#/gadgets?<query>, sidebar "Gadgets"; internal view name and module
+ * file stay "primitives"): every gadget-tagged
  * MapStore entry across all programs and lanes, from GET /api/primitives (primitives.py,
  * see BACKEND_API.md). Each row shows program and lane, title, surface and residual class,
  * what it grants, what it still needs (requires), chain status and watch, the promotion
  * record (tried, untried, blocked) when present, the ledger source FID and the age.
  * Opening a row loads its body through the existing GET /api/map-observation, shown as
- * inert text exactly like the lane's Gadgets tab. User-facing text says "primitive", never
- * "gadget" (the data source is still MapStore entries tagged gadget).
+ * inert text exactly like the lane's Gadgets tab. User-facing text says "gadget".
+ * Entries tagged close-to-bug (one testable link from a submittable finding, set by
+ * agents with map_store.py tag) carry a "Close to a bug" badge and have their own chip.
  *
  * Query keys (unknown values fall back to defaults): program, surface, class (residual
  * class), chain (ready|deferred|watch|other|none), q (text), sort (newest|oldest|chain|
- * program), hidden=show (include archived and superseded entries, hidden by default like
+ * program|close), close=1 (close-to-bug only), hidden=show (include archived and superseded entries, hidden by default like
  * archived findings). Read-only: nothing here writes. Server strings are escaped with
  * ctx.esc before innerHTML; bodies go in through textContent only. */
 (function (root) {
   'use strict';
   const CHAIN_LABELS = {ready: 'Ready', deferred: 'Deferred', watch: 'Watch', other: 'Other', none: 'Not recorded'};
   const CHAIN_ORDER = ['ready', 'deferred', 'watch', 'other', 'none'];
-  const SORTS = {newest: 'Newest first', oldest: 'Oldest first', chain: 'Ready first', program: 'Program'};
+  const SORTS = {newest: 'Newest first', oldest: 'Oldest first', close: 'Close to a bug first', chain: 'Ready first', program: 'Program'};
+  const CLOSE_TAG = 'close-to-bug';
   const FACETS = ['program', 'surface', 'class', 'chain'];
   const NONE = '-';   // query and option value for "not recorded" (an empty surface or class)
   const PAGE = 100;
@@ -28,12 +31,13 @@
     const chain = q.get('chain') || '', sort = q.get('sort') || '';
     return {program: (q.get('program') || '').slice(0, 300), surface: (q.get('surface') || '').slice(0, 300),
       class: (q.get('class') || '').slice(0, 300), chain: Object.hasOwn(CHAIN_LABELS, chain) ? chain : '',
-      q: (q.get('q') || '').slice(0, 200), sort: Object.hasOwn(SORTS, sort) ? sort : 'newest', hidden: q.get('hidden') === 'show'};
+      q: (q.get('q') || '').slice(0, 200), sort: Object.hasOwn(SORTS, sort) ? sort : 'newest', hidden: q.get('hidden') === 'show', close: q.get('close') === '1'};
   }
   function buildQuery(s) {
     const q = new URLSearchParams();
     for (const key of [...FACETS, 'q']) if (s[key]) q.set(key, s[key]);
     if (s.sort && s.sort !== 'newest') q.set('sort', s.sort);
+    if (s.close) q.set('close', '1');
     if (s.hidden) q.set('hidden', 'show');
     return q.toString();
   }
@@ -45,6 +49,8 @@
     if (status === 'superseded' || text(item?.superseded_by)) return 'superseded';
     return '';
   }
+  // Close to a bug: the entry carries the close-to-bug marker tag.
+  const isClose = item => Array.isArray(item?.tags) && item.tags.includes(CLOSE_TAG);
   const facetValue = (item, key) => key === 'program' ? text(item?.program) : key === 'surface' ? text(item?.surface)
     : key === 'class' ? text(item?.capability?.residual_class) : key === 'chain' ? (Object.hasOwn(CHAIN_LABELS, item?.chain_key) ? item.chain_key : 'none') : '';
   function haystack(item) {
@@ -62,6 +68,7 @@
   // Items passing every filter; `except` ignores one facet (for that facet's own counts).
   function filterItems(items, s, except = '') {
     return (items || []).filter(item => item && typeof item === 'object' && (s.hidden || !hiddenReason(item)) &&
+      (except === 'close' || !s.close || isClose(item)) &&
       FACETS.every(key => key === except || !s[key] || facetValue(item, key) === (s[key] === NONE ? '' : s[key])) && matchesText(item, s.q));
   }
   function facetCounts(items, s, key) {
@@ -75,6 +82,7 @@
     const newest = (a, b) => time(b) - time(a);
     const list = [...items];
     if (sort === 'oldest') return list.sort((a, b) => time(a) - time(b));
+    if (sort === 'close') return list.sort((a, b) => isClose(b) - isClose(a) || newest(a, b));
     if (sort === 'chain') return list.sort((a, b) => CHAIN_ORDER.indexOf(facetValue(a, 'chain')) - CHAIN_ORDER.indexOf(facetValue(b, 'chain')) || newest(a, b));
     if (sort === 'program') return list.sort((a, b) => text(a.program).localeCompare(text(b.program)) || text(a.lane).localeCompare(text(b.lane)) || newest(a, b));
     return list.sort(newest);
@@ -87,7 +95,7 @@
     const program = matches.find(p => p.family === family) || matches[0];
     return program ? {program: String(program.id), lane, section: 'findings', finding: String(source.fid)} : null;
   }
-  const helpers = {CHAIN_LABELS, SORTS, NONE, parseQuery, buildQuery, hiddenReason, facetValue, matchesText, filterItems, facetCounts, sortItems, seconds, sourceTarget};
+  const helpers = {CHAIN_LABELS, SORTS, NONE, CLOSE_TAG, isClose, parseQuery, buildQuery, hiddenReason, facetValue, matchesText, filterItems, facetCounts, sortItems, seconds, sourceTarget};
   if (typeof module === 'object' && module.exports) { module.exports = helpers; return; }
 
   // ---- DOM -----------------------------------------------------------------
@@ -110,7 +118,7 @@
       if (!result || !Array.isArray(result.items)) throw new Error('invalid response');
       data = result;
     } catch {
-      error = 'Primitives could not be loaded. Use Refresh to retry.';
+      error = 'Gadgets could not be loaded. Use Refresh to retry.';
     } finally { loading = false; }
     repaint();
   }
@@ -138,11 +146,12 @@
     const source = item.source ? (target ? `<a class="pv-source" data-pv-source href="${esc(ctx.hrefFor(target))}" title="Open ledger finding ${esc(item.source.ledger)} ${esc(item.source.fid)}">${icon('bug')}<span>${esc(item.source.fid)}</span></a>`
       : `<span class="pv-source" data-pv-source title="Ledger ${esc(item.source.ledger)}">${icon('bug')}<span>${esc(item.source.ledger)} ${esc(item.source.fid)}</span></span>`) : '';
     const chainBadge = `<span class="badge pv-chain" data-pv-chain="${esc(chain)}"${chain === 'other' ? ` title="${esc(c.chain_status)}"` : ''}>${esc(chain === 'other' ? `Chain: ${c.chain_status}` : CHAIN_LABELS[chain])}</span>`;
-    const status = text(item.status);
+    const status = text(item.status), close = isClose(item);
+    const closeBadge = close ? `<span class="badge pv-close-badge" data-pv-close title="One testable link from a submittable finding: see Untried">${icon('bullseye')}Close to a bug</span>` : '';
     const fields = [field('grants', 'Grants', c.grants), field('requires', 'Still needs', c.requires), field('chain_watch', 'Chain watch', c.chain_watch),
       listField('tried', 'Tried', p.tried), listField('untried', 'Untried', p.untried), listField('blocked', 'Blocked', p.blocked)].join('');
-    return `<article class="pv-row${isOpen ? ' pv-open' : ''}" data-pv-row data-pv-index="${index}" data-chain="${esc(chain)}"${hidden ? ` data-hidden-reason="${hidden}"` : ''}>
-      <div class="pv-head"><button type="button" class="pv-title" data-pv-open="${index}" aria-expanded="${isOpen}" aria-controls="pv-detail-${index}">${icon(isOpen ? 'angle-down' : 'angle-right')}<span>${esc(text(item.title) || 'Untitled primitive')}</span></button>${chainBadge}${stamp != null ? `<time class="pv-age" datetime="${esc(item.timestamp)}" title="${esc(ctx.ui.absoluteTime(stamp))}">${esc(ctx.ui.relativeTime(stamp))}</time>` : '<span class="pv-age hint">Age unknown</span>'}</div>
+    return `<article class="pv-row${isOpen ? ' pv-open' : ''}" data-pv-row data-pv-index="${index}" data-chain="${esc(chain)}"${close ? ' data-close' : ''}${hidden ? ` data-hidden-reason="${hidden}"` : ''}>
+      <div class="pv-head"><button type="button" class="pv-title" data-pv-open="${index}" aria-expanded="${isOpen}" aria-controls="pv-detail-${index}">${icon(isOpen ? 'angle-down' : 'angle-right')}<span>${esc(text(item.title) || 'Untitled gadget')}</span></button>${closeBadge}${chainBadge}${stamp != null ? `<time class="pv-age" datetime="${esc(item.timestamp)}" title="${esc(ctx.ui.absoluteTime(stamp))}">${esc(ctx.ui.relativeTime(stamp))}</time>` : '<span class="pv-age hint">Age unknown</span>'}</div>
       <div class="pv-meta">${where}${text(item.surface) ? `<span class="pv-surface" title="Surface">${esc(text(item.surface))}</span>` : ''}${c.residual_class ? `<span class="pv-class" title="Residual class">${esc(c.residual_class)}</span>` : ''}${status ? `<span class="badge outline pv-status" data-pv-status="${esc(status)}">${esc(status)}</span>` : ''}${hidden ? `<span class="badge warning" data-pv-hidden>${esc(hidden === 'archived' ? 'Archived' : 'Superseded')}</span>` : ''}${source}</div>
       ${fields ? `<dl class="pv-fields">${fields}</dl>` : `<p class="hint pv-nofields">${esc(item.body === 'no_path' ? 'No body recorded for this entry.' : item.body === 'missing' ? 'The body file is missing.' : item.body === 'ok' || item.body === 'truncated' ? 'No Capability block recorded.' : 'The body could not be read.')}</p>`}
       <div class="pv-detail" id="pv-detail-${index}" data-pv-detail${isOpen ? '' : ' hidden'}></div>
@@ -176,7 +185,7 @@
     if (box) fillDetail(box, item);
   }
   function paint(host) {
-    if (!data) { host.innerHTML = `<div class="panel state" data-pv-state="${error ? 'error' : 'loading'}">${esc(error || 'Loading primitives…')}</div>`; return; }
+    if (!data) { host.innerHTML = `<div class="panel state" data-pv-state="${error ? 'error' : 'loading'}">${esc(error || 'Loading gadgets…')}</div>`; return; }
     const active = document.activeElement, focus = active && host.contains(active) ? {facet: active.dataset?.pvFacet, search: active.id === 'pv-search', start: active.selectionStart, end: active.selectionEnd, hidden: active.matches?.('[data-pv-hidden-toggle]'), sort: active.matches?.('[data-pv-sort]')} : null;
     const s = state(), items = data.items;
     const hiddenCount = items.filter(item => item && hiddenReason(item)).length;
@@ -184,25 +193,27 @@
     current = sortItems(filterItems(items, s), s.sort);
     const chains = facetCounts(items, s, 'chain');
     const summary = CHAIN_ORDER.filter(k => chains.get(k)).map(k => `<button type="button" class="pv-chip${s.chain === k ? ' active' : ''}" data-pv-chain-chip="${k}" aria-pressed="${s.chain === k}"><span class="pv-dot" data-pv-chain="${k}"></span>${esc(CHAIN_LABELS[k])} <strong>${chains.get(k)}</strong></button>`).join('');
-    const anyFilter = FACETS.some(k => s[k]) || s.q;
+    const closeCount = filterItems(items, s, 'close').filter(isClose).length;
+    const closeChip = closeCount || s.close ? `<button type="button" class="pv-chip pv-close-chip${s.close ? ' active' : ''}" data-pv-close-chip aria-pressed="${s.close}">${icon('bullseye')}Close to a bug <strong>${closeCount}</strong></button>` : '';
+    const anyFilter = FACETS.some(k => s[k]) || s.q || s.close;
     const warnings = (data.warnings || []).filter(w => w && typeof w === 'object');
     const notes = [
-      data.truncated ? `<p class="message warning" data-pv-truncated>Showing the newest ${esc(data.returned)} of ${esc(data.total)} primitives (server limit).</p>` : '',
+      data.truncated ? `<p class="message warning" data-pv-truncated>Showing the newest ${esc(data.returned)} of ${esc(data.total)} gadgets (server limit).</p>` : '',
       warnings.length ? `<p class="message warning" data-pv-warnings>${warnings.length} ${warnings.length === 1 ? 'lane has' : 'lanes have'} an unreadable MapStore index: ${warnings.map(w => esc(`${w.program} / ${w.lane}`)).join(', ')}.</p>` : '',
-      (data.warnings || []).includes('discovery_incomplete') ? '<p class="message warning">Program discovery was incomplete; some primitives may be missing.</p>' : ''].join('');
+      (data.warnings || []).includes('discovery_incomplete') ? '<p class="message warning">Program discovery was incomplete; some gadgets may be missing.</p>' : ''].join('');
     const rows = current.slice(0, shown).map(row).join('');
     host.innerHTML = `<section class="panel pv" data-pv-state="loaded">
-      <div class="panel-head"><div><h2>Primitives</h2><p class="hint">Primitives recorded in MapStore, across ${esc(data.lanes_scanned ?? 0)} lanes. A primitive is chain material, not a finding: what it grants, what it still needs, and what to watch for.</p></div></div>
+      <div class="panel-head"><div><h2>Gadgets</h2><p class="hint">Gadgets recorded in MapStore, across ${esc(data.lanes_scanned ?? 0)} lanes. A gadget is chain material, not a finding: what it grants, what it still needs, and what to watch for. "Close to a bug" marks the ones one testable link away.</p></div></div>
       ${notes ? `<div class="panel-pad pv-notes">${notes}</div>` : ''}
-      <div class="pv-summary" aria-label="Chain status">${summary}</div>
+      <div class="pv-summary" aria-label="Close to a bug and chain status">${closeChip}${summary}</div>
       <div class="filters pv-filters">${select('program', 'Program', s, v => v)}${select('surface', 'Surface', s, v => v || '(none)')}${select('class', 'Class', s, v => v || '(none)')}${select('chain', 'Chain status', s, v => CHAIN_LABELS[v] || v)}
-        <div class="input-icon pv-search">${icon('search')}<input id="pv-search" aria-label="Search primitives" placeholder="Search primitives" value="${esc(s.q)}" autocomplete="off"></div>
+        <div class="input-icon pv-search">${icon('search')}<input id="pv-search" aria-label="Search gadgets" placeholder="Search gadgets" value="${esc(s.q)}" autocomplete="off"></div>
         <label class="pv-facet">Sort<select data-pv-sort>${Object.entries(SORTS).map(([k, label]) => `<option value="${k}"${s.sort === k ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
         ${hiddenCount ? `<label class="archive-toggle"><input type="checkbox" data-pv-hidden-toggle ${s.hidden ? 'checked' : ''}><span>Show archived and superseded</span><span class="badge outline" data-pv-hidden-count>Hidden ${hiddenCount}</span></label>` : ''}
         <span class="result-count" data-pv-count>${current.length} of ${pool.length}</span>
         ${anyFilter ? '<button type="button" class="link-button" data-pv-clear>Clear filters</button>' : ''}</div>
       ${current.length ? `<div class="pv-list">${rows}</div>${current.length > shown ? `<div class="pv-more"><button type="button" class="button sm" data-pv-more>Show ${Math.min(PAGE, current.length - shown)} more</button><span class="hint">${current.length - shown} not shown</span></div>` : ''}`
-        : `<div class="empty">${icon(items.length ? 'filter' : 'inbox')}<strong>${items.length ? (pool.length ? 'No primitives match these filters.' : 'Every primitive is archived or superseded.') : 'No primitives were found in MapStore.'}</strong>${anyFilter ? '<button type="button" class="link-button" data-pv-clear>Clear filters</button>' : ''}</div>`}
+        : `<div class="empty">${icon(items.length ? 'filter' : 'inbox')}<strong>${items.length ? (pool.length ? 'No gadgets match these filters.' : 'Every gadget is archived or superseded.') : 'No gadgets were found in MapStore.'}</strong>${anyFilter ? '<button type="button" class="link-button" data-pv-clear>Clear filters</button>' : ''}</div>`}
     </section>`;
     host.querySelectorAll('[data-pv-detail]').forEach(box => { const item = current[Number(box.id.slice('pv-detail-'.length))]; if (item && open.has(keyOf(item))) { fillDetail(box, item); loadBody(item); } });
     if (focus) {
@@ -233,7 +244,8 @@
     }
     const chip = event.target.closest('[data-pv-chain-chip]');
     if (chip) { setQuery({chain: state().chain === chip.dataset.pvChainChip ? '' : chip.dataset.pvChainChip}); return; }
-    if (event.target.closest('[data-pv-clear]')) { setQuery({program: '', surface: '', class: '', chain: '', q: ''}); ctx.app.querySelector('#pv-search')?.focus(); return; }
+    if (event.target.closest('[data-pv-close-chip]')) { setQuery({close: !state().close}); ctx.app.querySelector('[data-pv-close-chip]')?.focus(); return; }
+    if (event.target.closest('[data-pv-clear]')) { setQuery({program: '', surface: '', class: '', chain: '', q: '', close: false}); ctx.app.querySelector('#pv-search')?.focus(); return; }
     if (event.target.closest('[data-pv-more]')) { shown += PAGE; repaint(); ctx.app.querySelector('[data-pv-more]')?.focus(); }
   }
   function onChange(event) {
