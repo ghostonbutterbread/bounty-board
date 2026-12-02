@@ -90,7 +90,11 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     assert.equal(await ready.locator('a[data-pv-source]').getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/findings/A01');
     assert.match(await ready.locator('time.pv-age').getAttribute('datetime'), /^2026-11-30T10:00:00Z$/);
     // close-to-bug: badge on the row, a chip with its count, a filter kept in the link, and a sort.
-    assert.equal(await ready.locator('[data-pv-close]').innerText(), 'Close to a bug');
+    // Tagged on 2026-11-01 (fixture tag_history), so the badge shows its age and reads stale.
+    assert.match(await ready.locator('[data-pv-close]').innerText(), /^Close to a bug · \d+d · stale$/);
+    assert.equal(await ready.locator('[data-pv-close-stale]').count(), 1);
+    assert.match(await ready.locator('[data-pv-close]').getAttribute('title'), /^Tagged \d+ days ago with no result since/);
+    assert.equal(await host.locator('[data-pv-close-stale-count]').innerText(), '1 stale');
     assert.equal(await ready.getAttribute('data-close'), '');
     assert.equal(await host.locator('[data-pv-close]').count(), 1);
     const closeChip = host.locator('[data-pv-close-chip]');

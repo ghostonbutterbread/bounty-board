@@ -24,6 +24,8 @@
 .pv-title:hover span{color:var(--accent-text);text-decoration:underline;text-underline-offset:2px}
 .pv-chain{flex:none}
 .pv-close-badge{flex:none;display:inline-flex;align-items:center;gap:4px;background:var(--danger-soft,var(--accent-soft));color:var(--danger,var(--accent-text));border-color:transparent;font-weight:600}
+.pv-close-badge.pv-close-stale{background:var(--warning-soft,var(--accent-soft));color:var(--warning,var(--accent-text));box-shadow:inset 0 0 0 1px var(--warning,currentColor)}
+.pv-close-stale-count{margin-left:6px;padding:0 6px;border-radius:999px;background:var(--warning-soft,var(--accent-soft));color:var(--warning,var(--accent-text));font-weight:600}
 .pv-close-chip .fa{color:var(--danger,var(--accent-text))}
 .pv-row[data-close]{box-shadow:inset 3px 0 0 var(--danger,var(--accent))}
 .pv-chain[data-pv-chain="ready"]{background:var(--success-soft);color:var(--success);border-color:transparent}

@@ -128,3 +128,16 @@ test('close-to-bug: query key, filter and sort', () => {
   assert.deepEqual(pv.sortItems([plain, close], 'close').map(i => i.title), ['c', 'p']);
   assert.deepEqual(pv.sortItems([plain, close], 'newest').map(i => i.title), ['p', 'c']);
 });
+
+test('close-to-bug: tag age, stale flag, and oldest tag first in the close sort', () => {
+  const now = Date.parse('2026-12-02T12:00:00Z') / 1000;
+  const fresh = {title: 'fresh', tags: ['gadget', 'close-to-bug'], close_since: '2026-12-02T01:00:00Z', timestamp: '2026-12-02T01:00:00Z'};
+  const old = {title: 'old', tags: ['gadget', 'close-to-bug'], close_since: '2026-11-10T00:00:00Z', timestamp: '2026-12-01T00:00:00Z'};
+  const edge = {title: 'edge', tags: ['gadget', 'close-to-bug'], close_since: '2026-11-18T12:00:00Z', timestamp: '2026-11-18T12:00:00Z'};
+  const unknown = {title: 'unknown', tags: ['gadget', 'close-to-bug'], timestamp: '2026-12-02T00:00:00Z'};
+  const plain = {title: 'plain', tags: ['gadget'], close_since: '2026-01-01T00:00:00Z', timestamp: '2026-12-02T02:00:00Z'};
+  assert.equal(pv.STALE_DAYS, 14);
+  assert.deepEqual([fresh, old, edge, unknown, plain].map(i => pv.closeAge(i, now)), [0, 22, 14, null, null]);
+  assert.deepEqual([fresh, old, edge, unknown, plain].map(i => pv.isStale(i, now)), [false, true, true, false, false]);
+  assert.deepEqual(pv.sortItems([plain, fresh, unknown, old, edge], 'close').map(i => i.title), ['old', 'edge', 'fresh', 'unknown', 'plain']);
+});

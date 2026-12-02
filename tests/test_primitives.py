@@ -56,6 +56,17 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(parsed['source'])
         self.assertEqual(primitives.parse_body('only prose\n'), {'capability': {}, 'promotion': {}, 'source': None})
 
+    def test_close_since_prefers_the_latest_add_and_falls_back_to_the_write(self):
+        close = ['gadget', 'close-to-bug']
+        self.assertIsNone(primitives.close_since({'tags': ['gadget'], 'timestamp': '2026-11-01T00:00:00Z'}))
+        self.assertEqual(primitives.close_since({'tags': close, 'timestamp': '2026-11-02T00:00:00Z'}), '2026-11-02T00:00:00Z')
+        self.assertEqual(primitives.close_since({'tags': close, 'timestamp': '2026-11-02T00:00:00Z', 'tag_history': 'bad'}),
+                         '2026-11-02T00:00:00Z')
+        history = [{'timestamp': '2026-11-03T00:00:00Z', 'added': ['close-to-bug']}, {'added': ['close-to-bug']},
+                   {'timestamp': '2026-11-04T00:00:00Z', 'added': 'close-to-bug'}, 7]
+        self.assertEqual(primitives.close_since({'tags': close, 'timestamp': 'x', 'tag_history': history}), '2026-11-03T00:00:00Z')
+        self.assertIsNone(primitives.close_since({'tags': close, 'timestamp': None}))
+
     def test_chain_keys_and_bounded_values(self):
         self.assertEqual([primitives.chain_key(v) for v in ('ready', 'Deferred', 'watch (until X)', 'd19-filed', '', None)],
                          ['ready', 'deferred', 'watch', 'other', 'none', 'none'])
@@ -151,6 +162,10 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual({t: by_title[t]['body'] for t in ('Missing body primitive', 'No path primitive', 'Unsafe path primitive', 'Prose primitive')},
                          {'Missing body primitive': 'missing', 'No path primitive': 'no_path', 'Unsafe path primitive': 'unavailable', 'Prose primitive': 'ok'})
         self.assertEqual(by_title['Prose primitive']['capability'], {})
+        # close_since: the latest event that added close-to-bug; tag_history itself stays on the server.
+        self.assertEqual(ready['close_since'], '2026-11-01T10:00:00Z')
+        self.assertIsNone(by_title['Residual oracle primitive']['close_since'])
+        self.assertFalse(any('tag_history' in item for item in by_title.values()))
 
     def test_body_symlink_is_not_followed(self):
         target = self.root / 'web_bounty/acme-demo/web/recon/maps/redirect/_surface/ready/index.md'
