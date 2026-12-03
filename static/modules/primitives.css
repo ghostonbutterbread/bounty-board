@@ -70,7 +70,7 @@ a.pv-source{color:var(--accent-text)}
 .pv-pill-gives.pv-pill-impact{background:var(--danger-soft,var(--accent-soft));color:var(--danger,var(--accent-text))}
 .pv-name{min-width:0}
 .pv-preview{margin:4px 0 0 16px;font-size:var(--text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pv-needs{margin:0;padding:0;list-style:none}
+.pv-field dd ul.pv-needs{margin:0;padding:0;list-style:none}
 .pv-needs b{color:var(--text-3);font-weight:400}
 /* chain keywords and groups */
 .pv-keywords{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);padding:0 var(--space-5) var(--space-3);font-size:var(--text-sm)}
