@@ -19,6 +19,9 @@ Read-only and bounded:
     when more exist. Each body is opened component-wise without following
     symlinks and at most MAX_BODY_BYTES are read; at most MAX_TOTAL_BODY_BYTES
     are read per request, after which bodies are skipped (``body: skipped``).
+  * ``close_since`` is when a close-to-bug gadget got the tag: the latest
+    ``tag_history`` event that added it, else the entry's own timestamp (the
+    tag was set by the write). ``tag_history`` itself is not returned.
   * Nothing is written, cached on disk or executed. Archived and superseded
     entries are included and flagged by their own fields; hiding them is a
     display decision (static/modules/primitives.js).
@@ -39,7 +42,8 @@ CAPABILITY_KEYS = ('grants', 'requires', 'crosses', 'crosses_detail', 'chain_sta
                    'residual_class', 'disclosed_by', 'composes_with')
 PROMOTION_KEYS = ('tried', 'untried', 'blocked')
 CHAIN_STATUSES = ('ready', 'deferred', 'watch')
-EXTRA_INDEX_FIELDS = ('superseded_by',)
+EXTRA_INDEX_FIELDS = ('superseded_by', 'tag_history')
+CLOSE_TAG = 'close-to-bug'
 
 _FIELD_LINE = re.compile(r'^[ \t]*[-*][ \t]+([a-z_]+)[ \t]*:[ \t]?(.*)$')
 _SOURCE_LINE = re.compile(r'^[ \t]*Source:[ \t]*ledger[ \t]+(\S+)[ \t]+(\S+)')
@@ -117,6 +121,19 @@ def read_prefix(base, relative, limit):
     return data[:limit], len(data) > limit
 
 
+def close_since(row):
+    """When close-to-bug was last added to this entry, or None when it does not carry the tag."""
+    if CLOSE_TAG not in (row.get('tags') or []):
+        return None
+    history = row.get('tag_history')
+    for event in reversed(history if isinstance(history, list) else []):
+        if (isinstance(event, dict) and isinstance(event.get('added'), list) and CLOSE_TAG in event['added']
+                and isinstance(event.get('timestamp'), str) and event['timestamp']):
+            return event['timestamp']
+    stamp = row.get('timestamp')
+    return stamp if isinstance(stamp, str) and stamp else None
+
+
 def _dated(item):
     return isinstance(item.get('timestamp'), str) and bool(item['timestamp'])
 
@@ -172,8 +189,11 @@ def collect(root, families, map_entries, *, max_entries=None, max_body_bytes=Non
                 for row in merged.values():
                     if 'gadget' not in (row.get('tags') or []):
                         continue
+                    since = close_since(row)
+                    row = {key: value for key, value in row.items() if key != 'tag_history'}
                     found.append({'program': f'{family}/{program.name}', 'family': family,
-                                  'program_name': program.name, 'lane': lane.name, '_lane_dir': lane, **row})
+                                  'program_name': program.name, 'lane': lane.name, '_lane_dir': lane, **row,
+                                  'close_since': since})
     # Newest first (ISO timestamps compare as text), ties by program, lane and path; undated last.
     found.sort(key=lambda item: (item['program'], item['lane'], str(item.get('path') or '')))
     dated = [item for item in found if _dated(item)]

@@ -51,6 +51,10 @@
   }
   // Close to a bug: the entry carries the close-to-bug marker tag.
   const isClose = item => Array.isArray(item?.tags) && item.tags.includes(CLOSE_TAG);
+  // Days since a close-to-bug gadget got the tag (close_since from the API); stale at STALE_DAYS with no result.
+  const STALE_DAYS = 14;
+  const closeAge = (item, now = Date.now() / 1000) => { const t = isClose(item) ? seconds(item.close_since) : null; return t == null ? null : Math.max(0, Math.floor((now - t) / 86400)); };
+  const isStale = (item, now) => (closeAge(item, now) ?? -1) >= STALE_DAYS;
   const facetValue = (item, key) => key === 'program' ? text(item?.program) : key === 'surface' ? text(item?.surface)
     : key === 'class' ? text(item?.capability?.residual_class) : key === 'chain' ? (Object.hasOwn(CHAIN_LABELS, item?.chain_key) ? item.chain_key : 'none') : '';
   function haystack(item) {
@@ -82,7 +86,8 @@
     const newest = (a, b) => time(b) - time(a);
     const list = [...items];
     if (sort === 'oldest') return list.sort((a, b) => time(a) - time(b));
-    if (sort === 'close') return list.sort((a, b) => isClose(b) - isClose(a) || newest(a, b));
+    const tagged = item => seconds(item.close_since) ?? Infinity;
+    if (sort === 'close') return list.sort((a, b) => isClose(b) - isClose(a) || (isClose(a) ? tagged(a) - tagged(b) : newest(a, b)));
     if (sort === 'chain') return list.sort((a, b) => CHAIN_ORDER.indexOf(facetValue(a, 'chain')) - CHAIN_ORDER.indexOf(facetValue(b, 'chain')) || newest(a, b));
     if (sort === 'program') return list.sort((a, b) => text(a.program).localeCompare(text(b.program)) || text(a.lane).localeCompare(text(b.lane)) || newest(a, b));
     return list.sort(newest);
@@ -95,7 +100,7 @@
     const program = matches.find(p => p.family === family) || matches[0];
     return program ? {program: String(program.id), lane, section: 'findings', finding: String(source.fid)} : null;
   }
-  const helpers = {CHAIN_LABELS, SORTS, NONE, CLOSE_TAG, isClose, parseQuery, buildQuery, hiddenReason, facetValue, matchesText, filterItems, facetCounts, sortItems, seconds, sourceTarget};
+  const helpers = {CHAIN_LABELS, SORTS, NONE, CLOSE_TAG, STALE_DAYS, isClose, closeAge, isStale, parseQuery, buildQuery, hiddenReason, facetValue, matchesText, filterItems, facetCounts, sortItems, seconds, sourceTarget};
   if (typeof module === 'object' && module.exports) { module.exports = helpers; return; }
 
   // ---- DOM -----------------------------------------------------------------
@@ -147,7 +152,10 @@
       : `<span class="pv-source" data-pv-source title="Ledger ${esc(item.source.ledger)}">${icon('bug')}<span>${esc(item.source.ledger)} ${esc(item.source.fid)}</span></span>`) : '';
     const chainBadge = `<span class="badge pv-chain" data-pv-chain="${esc(chain)}"${chain === 'other' ? ` title="${esc(c.chain_status)}"` : ''}>${esc(chain === 'other' ? `Chain: ${c.chain_status}` : CHAIN_LABELS[chain])}</span>`;
     const status = text(item.status), close = isClose(item);
-    const closeBadge = close ? `<span class="badge pv-close-badge" data-pv-close title="One testable link from a submittable finding: see Untried">${icon('bullseye')}Close to a bug</span>` : '';
+    const days = closeAge(item), stale = (days ?? -1) >= STALE_DAYS;
+    const ago = days == null ? '' : days === 0 ? 'today' : `${days} day${days === 1 ? '' : 's'} ago`;
+    const closeTitle = `${ago ? `Tagged ${ago}${stale ? ' with no result since: run the remaining test or clear the tag' : ''}. ` : ''}One testable link from a submittable finding: see Untried`;
+    const closeBadge = close ? `<span class="badge pv-close-badge${stale ? ' pv-close-stale' : ''}" data-pv-close${days != null ? ` data-pv-close-days="${days}"` : ''}${stale ? ' data-pv-close-stale' : ''} title="${esc(closeTitle)}">${icon('bullseye')}Close to a bug${days == null ? '' : ` · ${days === 0 ? 'today' : `${days}d`}${stale ? ' · stale' : ''}`}</span>` : '';
     const fields = [field('grants', 'Grants', c.grants), field('requires', 'Still needs', c.requires), field('chain_watch', 'Chain watch', c.chain_watch),
       listField('tried', 'Tried', p.tried), listField('untried', 'Untried', p.untried), listField('blocked', 'Blocked', p.blocked)].join('');
     return `<article class="pv-row${isOpen ? ' pv-open' : ''}" data-pv-row data-pv-index="${index}" data-chain="${esc(chain)}"${close ? ' data-close' : ''}${hidden ? ` data-hidden-reason="${hidden}"` : ''}>
@@ -193,8 +201,9 @@
     current = sortItems(filterItems(items, s), s.sort);
     const chains = facetCounts(items, s, 'chain');
     const summary = CHAIN_ORDER.filter(k => chains.get(k)).map(k => `<button type="button" class="pv-chip${s.chain === k ? ' active' : ''}" data-pv-chain-chip="${k}" aria-pressed="${s.chain === k}"><span class="pv-dot" data-pv-chain="${k}"></span>${esc(CHAIN_LABELS[k])} <strong>${chains.get(k)}</strong></button>`).join('');
-    const closeCount = filterItems(items, s, 'close').filter(isClose).length;
-    const closeChip = closeCount || s.close ? `<button type="button" class="pv-chip pv-close-chip${s.close ? ' active' : ''}" data-pv-close-chip aria-pressed="${s.close}">${icon('bullseye')}Close to a bug <strong>${closeCount}</strong></button>` : '';
+    const closeItems = filterItems(items, s, 'close').filter(isClose), closeCount = closeItems.length;
+    const staleCount = closeItems.filter(item => isStale(item)).length;
+    const closeChip = closeCount || s.close ? `<button type="button" class="pv-chip pv-close-chip${s.close ? ' active' : ''}" data-pv-close-chip aria-pressed="${s.close}">${icon('bullseye')}Close to a bug <strong>${closeCount}</strong>${staleCount ? `<span class="pv-close-stale-count" data-pv-close-stale-count title="Tagged ${STALE_DAYS}+ days ago with no result">${staleCount} stale</span>` : ''}</button>` : '';
     const anyFilter = FACETS.some(k => s[k]) || s.q || s.close;
     const warnings = (data.warnings || []).filter(w => w && typeof w === 'object');
     const notes = [

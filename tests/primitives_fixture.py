@@ -66,7 +66,10 @@ def make_root(root):
     # ---- acme-demo/web ----
     acme = [
         entry('Ready redirect primitive', 'redirect/_surface/ready/index.md', ts='2026-11-30T10:00:00Z', surface='open-redirect',
-              tags=('gadget', 'close-to-bug')),
+              tags=('gadget', 'close-to-bug'),
+              tag_history=[{'timestamp': '2026-10-20T10:00:00Z', 'added': ['close-to-bug'], 'removed': [], 'agent': 'f', 'reason': 'first'},
+                           {'timestamp': '2026-10-25T10:00:00Z', 'added': [], 'removed': ['close-to-bug'], 'agent': 'f', 'reason': 'negative'},
+                           {'timestamp': '2026-11-01T10:00:00Z', 'added': ['close-to-bug'], 'removed': [], 'agent': 'f', 'reason': 'one link left'}]),
         entry('Residual oracle primitive', 'xss/_surface/oracle/index.md', ts='2026-11-29T10:00:00Z', tags=('gadget', 'residual')),
         entry('Archived primitive', 'xss/_surface/archived/index.md', ts='2026-11-28T10:00:00Z', status='archived'),
         entry('Superseded primitive', 'xss/_surface/superseded/index.md', ts='2026-11-27T10:00:00Z',
