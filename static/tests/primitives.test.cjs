@@ -183,7 +183,12 @@ test('chain map: links on compatible hosts, longest chains, wanted capabilities'
   const leak = g('leak', [['anonymous']], ['known-id']);
   const map = pv.chainMap([inject, sink, ato, sandbox, idor, leak, item({title: 'unclassified'})]);
   assert.equal(map.classified, 6);
-  assert.deepEqual(map.chains.map(c => c.map(i => i.title)), [['inject', 'sink', 'ato'], ['leak', 'idor']]);
+  // Links, keyed by the needed term each meets; the leak -> idor link gives impact, so it sorts first.
+  assert.deepEqual(map.links.map(l => [l.term, l.givers.map(i => i.title), l.takers.map(i => i.title)]),
+    [['known-id', ['leak'], ['idor']], ['victim-session@app.example.test', ['sink'], ['ato']], ['html-injection@app.example.test', ['inject'], ['sink']]]);
+  // Several suppliers and users of one capability are one link, not every combination.
+  const more = pv.chainMap([sink, g('sink2', [['own-account']], ['xss@app.example.test']), ato, g('ato2', [['xss@app.example.test']], ['ato'])]);
+  assert.deepEqual(more.links.map(l => [l.givers.length, l.takers.length]), [[2, 1], [2, 1]]);
   // CSP bypass is needed and given by nothing here; sandbox XSS does not meet the app's needs; preconditions are never wanted.
   assert.deepEqual(map.wanted.map(w => [w.term, w.unlocks.map(i => i.title)]), [['csp-bypass@app.example.test', ['sink']]]);
   assert.deepEqual(Object.fromEntries(map.counts)['xss'], {gives: 2, needs: 0});
@@ -196,5 +201,5 @@ test('a gadget that only rebuilds what you already hold is not "unlocked" by it'
   const cdn = g('cdn', [['html-injection@web.example.test']], ['xss@web.example.test']);
   const xssSink = g('xss sink', [['own-account']], ['xss@web.example.test']);
   assert.equal(pv.chainSide(cdn, pv.parseChainQuery('xss can')), '');      // needs a piece XSS provides, but only gives XSS back
-  assert.deepEqual(pv.chainMap([xssSink, cdn]).chains, []);                  // so no xss -> xss link either
+  assert.deepEqual(pv.chainMap([xssSink, cdn]).links, []);                   // so no xss -> xss link either
 });

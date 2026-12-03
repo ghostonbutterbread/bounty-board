@@ -182,25 +182,23 @@
     [[have, want], [want, have]].some(([p, h]) => p.startsWith('*.') && (h === p.slice(2) || h.endsWith(p.slice(1))));
   const satisfies = (have, want) => !PRECONDITIONS.has(termWord(want)) && hostsCompatible(termHost(have), termHost(want)) &&
     (termWord(want) === termWord(have) || (IMPLIES[termWord(have)] || []).includes(termWord(want)));
-  // One program's chain map: links (a gadget's gives meets another's needs), chains (paths of
-  // two or more gadgets, longest first), wanted (needed capabilities nothing here gives, with what
-  // each would unlock) and per-word counts.
+  // One program's chain map: links (gadgets that give a capability -> gadgets that need it and
+  // add something beyond it), wanted (needed capabilities nothing here gives, with what each would
+  // unlock) and per-word counts. A link is keyed by the needed term it meets, so three suppliers and
+  // four users of "XSS on www" are one link, not twelve chains.
   function chainMap(items) {
     const nodes = (items || []).map(item => ({item, chain: chainOf(item)})).filter(n => n.chain);
-    // b follows a when a gives something b needs and b hands over something a did not already give.
-    const next = nodes.map(a => nodes.filter(b => b !== a && b.chain.needs.some(g => g.some(want => a.chain.gives.some(have => satisfies(have, want))))
-      && b.chain.gives.some(out => !a.chain.gives.some(have => satisfies(have, out) || termWord(have) === termWord(out) && hostsCompatible(termHost(have), termHost(out))))));
-    const incoming = new Set(next.flat());
-    const chains = [], seenEdge = new Set();
-    const walk = (node, path) => {
-      const outs = next[nodes.indexOf(node)].filter(n => !path.includes(n));
-      if (!outs.length || path.length >= 4) { if (path.length > 1) chains.push(path); return; }
-      for (const n of outs) walk(n, [...path, n]);
-    };
-    for (const node of nodes) if (!incoming.has(node)) walk(node, [node]);
-    for (const node of nodes) if (incoming.has(node) && !chains.some(c => c.includes(node))) walk(node, [node]);   // cycles
-    chains.sort((a, b) => b.length - a.length);
-    const kept = chains.filter(c => { const key = c.map(n => nodes.indexOf(n)).join('>'); if (seenEdge.has(key)) return false; seenEdge.add(key); return true; }).slice(0, 12);
+    const adds = (a, b) => b.chain.gives.some(out => !a.chain.gives.some(have => satisfies(have, out) || termWord(have) === termWord(out) && hostsCompatible(termHost(have), termHost(out))));
+    const linkMap = new Map();
+    for (const b of nodes) for (const a of nodes) {
+      if (a === b || !adds(a, b)) continue;
+      const want = b.chain.needs.flat().find(w => a.chain.gives.some(have => satisfies(have, w)));
+      if (!want) continue;
+      if (!linkMap.has(want)) linkMap.set(want, {term: want, givers: [], takers: []});
+      const link = linkMap.get(want);
+      if (!link.givers.includes(a.item)) link.givers.push(a.item);
+      if (!link.takers.includes(b.item)) link.takers.push(b.item);
+    }
     const wanted = new Map();
     for (const node of nodes) for (const want of new Set(node.chain.needs.flat())) {
       if (PRECONDITIONS.has(termWord(want)) || nodes.some(n => n !== node && n.chain.gives.some(have => satisfies(have, want)))) continue;
@@ -213,7 +211,9 @@
       for (const w of needsWords(node.chain)) if (!PRECONDITIONS.has(w)) { const c = counts.get(w) || {gives: 0, needs: 0}; c.needs++; counts.set(w, c); }
     }
     const impact = item => chainOf(item).gives.some(t => ['ato', 'rce', 'cross-account-write', 'cross-account-read'].includes(termWord(t)));
-    return {chains: kept.map(c => c.map(n => n.item)), classified: nodes.length,
+    const links = [...linkMap.values()].sort((a, b) => b.takers.filter(impact).length - a.takers.filter(impact).length
+      || b.takers.length - a.takers.length || b.givers.length - a.givers.length || a.term.localeCompare(b.term));
+    return {links, classified: nodes.length,
       wanted: [...wanted].map(([term, unlocks]) => ({term, unlocks})).sort((a, b) => b.unlocks.filter(impact).length - a.unlocks.filter(impact).length || b.unlocks.length - a.unlocks.length || a.term.localeCompare(b.term)),
       counts: [...counts].sort((a, b) => (b[1].gives + b[1].needs) - (a[1].gives + a[1].needs) || a[0].localeCompare(b[0]))};
   }
@@ -327,7 +327,10 @@
   function chainMapHtml(map, program) {
     const step = item => { const chain = chainOf(item);
       return `<button type="button" class="pv-step" data-pv-find="${esc(displayTitle(item))}" title="Show this gadget">${pill(chain)}<span>${esc(displayTitle(item))}</span></button>`; };
-    const chains = map.chains.length ? map.chains.map(c => `<li class="pv-chainrow">${c.map(step).join('<span class="pv-link" aria-hidden="true">↓</span>')}</li>`).join('')
+    const few = (list, n = 4) => list.slice(0, n).map(step).join('') + (list.length > n ? `<span class="hint pv-more-steps">and ${list.length - n} more</span>` : '');
+    const chains = map.links.length ? map.links.slice(0, 10).map(l => `<li class="pv-linkrow"><div class="pv-steps">${few(l.givers)}</div>
+        <button type="button" class="link-button pv-via" data-pv-kw="${esc(`${String(l.term).split('@')[0]} can`)}"><span aria-hidden="true">↓</span> ${esc(termLabel(l.term))}</button>
+        <div class="pv-steps">${few(l.takers)}</div></li>`).join('')
       : '<li class="hint">No two gadgets link up yet: one gadget\'s gives never meets another\'s needs on a compatible host.</li>';
     const unlock = item => `${esc(displayTitle(item))} <span class="hint">(${esc(chainOf(item).gives.map(t => termLabel(t, true)).join(' + '))})</span>`;
     const wanted = map.wanted.length ? map.wanted.slice(0, 8).map(w => `<li><button type="button" class="link-button pv-want" data-pv-kw="${esc(`${String(w.term).split('@')[0]} can`)}">${esc(termLabel(w.term))}</button> would unlock ${w.unlocks.length}: ${w.unlocks.slice(0, 3).map(unlock).join('; ')}${w.unlocks.length > 3 ? ` <span class="hint">and ${w.unlocks.length - 3} more</span>` : ''}</li>`).join('')
@@ -336,7 +339,7 @@
     return `<section class="pv-map" data-pv-map aria-label="Chain map">
       <div class="pv-map-head"><h3>Chain map</h3><span class="hint">${esc(program)}: ${map.classified} gadget${map.classified === 1 ? '' : 's'} with needs and gives</span></div>
       ${counts ? `<div class="pv-counts">${counts}</div>` : ''}
-      <div class="pv-map-cols"><div><h4>Chains</h4><ul class="pv-chains" data-pv-chains>${chains}</ul></div>
+      <div class="pv-map-cols"><div><h4>Chains <span class="hint">these get you the link, which these then use</span></h4><ul class="pv-chains" data-pv-chains>${chains}</ul></div>
       <div><h4>Wanted <span class="hint">needed here, given by no gadget yet</span></h4><ul class="pv-wanted" data-pv-wanted>${wanted}</ul></div></div>
     </section>`;
   }
