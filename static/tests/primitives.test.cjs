@@ -141,3 +141,60 @@ test('close-to-bug: tag age, stale flag, and oldest tag first in the close sort'
   assert.deepEqual([fresh, old, edge, unknown, plain].map(i => pv.isStale(i, now)), [false, true, true, false, false]);
   assert.deepEqual(pv.sortItems([plain, fresh, unknown, old, edge], 'close').map(i => i.title), ['old', 'edge', 'fresh', 'unknown', 'plain']);
 });
+
+test('needs and gives: chain keywords, sides, pill text, display titles', () => {
+  const g = (title, needs, gives, extra = {}) => item({title, needs, gives, ...extra});
+  const rebind = g('D01 primitive: recovery email rebind without OTP', [['xss@www.pinterest.com'], ['victim-session@www.pinterest.com']], ['ato']);
+  const cdn = g('Upload hosts JS on a trusted CDN', [['html-injection@web.snapchat.com']], ['xss@web.snapchat.com']);
+  const csp = g('CSP missing on settings', [['anonymous']], ['csp-bypass@www.pinterest.com']);
+  const plain = item({title: 'No chain recorded'});
+  // Keywords: get / can (could, with) / plain word; synonyms; anything else is a text search.
+  assert.deepEqual(pv.parseChainQuery('get xss'), {mode: 'get', words: ['xss'], key: 'xss', label: 'XSS'});
+  assert.equal(pv.parseChainQuery('XSS could').mode, 'can');
+  assert.equal(pv.parseChainQuery('with xss').mode, 'can');
+  assert.equal(pv.parseChainQuery('  xss ').mode, 'both');
+  assert.deepEqual(pv.parseChainQuery('idor can').words, ['cross-account-read', 'cross-account-write']);
+  assert.equal(pv.parseChainQuery('get open redirect').words[0], 'redirect');
+  assert.equal(pv.parseChainQuery('svg cdn'), null);
+  assert.equal(pv.parseChainQuery(''), null);
+  // Sides: what XSS can do includes needs a victim session (XSS provides it); get xss includes its parts.
+  const xss = pv.parseChainQuery('xss');
+  assert.deepEqual([rebind, cdn, csp, plain].map(i => pv.chainSide(i, xss)), ['can', 'get', 'get', '']);
+  assert.deepEqual([rebind, cdn, csp].map(i => pv.chainSide(i, pv.parseChainQuery('xss can'))), ['can', '', '']);
+  assert.deepEqual(pv.filterItems([rebind, cdn, csp, plain], pv.parseQuery('q=get+xss')).map(i => i.title), [cdn.title, csp.title]);
+  assert.deepEqual(pv.filterItems([rebind, cdn, plain], pv.parseQuery('q=ato')).map(i => i.title), [rebind.title]);
+  assert.deepEqual(pv.filterItems([rebind, plain], pv.parseQuery('q=recovery+email')).map(i => i.title), [rebind.title]);  // text still works
+  // Pill: first alternative, short hosts, how many more; display title drops "D01 primitive:", prefers a headline.
+  assert.deepEqual(pv.pillText(pv.chainOf(rebind)), {needs: 'XSS on www', more: 1, gives: 'ATO'});
+  assert.equal(pv.termLabel('token-theft@*.pourvous.nl', true), 'Token theft on *.pourvous.nl');
+  assert.equal(pv.displayTitle(rebind), 'recovery email rebind without OTP');
+  assert.equal(pv.displayTitle({...rebind, headline: 'Recovery email rebinds without OTP'}), 'Recovery email rebinds without OTP');
+  assert.equal(pv.chainOf({...rebind, gives: ['ato', 7]}), null);
+  assert.equal(pv.chainOf(plain), null);
+});
+
+test('chain map: links on compatible hosts, longest chains, wanted capabilities', () => {
+  const g = (title, needs, gives) => item({title, needs, gives});
+  const inject = g('inject', [['own-account']], ['html-injection@app.example.test']);
+  const sink = g('sink', [['html-injection@app.example.test', 'csp-bypass@app.example.test']], ['xss@app.example.test']);
+  const ato = g('ato', [['victim-session@app.example.test']], ['ato']);
+  const sandbox = g('sandbox', [['victim-action']], ['xss@sandbox.example-usercontent.test']);
+  const idor = g('idor', [['known-id']], ['cross-account-read']);
+  const leak = g('leak', [['anonymous']], ['known-id']);
+  const map = pv.chainMap([inject, sink, ato, sandbox, idor, leak, item({title: 'unclassified'})]);
+  assert.equal(map.classified, 6);
+  assert.deepEqual(map.chains.map(c => c.map(i => i.title)), [['inject', 'sink', 'ato'], ['leak', 'idor']]);
+  // CSP bypass is needed and given by nothing here; sandbox XSS does not meet the app's needs; preconditions are never wanted.
+  assert.deepEqual(map.wanted.map(w => [w.term, w.unlocks.map(i => i.title)]), [['csp-bypass@app.example.test', ['sink']]]);
+  assert.deepEqual(Object.fromEntries(map.counts)['xss'], {gives: 2, needs: 0});
+  assert.ok(pv.satisfies('xss@app.example.test', 'victim-session@app.example.test'));
+  assert.ok(!pv.satisfies('xss@sandbox.example-usercontent.test', 'xss@app.example.test'));
+});
+
+test('a gadget that only rebuilds what you already hold is not "unlocked" by it', () => {
+  const g = (title, needs, gives) => item({title, needs, gives});
+  const cdn = g('cdn', [['html-injection@web.example.test']], ['xss@web.example.test']);
+  const xssSink = g('xss sink', [['own-account']], ['xss@web.example.test']);
+  assert.equal(pv.chainSide(cdn, pv.parseChainQuery('xss can')), '');      // needs a piece XSS provides, but only gives XSS back
+  assert.deepEqual(pv.chainMap([xssSink, cdn]).chains, []);                  // so no xss -> xss link either
+});

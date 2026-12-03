@@ -75,6 +75,7 @@ Response: `{root_instance, items, total, returned, truncated, lanes_scanned, war
 
 - `program` (`family/name`), `family`, `program_name`, `lane`;
 - the index fields `title`, `url`, `surface`, `scope`, `status`, `path`, `tags`, `timestamp`, `superseded_by`, as recorded (`null` when absent);
+- `needs` (a list of alternatives, each a list of terms such as `xss@www.example.com`), `gives` (a list of terms) and `headline` (a plain name for an unclear title, at most 120 characters): the gadget's chain terms from the MapStore index (BBH `map_store.py chain`; words owned by BBH `agents/gadget_chain.py`). Only shapes are checked here (terms match `word` or `word@host`); a missing or malformed value is `null`;
 - `capability`: the first `- <key>: <value>` line in the body for each of `grants`, `requires`, `crosses`, `crosses_detail`, `chain_status`, `chain_watch`, `residual_class`, `disclosed_by`, `composes_with` (absent keys omitted; values trimmed and capped at 1,000 characters);
 - `promotion`: every `- tried:`, `- untried:` and `- blocked:` line, as lists of at most 20 each; `{}` when the body has none;
 - `source`: `{ledger: "<program>/<lane>", fid}` from a `Source: ledger <program>/<lane> <FID>` line, or `null`;

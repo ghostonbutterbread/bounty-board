@@ -67,6 +67,16 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(primitives.close_since({'tags': close, 'timestamp': 'x', 'tag_history': history}), '2026-11-03T00:00:00Z')
         self.assertIsNone(primitives.close_since({'tags': close, 'timestamp': None}))
 
+    def test_chain_fields_keep_mapstore_shapes_and_drop_the_rest(self):
+        good = primitives.chain_fields({'needs': [['xss@www.example.com', 'one-click'], ['victim-session']],
+                                        'gives': ['ato'], 'headline': '  Email change skips OTP '})
+        self.assertEqual(good, {'needs': [['xss@www.example.com', 'one-click'], ['victim-session']], 'gives': ['ato'],
+                                'headline': 'Email change skips OTP'})
+        for bad in ({'needs': 'xss', 'gives': ['ato', 7]}, {'needs': [[]], 'gives': []}, {'needs': [['XSS!']], 'gives': ['a b']},
+                    {'needs': [['x'] * 13], 'gives': ['y'] * 13}, {}):
+            self.assertEqual(primitives.chain_fields(bad), {'needs': None, 'gives': None, 'headline': None}, bad)
+        self.assertEqual(primitives.chain_fields({'headline': 'x' * 300})['headline'], 'x' * 120)
+
     def test_chain_keys_and_bounded_values(self):
         self.assertEqual([primitives.chain_key(v) for v in ('ready', 'Deferred', 'watch (until X)', 'd19-filed', '', None)],
                          ['ready', 'deferred', 'watch', 'other', 'none', 'none'])
@@ -166,6 +176,11 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(ready['close_since'], '2026-11-01T10:00:00Z')
         self.assertIsNone(by_title['Residual oracle primitive']['close_since'])
         self.assertFalse(any('tag_history' in item for item in by_title.values()))
+        # needs, gives and headline from the index; bad shapes come back as None.
+        self.assertEqual((ready['needs'], ready['gives']), ([['xss@app.acme.example.test'], ['victim-session@app.acme.example.test']], ['ato']))
+        self.assertEqual(by_title['Residual oracle primitive']['headline'], 'Login timing reveals which accounts exist')
+        self.assertEqual((by_title['Prose primitive']['needs'], by_title['Prose primitive']['gives']), (None, None))
+        self.assertIsNone(by_title['Globex upload primitive']['needs'])
 
     def test_body_symlink_is_not_followed(self):
         target = self.root / 'web_bounty/acme-demo/web/recon/maps/redirect/_surface/ready/index.md'

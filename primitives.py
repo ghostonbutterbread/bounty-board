@@ -42,7 +42,7 @@ CAPABILITY_KEYS = ('grants', 'requires', 'crosses', 'crosses_detail', 'chain_sta
                    'residual_class', 'disclosed_by', 'composes_with')
 PROMOTION_KEYS = ('tried', 'untried', 'blocked')
 CHAIN_STATUSES = ('ready', 'deferred', 'watch')
-EXTRA_INDEX_FIELDS = ('superseded_by', 'tag_history')
+EXTRA_INDEX_FIELDS = ('superseded_by', 'tag_history', 'needs', 'gives', 'headline')
 CLOSE_TAG = 'close-to-bug'
 
 _FIELD_LINE = re.compile(r'^[ \t]*[-*][ \t]+([a-z_]+)[ \t]*:[ \t]?(.*)$')
@@ -121,6 +121,26 @@ def read_prefix(base, relative, limit):
     return data[:limit], len(data) > limit
 
 
+_TERM = re.compile(r'[a-z0-9-]{1,40}(?:@(?:\*\.)?[a-z0-9.-]{1,253})?')
+
+
+def chain_fields(row):
+    """needs (alternatives of terms), gives (terms) and headline as MapStore wrote them, or None.
+
+    Only the shapes are checked here; the words belong to BBH (agents/gadget_chain.py).
+    """
+    ok = lambda term: isinstance(term, str) and _TERM.fullmatch(term) is not None
+    needs, gives, headline = row.get('needs'), row.get('gives'), row.get('headline')
+    if not (isinstance(needs, list) and 0 < len(needs) <= 8 and all(
+            isinstance(group, list) and 0 < len(group) <= 12 and all(ok(t) for t in group) for group in needs)):
+        needs = None
+    if not (isinstance(gives, list) and 0 < len(gives) <= 12 and all(ok(t) for t in gives)):
+        gives = None
+    if not (isinstance(headline, str) and headline.strip()):
+        headline = None
+    return {'needs': needs, 'gives': gives, 'headline': _clip(headline)[:120] if headline else None}
+
+
 def close_since(row):
     """When close-to-bug was last added to this entry, or None when it does not carry the tag."""
     if CLOSE_TAG not in (row.get('tags') or []):
@@ -191,6 +211,7 @@ def collect(root, families, map_entries, *, max_entries=None, max_body_bytes=Non
                         continue
                     since = close_since(row)
                     row = {key: value for key, value in row.items() if key != 'tag_history'}
+                    row.update(chain_fields(row))
                     found.append({'program': f'{family}/{program.name}', 'family': family,
                                   'program_name': program.name, 'lane': lane.name, '_lane_dir': lane, **row,
                                   'close_since': since})
