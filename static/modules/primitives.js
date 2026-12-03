@@ -59,7 +59,8 @@
     : key === 'class' ? text(item?.capability?.residual_class) : key === 'chain' ? (Object.hasOwn(CHAIN_LABELS, item?.chain_key) ? item.chain_key : 'none') : '';
   function haystack(item) {
     const c = item?.capability || {}, p = item?.promotion || {};
-    return [item?.title, item?.url, item?.surface, item?.path, item?.program, item?.lane, item?.status,
+    return [item?.title, item?.headline, item?.url, item?.surface, item?.path, item?.program, item?.lane, item?.status,
+      ...(chainOf(item) ? [...chainOf(item).needs.flat(), ...chainOf(item).gives].map(t => termLabel(t)) : []),
       ...(Array.isArray(item?.tags) ? item.tags : []), ...Object.values(c), ...Object.values(p).flat(),
       item?.source?.fid, item?.source?.ledger].map(text).join('\n').toLowerCase();
   }
@@ -73,7 +74,12 @@
   function filterItems(items, s, except = '') {
     return (items || []).filter(item => item && typeof item === 'object' && (s.hidden || !hiddenReason(item)) &&
       (except === 'close' || !s.close || isClose(item)) &&
-      FACETS.every(key => key === except || !s[key] || facetValue(item, key) === (s[key] === NONE ? '' : s[key])) && matchesText(item, s.q));
+      FACETS.every(key => key === except || !s[key] || facetValue(item, key) === (s[key] === NONE ? '' : s[key])) && matchesQuery(item, s.q));
+  }
+  // A chain keyword ("get xss", "xss can", "xss") matches on needs and gives; anything else is text.
+  function matchesQuery(item, query) {
+    const cq = parseChainQuery(query);
+    return cq ? chainSide(item, cq) !== '' : matchesText(item, query);
   }
   function facetCounts(items, s, key) {
     const counts = new Map();
@@ -100,7 +106,119 @@
     const program = matches.find(p => p.family === family) || matches[0];
     return program ? {program: String(program.id), lane, section: 'findings', finding: String(source.fid)} : null;
   }
-  const helpers = {CHAIN_LABELS, SORTS, NONE, CLOSE_TAG, STALE_DAYS, isClose, closeAge, isStale, parseQuery, buildQuery, hiddenReason, facetValue, matchesText, filterItems, facetCounts, sortItems, seconds, sourceTarget};
+  // ---- needs and gives (MapStore index fields; words owned by BBH agents/gadget_chain.py) ----
+  const WORD_LABELS = {xss: 'XSS', 'html-injection': 'HTML injection', 'csp-bypass': 'CSP bypass', redirect: 'Open redirect', csrf: 'CSRF',
+    'victim-session': 'Victim session', 'token-theft': 'Token theft', ato: 'ATO', '2fa-control': '2FA control',
+    'cross-account-read': "Read others' data", 'cross-account-write': "Change others' data", privilege: 'Privilege',
+    ssrf: 'SSRF', 'internal-read': 'Internal read', rce: 'RCE', 'file-read': 'File read', 'file-write': 'File write',
+    oracle: 'Oracle', 'data-leak': 'Data leak', paywall: 'Paywall bypass', 'cache-poison': 'Cache poisoning', 'known-id': 'Known ID',
+    'cookie-write': 'Cookie write', 'bot-bypass': 'Bot-check bypass', payment: 'Payment',
+    'host-control': 'Host control', 'prototype-pollution': 'Prototype pollution', other: 'Other',
+    anonymous: 'Anonymous', 'own-account': 'Own account', role: 'Role', 'one-click': 'One click',
+    'victim-action': 'Victim action', device: 'Device'};
+  const PRECONDITIONS = new Set(['anonymous', 'own-account', 'role', 'one-click', 'victim-action', 'device']);
+  // What a capability also provides on the same host (mirrors IMPLIES in agents/gadget_chain.py).
+  const IMPLIES = {xss: ['victim-session', 'csrf', 'html-injection'], 'victim-session': ['csrf'],
+    'token-theft': ['victim-session', 'csrf'], ato: ['victim-session', 'csrf'], 'host-control': ['xss', 'cookie-write']};
+  // Search words -> chain words ("idor" finds both cross-account words).
+  // Building blocks: "get xss" also lists gadgets that give a piece of it.
+  const PARTS = {xss: ['html-injection', 'csp-bypass', 'prototype-pollution'], ato: ['token-theft', '2fa-control']};
+  const SYNONYMS = {html: ['html-injection'], csp: ['csp-bypass'], 'open-redirect': ['redirect'], session: ['victim-session'], token: ['token-theft'],
+    takeover: ['ato'], 'account-takeover': ['ato'], '2fa': ['2fa-control'], mfa: ['2fa-control'], otp: ['2fa-control'],
+    idor: ['cross-account-read', 'cross-account-write'], bola: ['cross-account-read', 'cross-account-write'],
+    privesc: ['privilege'], internal: ['internal-read'], lfi: ['file-read'], upload: ['file-write'],
+    enumeration: ['oracle'], enum: ['oracle'], leak: ['data-leak'], disclosure: ['data-leak'], cache: ['cache-poison'],
+    id: ['known-id'], uuid: ['known-id'], cookie: ['cookie-write'], captcha: ['bot-bypass'], 'rate-limit': ['bot-bypass'], money: ['payment'],
+    'subdomain-takeover': ['host-control'], pp: ['prototype-pollution']};
+  const TERM = /^([a-z0-9-]{1,40})(?:@((?:\*\.)?[a-z0-9.-]{1,253}))?$/;
+  const termWord = term => String(term).split('@')[0];
+  const termHost = term => String(term).split('@')[1] || '';
+  // A valid {needs, gives} from an API item, or null (shapes are checked; unknown words still show raw).
+  function chainOf(item) {
+    const ok = term => typeof term === 'string' && TERM.test(term);
+    const gives = Array.isArray(item?.gives) && item.gives.length && item.gives.every(ok) ? item.gives : null;
+    const needs = Array.isArray(item?.needs) && item.needs.length && item.needs.every(g => Array.isArray(g) && g.length && g.every(ok)) ? item.needs : null;
+    return gives && needs ? {needs, gives} : null;
+  }
+  // "www.example.com" -> "www"; a wildcard keeps its domain ("*.example.nl").
+  const shortHost = host => host.startsWith('*.') ? host : host.split('.')[0];
+  const termLabel = (term, short = false) => { const word = termWord(term), host = termHost(term);
+    return `${WORD_LABELS[word] || word}${host ? ` on ${short ? shortHost(host) : host}` : ''}`; };
+  // Pill text: the first needs alternative (with how many more) and everything given.
+  function pillText(chain) {
+    const first = chain.needs[0].map(t => termLabel(t, true)).join(' + ');
+    return {needs: first, more: chain.needs.length - 1, gives: chain.gives.map(t => termLabel(t, true)).join(' + ')};
+  }
+  const needsWords = chain => new Set(chain.needs.flat().map(termWord));
+  const givesWords = chain => new Set(chain.gives.map(termWord));
+  const lookupWord = word => SYNONYMS[word] || (Object.hasOwn(WORD_LABELS, word) ? [word] : null);
+  // Search keywords: "get xss" (what gets us XSS), "xss can" / "xss could" / "with xss" (what XSS
+  // unlocks), plain "xss" (both). Anything else is a text search (null).
+  function parseChainQuery(query) {
+    const q = String(query || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!q) return null;
+    let mode = 'both', rest = q, m;
+    if ((m = q.match(/^(?:get|gets|get me|getting) (.+)$/))) { mode = 'get'; rest = m[1]; }
+    else if ((m = q.match(/^(.+) (?:can|could|can do|could do|unlocks)$/)) || (m = q.match(/^with (.+)$/))) { mode = 'can'; rest = m[1]; }
+    const words = lookupWord(rest.replace(/ /g, '-'));
+    return words ? {mode, words, key: rest, label: words.length === 1 ? WORD_LABELS[words[0]] : rest.toUpperCase()} : null;
+  }
+  // Which side of a chain query an item is on: 'can' (it needs the capability, or what it
+  // provides, and hands over something beyond it) or 'get' (it gives it or a piece of it).
+  function chainSide(item, cq) {
+    const chain = chainOf(item); if (!chain || !cq) return '';
+    const wanted = new Set(cq.words.flatMap(w => [w, ...(IMPLIES[w] || [])]));
+    const parts = new Set(cq.words.flatMap(w => [w, ...(PARTS[w] || [])]));
+    const family = new Set([...wanted, ...parts]);
+    const needs = [...needsWords(chain)].some(w => wanted.has(w)) && [...givesWords(chain)].some(w => !family.has(w));
+    const gives = [...givesWords(chain)].some(w => parts.has(w));
+    if (cq.mode === 'get') return gives ? 'get' : '';
+    if (cq.mode === 'can') return needs ? 'can' : '';
+    return needs ? 'can' : gives ? 'get' : '';
+  }
+  // A gadget title for skimming: its headline, else the title without a "D02 primitive:" prefix.
+  const displayTitle = item => text(item?.headline) || text(item?.title).replace(/^[A-Z]{1,3}\d+\s+(?:primitive|gadget)\s*:\s*/i, '');
+  const hostsCompatible = (have, want) => !have || !want || have === want ||
+    [[have, want], [want, have]].some(([p, h]) => p.startsWith('*.') && (h === p.slice(2) || h.endsWith(p.slice(1))));
+  const satisfies = (have, want) => !PRECONDITIONS.has(termWord(want)) && hostsCompatible(termHost(have), termHost(want)) &&
+    (termWord(want) === termWord(have) || (IMPLIES[termWord(have)] || []).includes(termWord(want)));
+  // One program's chain map: links (a gadget's gives meets another's needs), chains (paths of
+  // two or more gadgets, longest first), wanted (needed capabilities nothing here gives, with what
+  // each would unlock) and per-word counts.
+  function chainMap(items) {
+    const nodes = (items || []).map(item => ({item, chain: chainOf(item)})).filter(n => n.chain);
+    // b follows a when a gives something b needs and b hands over something a did not already give.
+    const next = nodes.map(a => nodes.filter(b => b !== a && b.chain.needs.some(g => g.some(want => a.chain.gives.some(have => satisfies(have, want))))
+      && b.chain.gives.some(out => !a.chain.gives.some(have => satisfies(have, out) || termWord(have) === termWord(out) && hostsCompatible(termHost(have), termHost(out))))));
+    const incoming = new Set(next.flat());
+    const chains = [], seenEdge = new Set();
+    const walk = (node, path) => {
+      const outs = next[nodes.indexOf(node)].filter(n => !path.includes(n));
+      if (!outs.length || path.length >= 4) { if (path.length > 1) chains.push(path); return; }
+      for (const n of outs) walk(n, [...path, n]);
+    };
+    for (const node of nodes) if (!incoming.has(node)) walk(node, [node]);
+    for (const node of nodes) if (incoming.has(node) && !chains.some(c => c.includes(node))) walk(node, [node]);   // cycles
+    chains.sort((a, b) => b.length - a.length);
+    const kept = chains.filter(c => { const key = c.map(n => nodes.indexOf(n)).join('>'); if (seenEdge.has(key)) return false; seenEdge.add(key); return true; }).slice(0, 12);
+    const wanted = new Map();
+    for (const node of nodes) for (const want of new Set(node.chain.needs.flat())) {
+      if (PRECONDITIONS.has(termWord(want)) || nodes.some(n => n !== node && n.chain.gives.some(have => satisfies(have, want)))) continue;
+      if (!wanted.has(want)) wanted.set(want, []);
+      wanted.get(want).push(node.item);
+    }
+    const counts = new Map();
+    for (const node of nodes) {
+      for (const w of givesWords(node.chain)) { const c = counts.get(w) || {gives: 0, needs: 0}; c.gives++; counts.set(w, c); }
+      for (const w of needsWords(node.chain)) if (!PRECONDITIONS.has(w)) { const c = counts.get(w) || {gives: 0, needs: 0}; c.needs++; counts.set(w, c); }
+    }
+    const impact = item => chainOf(item).gives.some(t => ['ato', 'rce', 'cross-account-write', 'cross-account-read'].includes(termWord(t)));
+    return {chains: kept.map(c => c.map(n => n.item)), classified: nodes.length,
+      wanted: [...wanted].map(([term, unlocks]) => ({term, unlocks})).sort((a, b) => b.unlocks.filter(impact).length - a.unlocks.filter(impact).length || b.unlocks.length - a.unlocks.length || a.term.localeCompare(b.term)),
+      counts: [...counts].sort((a, b) => (b[1].gives + b[1].needs) - (a[1].gives + a[1].needs) || a[0].localeCompare(b[0]))};
+  }
+  const helpers = {CHAIN_LABELS, SORTS, NONE, CLOSE_TAG, STALE_DAYS, WORD_LABELS, isClose, closeAge, isStale, parseQuery, buildQuery, hiddenReason, facetValue, matchesText, filterItems, facetCounts, sortItems, seconds, sourceTarget,
+    chainOf, termLabel, pillText, parseChainQuery, chainSide, displayTitle, satisfies, chainMap};
   if (typeof module === 'object' && module.exports) { module.exports = helpers; return; }
 
   // ---- DOM -----------------------------------------------------------------
@@ -143,25 +261,38 @@
   }
   const field = (name, label, value) => value ? `<div class="pv-field" data-pv-field="${name}"><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>` : '';
   const listField = (name, label, values) => Array.isArray(values) && values.length ? `<div class="pv-field" data-pv-field="${name}"><dt>${esc(label)}</dt><dd>${values.length === 1 ? esc(values[0]) : `<ul>${values.map(v => `<li>${esc(v)}</li>`).join('')}</ul>`}</dd></div>` : '';
+  const IMPACT_WORDS = new Set(['ato', 'rce', 'cross-account-read', 'cross-account-write', 'privilege', '2fa-control']);
+  function pill(chain) {
+    const t = pillText(chain), impact = chain.gives.some(term => IMPACT_WORDS.has(String(term).split('@')[0]));
+    const full = `Needs ${chain.needs.map(g => g.map(x => termLabel(x)).join(' + ')).join(', or ')}. Gives ${chain.gives.map(x => termLabel(x)).join(' + ')}.`;
+    return `<span class="pv-pill" data-pv-pill title="${esc(full)}"><span class="pv-pill-needs">${esc(t.needs)}${t.more ? `<small> +${t.more} more</small>` : ''}</span><span class="pv-pill-arrow" aria-hidden="true">→</span><span class="pv-pill-gives${impact ? ' pv-pill-impact' : ''}">${esc(t.gives)}</span></span>`;
+  }
   function row(item, index) {
-    const c = item.capability || {}, p = item.promotion || {}, chain = facetValue(item, 'chain'), key = keyOf(item), isOpen = open.has(key);
-    const hidden = hiddenReason(item), stamp = seconds(item.timestamp);
+    const c = item.capability || {}, p = item.promotion || {}, chain = chainOf(item), key = keyOf(item), isOpen = open.has(key);
+    const hidden = hiddenReason(item), stamp = seconds(item.timestamp), name = displayTitle(item) || 'Untitled gadget';
     const where = `<a class="badge outline pv-where" href="${esc(ctx.hrefFor({program: item.program, lane: item.lane, section: 'gadgets'}))}" title="Open ${esc(item.program)} / ${esc(item.lane)} in the program workspace">${esc(item.program_name || item.program)} / ${esc(item.lane)}</a>`;
     const target = sourceTarget(item.source, ctx.programs(), item.family);
     const source = item.source ? (target ? `<a class="pv-source" data-pv-source href="${esc(ctx.hrefFor(target))}" title="Open ledger finding ${esc(item.source.ledger)} ${esc(item.source.fid)}">${icon('bug')}<span>${esc(item.source.fid)}</span></a>`
       : `<span class="pv-source" data-pv-source title="Ledger ${esc(item.source.ledger)}">${icon('bug')}<span>${esc(item.source.ledger)} ${esc(item.source.fid)}</span></span>`) : '';
-    const chainBadge = `<span class="badge pv-chain" data-pv-chain="${esc(chain)}"${chain === 'other' ? ` title="${esc(c.chain_status)}"` : ''}>${esc(chain === 'other' ? `Chain: ${c.chain_status}` : CHAIN_LABELS[chain])}</span>`;
+    const chainState = facetValue(item, 'chain');
+    const chainBadge = `<span class="badge pv-chain" data-pv-chain="${esc(chainState)}"${chainState === 'other' ? ` title="${esc(c.chain_status)}"` : ''}>${esc(chainState === 'other' ? `Chain: ${c.chain_status}` : CHAIN_LABELS[chainState])}</span>`;
     const status = text(item.status), close = isClose(item);
     const days = closeAge(item), stale = (days ?? -1) >= STALE_DAYS;
     const ago = days == null ? '' : days === 0 ? 'today' : `${days} day${days === 1 ? '' : 's'} ago`;
     const closeTitle = `${ago ? `Tagged ${ago}${stale ? ' with no result since: run the remaining test or clear the tag' : ''}. ` : ''}One testable link from a submittable finding: see Untried`;
     const closeBadge = close ? `<span class="badge pv-close-badge${stale ? ' pv-close-stale' : ''}" data-pv-close${days != null ? ` data-pv-close-days="${days}"` : ''}${stale ? ' data-pv-close-stale' : ''} title="${esc(closeTitle)}">${icon('bullseye')}Close to a bug${days == null ? '' : ` · ${days === 0 ? 'today' : `${days}d`}${stale ? ' · stale' : ''}`}</span>` : '';
-    const fields = [field('grants', 'Grants', c.grants), field('requires', 'Still needs', c.requires), field('chain_watch', 'Chain watch', c.chain_watch),
+    const needsHtml = chain ? `<ul class="pv-needs">${chain.needs.map((g, i) => `<li>${i ? '<span class="hint">or </span>' : ''}${g.map(t => esc(termLabel(t))).join(' <b>+</b> ')}</li>`).join('')}</ul>` : '';
+    const chainFields = chain ? `<div class="pv-field" data-pv-field="needs"><dt>Needs</dt><dd>${needsHtml}</dd></div><div class="pv-field" data-pv-field="gives"><dt>Gives</dt><dd>${chain.gives.map(t => esc(termLabel(t))).join(' <b>+</b> ')}</dd></div>` : '';
+    const fields = [chainFields, field('url', 'Where', text(item.url)), field('grants', 'Grants', c.grants), field('requires', 'Still needs', c.requires),
+      field('crosses', 'Crosses', [c.crosses, c.crosses_detail].filter(Boolean).join(' · ')), field('composes_with', 'Chains with', c.composes_with),
+      field('chain_watch', 'Chain watch', c.chain_watch), field('disclosed_by', 'Disclosed by', c.disclosed_by),
       listField('tried', 'Tried', p.tried), listField('untried', 'Untried', p.untried), listField('blocked', 'Blocked', p.blocked)].join('');
-    return `<article class="pv-row${isOpen ? ' pv-open' : ''}" data-pv-row data-pv-index="${index}" data-chain="${esc(chain)}"${close ? ' data-close' : ''}${hidden ? ` data-hidden-reason="${hidden}"` : ''}>
-      <div class="pv-head"><button type="button" class="pv-title" data-pv-open="${index}" aria-expanded="${isOpen}" aria-controls="pv-detail-${index}">${icon(isOpen ? 'angle-down' : 'angle-right')}<span>${esc(text(item.title) || 'Untitled gadget')}</span></button>${closeBadge}${chainBadge}${stamp != null ? `<time class="pv-age" datetime="${esc(item.timestamp)}" title="${esc(ctx.ui.absoluteTime(stamp))}">${esc(ctx.ui.relativeTime(stamp))}</time>` : '<span class="pv-age hint">Age unknown</span>'}</div>
+    const preview = !chain && c.grants ? `<p class="pv-preview hint" data-pv-preview>${esc(c.grants)}</p>` : '';
+    return `<article class="pv-row${isOpen ? ' pv-open' : ''}" data-pv-row data-pv-index="${index}" data-chain="${esc(chainState)}"${close ? ' data-close' : ''}${hidden ? ` data-hidden-reason="${hidden}"` : ''}>
+      <div class="pv-head"><button type="button" class="pv-title" data-pv-open="${index}" aria-expanded="${isOpen}" aria-controls="pv-detail-${index}">${icon(isOpen ? 'angle-down' : 'angle-right')}${chain ? pill(chain) : ''}<span class="pv-name"${name !== text(item.title) ? ` title="${esc(text(item.title))}"` : ''}>${esc(name)}</span></button>${closeBadge}${chainBadge}${stamp != null ? `<time class="pv-age" datetime="${esc(item.timestamp)}" title="${esc(ctx.ui.absoluteTime(stamp))}">${esc(ctx.ui.relativeTime(stamp))}</time>` : '<span class="pv-age hint">Age unknown</span>'}</div>
       <div class="pv-meta">${where}${text(item.surface) ? `<span class="pv-surface" title="Surface">${esc(text(item.surface))}</span>` : ''}${c.residual_class ? `<span class="pv-class" title="Residual class">${esc(c.residual_class)}</span>` : ''}${status ? `<span class="badge outline pv-status" data-pv-status="${esc(status)}">${esc(status)}</span>` : ''}${hidden ? `<span class="badge warning" data-pv-hidden>${esc(hidden === 'archived' ? 'Archived' : 'Superseded')}</span>` : ''}${source}</div>
-      ${fields ? `<dl class="pv-fields">${fields}</dl>` : `<p class="hint pv-nofields">${esc(item.body === 'no_path' ? 'No body recorded for this entry.' : item.body === 'missing' ? 'The body file is missing.' : item.body === 'ok' || item.body === 'truncated' ? 'No Capability block recorded.' : 'The body could not be read.')}</p>`}
+      ${isOpen ? '' : preview}
+      <div class="pv-keys" data-pv-keys${isOpen ? '' : ' hidden'}>${fields ? `<dl class="pv-fields">${fields}</dl>` : `<p class="hint pv-nofields">${esc(item.body === 'no_path' ? 'No body recorded for this entry.' : item.body === 'missing' ? 'The body file is missing.' : item.body === 'ok' || item.body === 'truncated' ? 'No Capability block recorded.' : 'The body could not be read.')}</p>`}</div>
       <div class="pv-detail" id="pv-detail-${index}" data-pv-detail${isOpen ? '' : ' hidden'}></div>
     </article>`;
   }
@@ -192,6 +323,23 @@
     const box = index >= 0 ? host?.querySelector(`#pv-detail-${index}`) : null;
     if (box) fillDetail(box, item);
   }
+  // The selected program's chain map: per-word counts, gadget chains and wanted capabilities.
+  function chainMapHtml(map, program) {
+    const step = item => { const chain = chainOf(item);
+      return `<button type="button" class="pv-step" data-pv-find="${esc(displayTitle(item))}" title="Show this gadget">${pill(chain)}<span>${esc(displayTitle(item))}</span></button>`; };
+    const chains = map.chains.length ? map.chains.map(c => `<li class="pv-chainrow">${c.map(step).join('<span class="pv-link" aria-hidden="true">↓</span>')}</li>`).join('')
+      : '<li class="hint">No two gadgets link up yet: one gadget\'s gives never meets another\'s needs on a compatible host.</li>';
+    const unlock = item => `${esc(displayTitle(item))} <span class="hint">(${esc(chainOf(item).gives.map(t => termLabel(t, true)).join(' + '))})</span>`;
+    const wanted = map.wanted.length ? map.wanted.slice(0, 8).map(w => `<li><button type="button" class="link-button pv-want" data-pv-kw="${esc(`${String(w.term).split('@')[0]} can`)}">${esc(termLabel(w.term))}</button> would unlock ${w.unlocks.length}: ${w.unlocks.slice(0, 3).map(unlock).join('; ')}${w.unlocks.length > 3 ? ` <span class="hint">and ${w.unlocks.length - 3} more</span>` : ''}</li>`).join('')
+      : '<li class="hint">Every capability these gadgets need is given by another gadget here.</li>';
+    const counts = map.counts.slice(0, 12).map(([word, c]) => `<span class="pv-count"><b>${esc(WORD_LABELS[word] || word)}</b>${c.gives ? `<button type="button" class="link-button" data-pv-kw="${esc(`get ${word}`)}">get ${c.gives}</button>` : ''}${c.needs ? `<button type="button" class="link-button" data-pv-kw="${esc(`${word} can`)}">uses ${c.needs}</button>` : ''}</span>`).join('');
+    return `<section class="pv-map" data-pv-map aria-label="Chain map">
+      <div class="pv-map-head"><h3>Chain map</h3><span class="hint">${esc(program)}: ${map.classified} gadget${map.classified === 1 ? '' : 's'} with needs and gives</span></div>
+      ${counts ? `<div class="pv-counts">${counts}</div>` : ''}
+      <div class="pv-map-cols"><div><h4>Chains</h4><ul class="pv-chains" data-pv-chains>${chains}</ul></div>
+      <div><h4>Wanted <span class="hint">needed here, given by no gadget yet</span></h4><ul class="pv-wanted" data-pv-wanted>${wanted}</ul></div></div>
+    </section>`;
+  }
   function paint(host) {
     if (!data) { host.innerHTML = `<div class="panel state" data-pv-state="${error ? 'error' : 'loading'}">${esc(error || 'Loading gadgets…')}</div>`; return; }
     const active = document.activeElement, focus = active && host.contains(active) ? {facet: active.dataset?.pvFacet, search: active.id === 'pv-search', start: active.selectionStart, end: active.selectionEnd, hidden: active.matches?.('[data-pv-hidden-toggle]'), sort: active.matches?.('[data-pv-sort]')} : null;
@@ -199,6 +347,8 @@
     const hiddenCount = items.filter(item => item && hiddenReason(item)).length;
     const pool = items.filter(item => item && (s.hidden || !hiddenReason(item)));
     current = sortItems(filterItems(items, s), s.sort);
+    const cq = parseChainQuery(s.q);
+    if (cq?.mode === 'both') current = [...current.filter(i => chainSide(i, cq) === 'can'), ...current.filter(i => chainSide(i, cq) === 'get')];
     const chains = facetCounts(items, s, 'chain');
     const summary = CHAIN_ORDER.filter(k => chains.get(k)).map(k => `<button type="button" class="pv-chip${s.chain === k ? ' active' : ''}" data-pv-chain-chip="${k}" aria-pressed="${s.chain === k}"><span class="pv-dot" data-pv-chain="${k}"></span>${esc(CHAIN_LABELS[k])} <strong>${chains.get(k)}</strong></button>`).join('');
     const closeItems = filterItems(items, s, 'close').filter(isClose), closeCount = closeItems.length;
@@ -210,9 +360,16 @@
       data.truncated ? `<p class="message warning" data-pv-truncated>Showing the newest ${esc(data.returned)} of ${esc(data.total)} gadgets (server limit).</p>` : '',
       warnings.length ? `<p class="message warning" data-pv-warnings>${warnings.length} ${warnings.length === 1 ? 'lane has' : 'lanes have'} an unreadable MapStore index: ${warnings.map(w => esc(`${w.program} / ${w.lane}`)).join(', ')}.</p>` : '',
       (data.warnings || []).includes('discovery_incomplete') ? '<p class="message warning">Program discovery was incomplete; some gadgets may be missing.</p>' : ''].join('');
-    const rows = current.slice(0, shown).map(row).join('');
+    const groupHead = side => `<div class="pv-group" data-pv-group="${side}">${side === 'can' ? `What ${esc(cq.label)} can do` : `How to get ${esc(cq.label)}`} <small>${side === 'can' ? `needs ${esc(cq.label)}, or what it provides` : `gives ${esc(cq.label)}${cq.words.some(w => PARTS[w]) ? ' or a piece of it' : ''}`} · ${current.filter(i => chainSide(i, cq) === side).length}</small></div>`;
+    const rows = current.slice(0, shown).map((item, i) => (cq?.mode === 'both' && (i === 0 || chainSide(current[i - 1], cq) !== chainSide(item, cq)) ? groupHead(chainSide(item, cq)) : '') + row(item, i)).join('');
+    const count = q => filterItems(items, {...s, q}).length;
+    const kwChip = (q, label) => `<button type="button" class="pv-chip pv-kw${s.q.trim().toLowerCase() === q ? ' active' : ''}" data-pv-kw="${esc(q)}"><code>${esc(q)}</code>${label ? ` ${esc(label)}` : ''} <strong>${count(q)}</strong></button>`;
+    const keywords = cq ? [kwChip(`get ${cq.key}`, `ways to get ${cq.label}`), kwChip(`${cq.key} can`, `what ${cq.label} unlocks`), kwChip(cq.key, 'both')].join('')
+      : [kwChip('get xss', ''), kwChip('xss can', ''), kwChip('ato', '')].join('');
+    const kwRow = `<div class="pv-keywords" data-pv-keywords><span class="hint">${cq ? 'Chain search:' : 'Try:'}</span>${keywords}</div>`;
+    const mapHtml = s.program ? chainMapHtml(chainMap(filterItems(items, {...s, q: '', close: false, chain: '', surface: '', class: ''})), s.program) : '';
     host.innerHTML = `<section class="panel pv" data-pv-state="loaded">
-      <div class="panel-head"><div><h2>Gadgets</h2><p class="hint">Gadgets recorded in MapStore, across ${esc(data.lanes_scanned ?? 0)} lanes. A gadget is chain material, not a finding: what it grants, what it still needs, and what to watch for. "Close to a bug" marks the ones one testable link away.</p></div></div>
+      <div class="panel-head"><div><h2>Gadgets</h2><p class="hint">Gadgets recorded in MapStore, across ${esc(data.lanes_scanned ?? 0)} lanes. A gadget is chain material, not a finding. Each reads needs → gives: what must already be true, and what it hands over; click one for the details. Search <code>get xss</code> for ways to get XSS and <code>xss can</code> for what XSS unlocks; pick a program for its chain map. "Close to a bug" marks the ones one testable link away.</p></div></div>
       ${notes ? `<div class="panel-pad pv-notes">${notes}</div>` : ''}
       <div class="pv-summary" aria-label="Close to a bug and chain status">${closeChip}${summary}</div>
       <div class="filters pv-filters">${select('program', 'Program', s, v => v)}${select('surface', 'Surface', s, v => v || '(none)')}${select('class', 'Class', s, v => v || '(none)')}${select('chain', 'Chain status', s, v => CHAIN_LABELS[v] || v)}
@@ -221,6 +378,7 @@
         ${hiddenCount ? `<label class="archive-toggle"><input type="checkbox" data-pv-hidden-toggle ${s.hidden ? 'checked' : ''}><span>Show archived and superseded</span><span class="badge outline" data-pv-hidden-count>Hidden ${hiddenCount}</span></label>` : ''}
         <span class="result-count" data-pv-count>${current.length} of ${pool.length}</span>
         ${anyFilter ? '<button type="button" class="link-button" data-pv-clear>Clear filters</button>' : ''}</div>
+      ${kwRow}${mapHtml}
       ${current.length ? `<div class="pv-list">${rows}</div>${current.length > shown ? `<div class="pv-more"><button type="button" class="button sm" data-pv-more>Show ${Math.min(PAGE, current.length - shown)} more</button><span class="hint">${current.length - shown} not shown</span></div>` : ''}`
         : `<div class="empty">${icon(items.length ? 'filter' : 'inbox')}<strong>${items.length ? (pool.length ? 'No gadgets match these filters.' : 'Every gadget is archived or superseded.') : 'No gadgets were found in MapStore.'}</strong>${anyFilter ? '<button type="button" class="link-button" data-pv-clear>Clear filters</button>' : ''}</div>`}
     </section>`;
@@ -247,10 +405,18 @@
       const now = !open.has(key);
       if (now) open.add(key); else open.delete(key);
       toggle.setAttribute('aria-expanded', String(now)); toggle.querySelector('.fa').className = `fa fa-${now ? 'angle-down' : 'angle-right'}`;
-      toggle.closest('[data-pv-row]').classList.toggle('pv-open', now); box.hidden = !now;
+      const rowEl = toggle.closest('[data-pv-row]');
+      rowEl.classList.toggle('pv-open', now); box.hidden = !now;
+      const keys = rowEl.querySelector('[data-pv-keys]'), preview = rowEl.querySelector('[data-pv-preview]');
+      if (keys) keys.hidden = !now;
+      if (preview) preview.hidden = now;
       if (now) { if (bodies.get(key)?.state === 'error') bodies.delete(key); fillDetail(box, item); loadBody(item); }
       return;
     }
+    const kw = event.target.closest('[data-pv-kw]');
+    if (kw) { setQuery({q: kw.dataset.pvKw}); ctx.app.querySelector('#pv-search')?.focus(); return; }
+    const find = event.target.closest('[data-pv-find]');
+    if (find) { setQuery({q: find.dataset.pvFind}); return; }
     const chip = event.target.closest('[data-pv-chain-chip]');
     if (chip) { setQuery({chain: state().chain === chip.dataset.pvChainChip ? '' : chip.dataset.pvChainChip}); return; }
     if (event.target.closest('[data-pv-close-chip]')) { setQuery({close: !state().close}); ctx.app.querySelector('[data-pv-close-chip]')?.focus(); return; }

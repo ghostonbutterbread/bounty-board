@@ -74,8 +74,21 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     assert.equal(await host.locator('#pv-search').getAttribute('placeholder'), 'Search gadgets');
     assert.match(await host.locator('[data-pv-warnings]').innerText(), /web_bounty\/broken-demo \/ web/);
 
-    // A full row: program and lane, title, surface, class, grants, still needs, chain, promotion, source, age.
+    // A full row: needs -> gives pill, program and lane, title, surface, chain, source, age; details open on click.
     const ready = rows.filter({hasText: 'Ready redirect primitive'});
+    assert.match(await ready.locator('[data-pv-pill]').innerText(), /^XSS on app \+1 more\s*→\s*ATO$/);
+    assert.match(await ready.locator('[data-pv-pill]').getAttribute('title'), /Needs XSS on app\.acme\.example\.test, or Victim session on app\.acme\.example\.test\. Gives ATO\./);
+    assert.equal(await ready.locator('[data-pv-keys]').isHidden(), true);   // collapsed: skim line only
+    // A headline replaces an unclear title for skimming; the recorded title stays on hover.
+    const residualName = rows.locator('.pv-name', {hasText: 'Login timing reveals which accounts exist'});
+    assert.equal(await residualName.getAttribute('title'), 'Residual oracle primitive');
+    // Gadgets without needs and gives show a one-line preview of what they grant.
+    assert.match(await rows.filter({hasText: 'API watch primitive'}).locator('[data-pv-preview]').innerText(), /reads of public order ids/);
+    await ready.locator('[data-pv-open]').click();
+    assert.equal(await ready.locator('[data-pv-keys]').isVisible(), true);
+    assert.match(await ready.locator('[data-pv-field="needs"]').innerText(), /Needs\s+XSS on app\.acme\.example\.test\s+or Victim session on app\.acme\.example\.test/);
+    assert.match(await ready.locator('[data-pv-field="gives"]').innerText(), /Gives\s+ATO/);
+    assert.match(await ready.locator('[data-pv-field="url"]').innerText(), /Where\s+https:\/\/app\.acme\.example\.test\//);
     assert.equal(await ready.locator('.pv-where').innerText(), 'acme-demo / web');
     assert.equal(await ready.locator('.pv-where').getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/gadgets');
     assert.equal(await ready.locator('.pv-surface').innerText(), 'open-redirect');
@@ -86,6 +99,8 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     assert.equal(await ready.locator('[data-pv-field="tried"] li').count(), 2);
     assert.match(await ready.locator('[data-pv-field="untried"]').innerText(), /unicode dot host/);
     assert.match(await ready.locator('[data-pv-field="blocked"]').innerText(), /needs a second account/);
+    await ready.locator('[data-pv-open]').click();
+    assert.equal(await ready.locator('[data-pv-keys]').isHidden(), true);
     assert.equal(await ready.locator('a[data-pv-source]').innerText(), 'A01');
     assert.equal(await ready.locator('a[data-pv-source]').getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/findings/A01');
     assert.match(await ready.locator('time.pv-age').getAttribute('datetime'), /^2026-11-30T10:00:00Z$/);
@@ -101,17 +116,17 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     assert.match(await closeChip.innerText(), /Close to a bug\s*1/);
     await closeChip.click();
     await page.waitForFunction(() => location.hash === '#/gadgets?close=1');
-    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Ready redirect primitive']);
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Ready redirect primitive']);
     assert.equal(await host.locator('[data-pv-close-chip]').getAttribute('aria-pressed'), 'true');
     await host.locator('[data-pv-close-chip]').click();
     await page.waitForFunction(() => location.hash === '#/gadgets');
     assert.equal(await rows.count(), 12);
-    const residual = rows.filter({hasText: 'Residual oracle primitive'});
+    const residual = rows.filter({has: page.locator('.pv-name', {hasText: 'Login timing reveals which accounts exist'})});
     assert.equal(await residual.locator('.pv-class').innerText(), 'oracle');
     assert.equal(await residual.locator('[data-pv-field="tried"]').count(), 0); // no promotion record: nothing extra
     assert.equal(await residual.locator('[data-pv-chain]').first().innerText(), 'Deferred');
     assert.match(await rows.filter({hasText: 'Other chain primitive'}).locator('[data-pv-chain]').first().innerText(), /Chain: d19-filed/);
-    assert.match(await rows.filter({hasText: 'No path primitive'}).innerText(), /No body recorded/);
+    assert.match(await rows.filter({hasText: 'No path primitive'}).locator('[data-pv-keys]').textContent(), /No body recorded/);
 
     // Hostile strings stay inert.
     assert.equal(await page.evaluate(() => window.__pwned), undefined);
@@ -139,18 +154,18 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     await host.locator('[data-pv-clear]').first().click();
     assert.equal(await rows.count(), 12);
     await host.locator('select[data-pv-facet="surface"]').selectOption('intent');
-    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['APK exported activity primitive']);
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['APK exported activity primitive']);
     await host.locator('select[data-pv-facet="surface"]').selectOption('');
     await host.locator('select[data-pv-facet="class"]').selectOption('oracle');
-    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Residual oracle primitive']);
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Login timing reveals which accounts exist']);
     await host.locator('select[data-pv-facet="class"]').selectOption('');
     await host.locator('[data-pv-chain-chip="ready"]').click();
-    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Ready redirect primitive']);
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Ready redirect primitive']);
     assert.equal(await host.locator('select[data-pv-facet="chain"]').inputValue(), 'ready');
     await host.locator('[data-pv-chain-chip="ready"]').click();
     assert.equal(await rows.count(), 12);
     await host.locator('#pv-search').fill('svg cdn');
-    assert.deepEqual(await rows.locator('.pv-title').allInnerTexts(), ['Globex upload primitive']);
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Globex upload primitive']);
     assert.equal(await page.evaluate(() => document.activeElement?.id), 'pv-search'); // typing keeps focus
     await page.waitForFunction(() => location.hash === '#/gadgets?q=svg+cdn');
     await page.reload();
@@ -158,6 +173,34 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     assert.equal(await rows.count(), 1);
     assert.equal(await host.locator('#pv-search').inputValue(), 'svg cdn');
     await host.locator('#pv-search').fill('');
+    assert.equal(await rows.count(), 12);
+
+    // Chain keywords: "get xss" (gives XSS or a piece of it), "xss can" (needs what XSS provides), "xss" (both, grouped).
+    await host.locator('#pv-search').fill('get xss');
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Missing body primitive', 'Other chain primitive']);
+    await host.locator('#pv-search').fill('xss can');
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Ready redirect primitive']);
+    await host.locator('#pv-search').fill('xss');
+    assert.deepEqual((await host.locator('[data-pv-group]').allInnerTexts()).map(x => x.replace(/\s+/g, ' ')),
+      ['What XSS can do needs XSS, or what it provides · 1', 'How to get XSS gives XSS or a piece of it · 2']);
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Ready redirect primitive', 'Missing body primitive', 'Other chain primitive']);
+    assert.match(await host.locator('[data-pv-kw="get xss"]').innerText(), /get xss\s+ways to get XSS\s+2/);
+    await host.locator('[data-pv-kw="xss can"]').click();
+    await page.waitForFunction(() => location.hash === '#/gadgets?q=xss+can');
+    assert.equal(await rows.count(), 1);
+    await host.locator('#pv-search').fill('');
+
+    // Picking a program shows its chain map: the chain, what is wanted, and per-word links into chain search.
+    assert.equal(await host.locator('[data-pv-map]').count(), 0);
+    await host.locator('select[data-pv-facet="program"]').selectOption('web_bounty/acme-demo');
+    const map = host.locator('[data-pv-map]');
+    assert.match(await map.locator('.pv-map-head').innerText(), /web_bounty\/acme-demo: 4 gadgets with needs and gives/);
+    assert.deepEqual(await map.locator('[data-pv-chains] .pv-step > span:last-child').allInnerTexts(), ['Other chain primitive', 'Missing body primitive', 'Ready redirect primitive']);
+    assert.match(await map.locator('[data-pv-wanted]').innerText(), /^CSP bypass on app\.acme\.example\.test would unlock 1: Missing body primitive \(XSS on app\)$/);
+    await map.locator('[data-pv-wanted] [data-pv-kw]').click();
+    await page.waitForFunction(() => location.hash === '#/gadgets?program=web_bounty%2Facme-demo&q=csp-bypass+can');
+    assert.deepEqual(await rows.locator('.pv-name').allInnerTexts(), ['Missing body primitive']);
+    await host.locator('[data-pv-clear]').first().click();
     assert.equal(await rows.count(), 12);
 
     // A row opens the existing MapStore detail (GET /api/map-observation), shown as inert text.
