@@ -195,7 +195,10 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     await host.locator('select[data-pv-facet="program"]').selectOption('web_bounty/acme-demo');
     const map = host.locator('[data-pv-map]');
     assert.match(await map.locator('.pv-map-head').innerText(), /web_bounty\/acme-demo: 4 gadgets with needs and gives/);
-    assert.deepEqual(await map.locator('[data-pv-chains] .pv-step > span:last-child').allInnerTexts(), ['Other chain primitive', 'Missing body primitive', 'Ready redirect primitive']);
+    // Two links: html injection (Other chain -> Missing body), then XSS (Missing body -> Ready redirect, which gives ATO, so first).
+    assert.deepEqual((await map.locator('[data-pv-chains] .pv-linkrow').allInnerTexts()).map(x => x.replace(/\s+/g, ' ')), [
+      'HTML injection on app + CSP bypass on app → XSS on app Missing body primitive ↓ XSS on app.acme.example.test XSS on app +1 more → ATO Ready redirect primitive',
+      'Own account → HTML injection on app Other chain primitive ↓ HTML injection on app.acme.example.test HTML injection on app + CSP bypass on app → XSS on app Missing body primitive']);
     assert.match(await map.locator('[data-pv-wanted]').innerText(), /^CSP bypass on app\.acme\.example\.test would unlock 1: Missing body primitive \(XSS on app\)$/);
     await map.locator('[data-pv-wanted] [data-pv-kw]').click();
     await page.waitForFunction(() => location.hash === '#/gadgets?program=web_bounty%2Facme-demo&q=csp-bypass+can');
