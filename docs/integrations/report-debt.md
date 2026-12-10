@@ -1,6 +1,6 @@
 # Report state: confirmed findings with no linked report
 
-- Branch: `feat/board-report-debt`, from `8376052` on `board-v1.1`. Target: `board-v1.1`. Not pushed, not merged.
+- Branch: `feat/board-report-debt`, from `8376052` on `board-v1.1`. Target: `board-v1.1` (the local name for the remote `beta` lane). Implementation commit `8292337`.
 - Request (Ryu): a sumsub finding (D06, CSV formula injection) was confirmed and ingested but never written up, so it never appeared on the Board and no submission existed. Asked for the gap to be closed so a submission gets created when a vulnerability is found, and for the Board to stop hiding that debt.
 
 ## Intent
@@ -32,6 +32,10 @@ No API, server or stored-value change. `/api/data` already returns every program
 
 Read-only display on the existing dashboard. No new endpoint, no writer requirement, nothing to enable, and no change to any ledger or report file.
 
-## Next
+## Decision (2026-12-10)
 
-Review and merge into `board-v1.1`. Retire this dossier in the same integration operation.
+**Accepted and merged into `board-v1.1`.** Ryu directed the promotion after the audit; this dossier is retired on the lane in the cleanup commit that follows the merge.
+
+Outstanding deferred test, carried forward rather than resolved here: the full `npm test` has not been run on this work. `BUGFIXES.md` records the suite as red on `board-v1.1` independent of feature work, so a red result would not be attributable to this change and a green one is not reachable until that is repaired. The condition that should trigger it is the first run after the suite is green on the lane; the command is `npm test` from the repository root with `TMPDIR=/tmp/cb CHROME_BIN=/home/ryushe/.local/bin/chromium`. The five targeted suites that cover this change were run and pass (above).
+
+The paired forcing function landed separately, outside this repository: the finding-capture policy now makes capture complete only at ledger entry + populated `EVIDENCE.md` + registered FID-named report (`ai-policies` `a5d7e72`, `skills/security/core/general-security-testing-policy/references/finding-capture-and-goal-mode.md`). This panel surfaces existing debt; that rule stops new debt. Neither replaces the other.
