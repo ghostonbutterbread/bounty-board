@@ -114,6 +114,32 @@
   })();
   const saveCurrent = () => { try { sessionStorage.setItem(CURRENT, JSON.stringify(current)); } catch {} };
   const dockPref = () => current?.dock ?? prefs.dock;
+  // The active drawer tab of each report (Ryu: coming back to a report from Settings or another
+  // report shows the layout it had). sessionStorage, like the current dock. A remembered tab that
+  // another module registers again (Agent, a connect tab) is selected when it appears; until then,
+  // at most RESTORE_WAIT ms, the shell does not attach (it would only be hidden again).
+  const LAYOUT = 'bounty-board-terminal-tabs:v1', LAYOUT_MAX = 50, RESTORE_WAIT = 4000;
+  let restoreTab = null, restoreTimer = null;
+  function readLayouts() {
+    try { const v = JSON.parse(sessionStorage.getItem(LAYOUT) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+  }
+  function rememberTab(id) {
+    if (!selKey) return;
+    const all = readLayouts();
+    if (all[selKey] === id) return;
+    delete all[selKey];
+    all[selKey] = id;   // insertion order is recency: the oldest reports drop out first
+    const keys = Object.keys(all);
+    for (const old of keys.slice(0, Math.max(0, keys.length - LAYOUT_MAX))) delete all[old];
+    try { sessionStorage.setItem(LAYOUT, JSON.stringify(all)); } catch {}
+  }
+  const rememberedTab = () => (selKey ? (typeof readLayouts()[selKey] === 'string' ? readLayouts()[selKey] : null) : null);
+  function settleRestore() {
+    if (!restoreTab) return;
+    restoreTab = null;
+    clearTimeout(restoreTimer); restoreTimer = null;
+    if (drawer && !drawer.hidden && activeTab === 'terminal') connect();
+  }
   const maxPref = () => current?.maximized === true;
 
   // -- extension points for other modules (window.BoardTerminal) ----------------
@@ -407,6 +433,7 @@
     clearTimeout(connectTimer); connectTimer = null;
     if (!sel || !prefs.open || !drawer || drawer.hidden || blocked()) return;
     if (!mountKnown) { if (activeTab === 'terminal') setStatus('connecting'); return; }   // loadMount calls connect() again
+    if (restoreTab && activeTab === 'terminal' && !shellWanted) { setStatus('connecting'); return; }   // settleRestore calls connect() again
     // The shell attaches once its tab is shown (a drawer opened on an Agent or
     // connect tab does not start a shell viewer until Terminal is picked).
     if (activeTab === 'terminal') shellWanted = true;
@@ -906,6 +933,12 @@
     tabs.set(tab.id, tab);
     notes[tab.id] = '';
     paintTabs();
+    if (restoreTab === tab.id) {
+      restoreTab = null; clearTimeout(restoreTimer); restoreTimer = null;
+      if (!ws && status === 'connecting') setStatus('idle');   // the shell was only waiting; it never attached
+      if (drawer && !drawer.hidden) selectTab(tab.id);
+      else { activeTab = tab.id; paintTabs(); }
+    }
     return () => removeTab(tab.id);
   }
   function updateTab(id, changes = {}) {
@@ -977,7 +1010,9 @@
   function selectTab(id) {
     if (id !== 'terminal' && !tabs.has(id)) return false;
     if (id === 'terminal' && blocked()) return false;   // no shell outside a finding folder (review U2)
+    if (restoreTab) { restoreTab = null; clearTimeout(restoreTimer); restoreTimer = null; }
     activeTab = id;
+    rememberTab(id);
     for (const tab of tabs.values()) if (tab.el) tab.el.hidden = tab.id !== id;
     if (id === 'terminal') connect(); else attachActiveTab();
     paintTabs(); paint();
@@ -1270,7 +1305,7 @@
       const next = base && host?.dataset.path ? {family: host.dataset.family, program: host.dataset.program, lane: host.dataset.lane, path: host.dataset.path} : null;
       if (!next) {
         document.querySelectorAll('[data-term-toggle],[data-term-reason],[data-term-controls]').forEach(el => el.remove());
-        if (sel) { sel = null; selKey = ''; clearInterval(pollTimer); pollTimer = null; clearTabs(); shellWanted = false; if (drawer) { drawer.hidden = true; disconnect(); layout(); } emitClosed(); }
+        if (sel) { sel = null; selKey = ''; clearInterval(pollTimer); pollTimer = null; clearTabs(); shellWanted = false; restoreTab = null; clearTimeout(restoreTimer); if (drawer) { drawer.hidden = true; disconnect(); layout(); } emitClosed(); }
         return;
       }
       placeToggle(host);
@@ -1279,6 +1314,10 @@
       if (key !== selKey) {
         sel = next; selKey = key; checks = {}; checksOk = false; info = null; pending = []; mount = null; mountKnown = false; status = 'idle';
         disconnect(); clearTabs(); shellWanted = false; emitClosed(); retry = 0;
+        const remembered = rememberedTab();
+        restoreTab = remembered && remembered !== 'terminal' ? remembered : null;
+        clearTimeout(restoreTimer);
+        restoreTimer = restoreTab ? setTimeout(settleRestore, RESTORE_WAIT) : null;
         if (term) term.reset();
         loadChecks();
         loadMount();
@@ -1359,5 +1398,7 @@
     // actions and the /api/mount answer ('mount' event too).
     registerTab, updateTab, removeTab, openTab, registerBlockAction, refreshBlocks: () => schedule(),
     activeTab: () => activeTab, tabs: () => [...tabs.keys()], mount: () => (mount ? {...mount} : null),
+    // Per-report layout: the tab this report had, and "nothing more to restore" for modules that know.
+    rememberedTab, settleRestore,
     get open() { return !!drawer && !drawer.hidden; }};
 })();

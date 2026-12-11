@@ -162,7 +162,7 @@ class ReportAgentDockerTests(unittest.TestCase):
             ('/run/bbterm', str(self.base / 'state/proxy' / session.id), False),
             ('/opt/report-agent/claude', str(FAKE_CLI), False),
             ('/opt/report-agent/skills', session.agent_mounts['skills_tree'], False),   # one tree for every skill
-            ('/etc/claude-code', str(self.hub.managed_dir.absolute()), False),
+            ('/etc/claude-code', str(self.hub.policy_dir(session).absolute()), False),   # this sandbox's own policy
         })
         managed = json.loads(self.exec('cat', '/etc/claude-code/managed-settings.json').stdout)
         self.assertEqual(managed['permissions']['ask'], ['Bash', 'WebFetch', 'WebSearch', 'mcp__*'])
@@ -483,6 +483,92 @@ class ReportAgentDockerTests(unittest.TestCase):
             self.upstream.script = []
             self.hub.clis['claude'] = str(FAKE_CLI)
             self.hub.skills_dir = None
+
+    # -- agent controls (2026-12-11): the permission mode with the real binary -----------------------------
+    def wait_screen(self, viewer, pattern, limit=150):
+        deadline = time.time() + limit
+        while time.time() < deadline:
+            with viewer.lock:
+                raw = bytes(viewer.output)
+            flat = re.sub(r'\s+', '', re.sub(r'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-Za-z]|\x1b[=>]', '',
+                                             raw.decode('utf-8', 'replace')))
+            if re.search(pattern, flat):
+                return flat
+            time.sleep(0.3)
+        self.fail(f'screen never matched {pattern}: {flat[-400:]}')
+
+    @unittest.skipUnless(CLAUDE_BIN, 'set BBTERM_CLAUDE_BIN to run the real Claude Code binary against the fake upstream')
+    def test_08_bypass_runs_without_prompts_but_keeps_the_deny_rules_and_auto_starts_cleanly(self):
+        sel = fx.selector(fx.SECOND)
+        packet = self.lane / 'reports' / 'D10-xss'
+        marker = packet / 'bypass-marker'
+        secret = 'FAKE-BBAUTH-BYPASS-8K'
+        self.hub.clis['claude'] = os.path.expanduser(CLAUDE_BIN)
+        evidence = []
+        try:
+            self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'})   # creates the sandbox
+            self.hub.stop(self.manager, {'selector': sel})
+            self.exec('sh', '-c', f"umask 077; printf '%s' '{secret}' > /tmp/bb-auth", sel=sel)
+            first = len(self.upstream.requests)
+            self.upstream.script = [('Read', {'file_path': '/tmp/bb-auth'}),
+                                    ('Bash', {'command': 'touch /report/bypass-marker', 'description': 'marker'})]
+            info = self.start(sel=sel, task={'kind': 'ask', 'text': 'Do the scripted steps.'}, permissions='bypass')
+            self.assertEqual(info['permissions'], 'bypass')
+            session, viewer = self.viewer(sel)
+            managed = json.loads(self.exec('cat', '/etc/claude-code/managed-settings.json', sel=sel).stdout)
+            self.assertEqual(managed['permissions']['defaultMode'], 'bypassPermissions')
+            deadline = time.time() + 150
+            while not marker.exists() and time.time() < deadline:
+                time.sleep(0.3)
+            screen = self.wait_screen(viewer, r'.')
+            self.assertTrue(marker.exists(), f'Bash did not run in bypass mode: {screen[-400:]}')
+            for dialog in ('Doyouwanttoproceed', 'Yes,Iaccept', 'BypassPermissionsmode,ClaudeCodewillnotask'):
+                self.assertNotIn(dialog, screen)
+            sent = b'\n'.join(r['body'] for r in self.upstream.requests[first:])
+            self.assertNotIn(secret.encode(), sent, 'the deny rule still keeps the credential out of file tools')
+            evidence.append('bypass: Bash ran without a prompt, Read of /tmp/bb-auth denied, no accept dialog')
+            session.agent.pty.detach(viewer)
+            self.hub.stop(self.manager, {'selector': sel})
+            marker.unlink()
+            # A stricter mode in the sandbox the bypass run used is refused until it is reset (review).
+            with self.assertRaises(ra.AgentError) as caught:
+                self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'}, permissions='auto')
+            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
+            self.manager.reset(sel)
+            # Auto mode: starts without its opt-in dialog and reaches the model.
+            self.upstream.script = []
+            info = self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'}, permissions='auto')
+            session, viewer = self.viewer(sel)
+            viewer.wait_for('FAKE-REPLY-OK', timeout=120)
+            screen = self.wait_screen(viewer, r'FAKE-REPLY-OK')
+            for dialog in ('Enableautomode', 'Makeautomode', 'Yes,Iaccept', 'trustthisfolder'):
+                self.assertNotIn(dialog, screen)
+            managed = json.loads(self.exec('cat', '/etc/claude-code/managed-settings.json', sel=sel).stdout)
+            self.assertEqual(managed['permissions']['defaultMode'], 'auto')
+            evidence.append('auto: started without a dialog, reached the model')
+            session.agent.pty.detach(viewer)
+            self.hub.stop(self.manager, {'selector': sel})
+            with self.assertRaises(ra.AgentError) as caught:
+                self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'})
+            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
+            self.manager.reset(sel)
+            # Back to ask in a new sandbox: the reviewed policy, and the container sees exactly it.
+            self.upstream.script = [('Bash', {'command': 'touch /report/bypass-marker', 'description': 'marker'})]
+            self.start(sel=sel, task={'kind': 'ask', 'text': 'Do the scripted steps.'})
+            session, viewer = self.viewer(sel)
+            self._policy_session = session
+            screen = self.drive_to_bash_prompt(viewer, [marker])
+            self.assertIn('enterprisemanagedsettingssaystoask', screen)
+            session.agent.pty.write(b'\x1b')
+            time.sleep(2)
+            self.assertFalse(marker.exists())
+            evidence.append('stricter mode refused until Reset; ask after Reset: Bash asks')
+            session.agent.pty.detach(viewer)
+            self.hub.stop(self.manager, {'selector': sel})
+            print('MODE EVIDENCE', evidence, file=sys.stderr)
+        finally:
+            self.upstream.script = []
+            self.hub.clis['claude'] = str(FAKE_CLI)
 
 
 if __name__ == '__main__':

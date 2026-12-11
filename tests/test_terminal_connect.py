@@ -118,13 +118,88 @@ class ConnectTests(unittest.TestCase):
                                  'w1:p7': 'lane', 'w1:p8': 'program', 'w1:p9': 'lane'})
         first = items[0]
         self.assertEqual(set(first), {'pane_id', 'terminal_id', 'session_ref', 'agent', 'status', 'cwd_relative', 'title',
-                                      'state_change_seq', 'match', 'unsafe_chars', 'connected'})
+                                      'state_change_seq', 'match', 'author_match', 'unsafe_chars', 'connected'})
         self.assertEqual(first['cwd_relative'], f'{fx.FAMILY}/{fx.PROGRAM}/{fx.LANE}')  # foreground_cwd wins over cwd
         self.assertEqual(items[3]['session_ref'], '/home/u/.omp/sessions/b.jsonl')
         evil = [i for i in items if i['pane_id'] == 'w1:p7'][0]
         self.assertEqual(evil['title'], 'evil\\x1b]0;x\\x07\\u202etitle')
         self.assertTrue(evil['unsafe_chars'])
         self.assertFalse(first['unsafe_chars'])
+
+    def test_writer_recorded_in_the_ledger_is_marked_and_listed_first(self):
+        """BBH records the agent that added the finding (ledger ``agent_session``); the scoped list puts that
+        agent first even when its working directory is outside the program."""
+        ledger_path = self.root / fx.FAMILY / fx.PROGRAM / fx.LANE / 'ledgers/ledger.json'
+        original = ledger_path.read_text()
+
+        def record(**by_fid):
+            ledger = json.loads(original)
+            for finding in ledger['findings']:
+                if finding['fid'] in by_fid:
+                    finding['agent_session'] = by_fid[finding['fid']]
+            ledger_path.write_text(json.dumps(ledger))
+        try:
+            # Exact session id (p5 works in another program: listed anyway, first).
+            record(D10={'cli': 'claude', 'id': 'uuid-e', 'herdr_session': 'test-session', 'pane_id': 'w1:p5',
+                        'recorded_at': '2026-12-11T00:00:00Z'})
+            status, payload = self.get(fx.selector(fx.SECOND))
+            self.assertEqual(status, 200)
+            first = payload['agents'][0]
+            self.assertEqual((first['pane_id'], first['match'], first['author_match']), ('w1:p5', 'author', 'session'))
+            self.assertEqual([i['pane_id'] for i in payload['agents'] if i['author_match']], ['w1:p5'])
+            self.assertEqual(payload['author'], {'cli': 'claude', 'pane_id': 'w1:p5', 'herdr_session': 'test-session',
+                                                 'recorded_at': '2026-12-11T00:00:00Z', 'has_session_id': True,
+                                                 'running': True, 'match': 'session', 'other_herdr_session': False,
+                                                 'cli_recorded': True})
+            # Only a pane (OMP has no session id in its environment): a hint, same CLI required.
+            record(D1={'cli': 'omp', 'pane_id': 'w1:p2', 'herdr_session': 'test-session'})
+            status, payload = self.get(fx.selector())
+            self.assertEqual((payload['agents'][0]['pane_id'], payload['agents'][0]['author_match']), ('w1:p2', 'pane'))
+            self.assertEqual(payload['author']['match'], 'pane')
+            record(D1={'cli': 'claude', 'pane_id': 'w1:p2', 'herdr_session': 'test-session'})   # p2 runs OMP
+            status, payload = self.get(fx.selector())
+            self.assertFalse(any(i['author_match'] for i in payload['agents']))
+            self.assertFalse(payload['author']['running'])
+            # The session id wins over another agent in the recorded pane, which stays a hint after it.
+            record(D1={'cli': 'claude', 'id': 'uuid-c', 'pane_id': 'w1:p1', 'herdr_session': 'test-session'})
+            status, payload = self.get(fx.selector())
+            self.assertEqual([(i['pane_id'], i['author_match']) for i in payload['agents'][:2]], [('w1:p3', 'session'), ('w1:p1', 'pane')])
+            # A pane without the Herdr session it belongs to is no match (review).
+            record(D1={'cli': 'omp', 'pane_id': 'w1:p2'})
+            status, payload = self.get(fx.selector())
+            self.assertFalse(any(i['author_match'] for i in payload['agents']))
+            # No CLI recorded (BBH records it only for Claude): a pane hint for any CLI, and the response says so.
+            record(D1={'pane_id': 'w1:p2', 'herdr_session': 'test-session'})
+            status, payload = self.get(fx.selector())
+            self.assertEqual((payload['agents'][0]['pane_id'], payload['agents'][0]['author_match']), ('w1:p2', 'pane'))
+            self.assertFalse(payload['author']['cli_recorded'])
+            # Recorded in another Herdr session: its pane ids mean nothing here.
+            record(D1={'cli': 'claude', 'pane_id': 'w1:p1', 'herdr_session': 'other-session'})
+            status, payload = self.get(fx.selector())
+            self.assertFalse(any(i['author_match'] for i in payload['agents']))
+            self.assertEqual((payload['author']['running'], payload['author']['other_herdr_session']), (False, True))
+            # Gone: recorded, not running.
+            record(D1={'cli': 'claude', 'id': 'uuid-gone', 'pane_id': 'w1:p99', 'herdr_session': 'test-session'})
+            status, payload = self.get(fx.selector())
+            self.assertEqual((payload['author']['running'], payload['author']['match']), (False, None))
+            self.assertEqual([i['match'] for i in payload['agents'] if i['match'] == 'author'], [])
+            # Agent-written data: odd shapes and characters are dropped, never echoed raw.
+            for bad in ('w1:p1', ['w1:p1'], {'pane_id': 'w1:p1\x1b[2J'}, {'cli': 'claude'}, {'id': 'x' * 2000}):
+                record(D1=bad)
+                status, payload = self.get(fx.selector())
+                self.assertEqual(status, 200)
+                self.assertIsNone(payload['author'], bad)
+                self.assertFalse(any(i['author_match'] for i in payload['agents']))
+            record(D1={'cli': 'Claude Code', 'pane_id': 'w1:p1', 'recorded_at': 'now\u202e'})
+            status, payload = self.get(fx.selector())
+            self.assertIsNone(payload['author']['cli'])
+            self.assertEqual(payload['author']['recorded_at'], None)
+            # No record, or a report that maps to no finding: no author.
+            ledger_path.write_text(original)
+            self.assertIsNone(self.get(fx.selector())[1]['author'])
+            self.assertIsNone(self.get(fx.selector(fx.NAVIGATION))[1]['author'])
+        finally:
+            ledger_path.write_text(original)
 
     def test_active_all_and_paths_outside_the_root(self):
         status, payload = self.get({'all': '1'})

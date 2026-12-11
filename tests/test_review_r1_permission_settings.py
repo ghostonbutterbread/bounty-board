@@ -8,6 +8,7 @@ host-side pieces: the generated managed settings, the fixed flags, the mount and
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 import unittest
@@ -68,12 +69,22 @@ class HostFilesTests(unittest.TestCase):
         shutil.rmtree(self.base, ignore_errors=True)
 
     def test_managed_file_is_generated_and_mounted_read_only(self):
-        path = self.base / 'state/report-agent/managed/managed-settings.json'
-        self.assertEqual(json.loads(path.read_text()), cli.ClaudeAdapter().managed_settings())
-        self.assertEqual(os.listdir(path.parent), ['managed-settings.json'])
-        session = type('S', (), {})()
+        # One policy folder per sandbox (the mode can change per run), written with the reviewed
+        # "ask" policy before docker run and mounted read-only.
+        managed = self.base / 'state/report-agent/managed'
+        self.assertEqual(os.listdir(managed), [])
+        session = type('S', (), {'id': 'abc123def456', 'agent': None, 'relay': None})()
         args = self.hub.run_args_extra(session)
+        path = managed / 'abc123def456' / 'managed-settings.json'
+        self.assertEqual(json.loads(path.read_text()), cli.ClaudeAdapter().managed_settings('ask'))
+        self.assertEqual(os.listdir(path.parent), ['managed-settings.json'])
+        self.assertEqual((stat.S_IMODE(os.stat(path).st_mode), stat.S_IMODE(os.stat(path.parent).st_mode)), (0o644, 0o755))
         self.assertIn(f'type=bind,source={path.parent},target=/etc/claude-code,readonly', args)
+        self.hub.write_policy(session, 'bypass')
+        self.assertEqual(json.loads(path.read_text()), cli.ClaudeAdapter().managed_settings('bypass'))
+        self.assertEqual(os.listdir(path.parent), ['managed-settings.json'])   # no temp file left
+        self.hub.session_destroyed(session)
+        self.assertFalse(path.parent.exists())
 
     def test_skills_are_mounted_from_stripped_read_only_copies(self):
         session = type('S', (), {})()
