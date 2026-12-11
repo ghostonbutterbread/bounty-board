@@ -22,8 +22,9 @@ Routes (after the optional prefix):
   POST /api/settings            {ports_tailscale: bool}
   GET  /api/ports?<selector>    preview ports of a report's sandbox
   GET  /api/agent/config        report agent CLI and model choice, login state
-  POST /api/agent/config        {cli, model}
-  POST /api/agent/start         {selector, task, cli?, model?}  (report agent in the sandbox)
+  POST /api/agent/config        {cli, model, permissions?, effort?}
+  POST /api/agent/start         {selector, task, cli?, model?, permissions?, effort?}  (report agent in the sandbox)
+  POST /api/agent/update        {cli: "claude"}  (runs "claude update" on Hoster; new sandboxes use the new binary)
   POST /api/agent/stop          {selector}
   POST /api/agent/login         {cli: "claude", token}  (writes --report-agent-token-file; 4 KiB body cap)
   POST /api/agent/logout        {cli: "claude"}

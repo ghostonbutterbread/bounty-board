@@ -84,3 +84,28 @@
 .ra-set-row .ra-set-controls{flex:1 1 0;min-width:0;max-width:none}
 .ra-set-row .ra-set-controls .ra-field{flex:1 1 150px;max-width:200px}
 .ra-login>.set-row{border-top:1px solid var(--border)}
+
+/* Agent that wrote this report (ledger agent_session), above the running agents. */
+.ra-writer{margin-top:var(--space-3);padding:var(--space-2) var(--space-3);border:1px solid var(--accent);border-radius:var(--radius);background:var(--accent-soft)}
+.ra-writer-gone{border-color:var(--border);background:var(--surface-2)}
+.ra-writer h3{margin:0;font-size:var(--text-sm);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ra-writer-gone .hint{margin:var(--space-1) 0 0}
+.ra-writer-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2)}
+.ra-writer-row{max-height:none;margin-top:var(--space-1)}
+.ra-writer .ra-actions{margin-top:var(--space-1)}
+.ra-writer .ra-where{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* The Agent button's dot: the writer is running. */
+.ra-writer-dot{flex:none;width:7px;height:7px;margin-left:4px;border-radius:50%;background:var(--success)}
+.ra-writer-dot[hidden]{display:none}
+/* Popover: permission mode note and "Make default". */
+.ra-perm-note{margin:var(--space-2) 0 0}
+.ra-models select[name$="-permissions"][data-mode="bypass"]{border-color:var(--danger)}
+.ra-default-row{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-2);margin-top:var(--space-1)}
+.ra-saved{margin-right:auto;font-size:var(--text-xs)}
+/* Update Claude (popover footer and Settings). */
+.ra-update{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1) var(--space-2);margin-top:var(--space-3);padding-top:var(--space-2);border-top:1px solid var(--border)}
+.ra-update .hint{margin:0;font-size:var(--text-xs)}
+.ra-update-msg{flex:1 0 100%}
+.ra-update-settings{margin:0;padding:0;border:0;justify-content:flex-end;flex:1 1 0;min-width:0}
+.ra-update-row{border-top:1px solid var(--border)}
+.ra-set-perm{margin:-4px 0 var(--space-2);text-align:right}

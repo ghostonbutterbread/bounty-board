@@ -75,6 +75,16 @@ def main():
         herdr_agent('w1:p4', 'term_d4', 'uuid-d', 'done', 50, real_lane, title='evil\x1b]0;x\x07‮title'),
     ], 'busy': []}))
 
+    if 'writer' in modes:
+        # BBH recorded the agent that added D1 (ledger agent_session): the "Outside agent" in /etc.
+        ledger_path = lane / 'ledgers/ledger.json'
+        ledger = json.loads(ledger_path.read_text())
+        for finding in ledger['findings']:
+            if finding['fid'] == 'D1':
+                finding['agent_session'] = {'cli': 'claude', 'id': 'uuid-c', 'pane_id': 'w1:p3', 'herdr_session': 'test-session',
+                                            'recorded_at': '2026-12-11T10:00:00Z'}
+        ledger_path.write_text(json.dumps(ledger))
+
     upstream = hub = connect = None
     if 'down' not in modes:
         cert, key = fu.make_cert(target / 'tls')

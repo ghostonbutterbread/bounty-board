@@ -1,10 +1,13 @@
 /* Report agent UI (feature module, phase 2 of docs/integrations/report-agent.md).
  *
- * - Settings: an "Agent" section in the Terminal card (CLI and model, host-wide,
- *   saved by the terminal service; login and connect status, read-only).
+ * - Settings: an "Agent" section in the Terminal card (CLI, named model, reasoning
+ *   effort and permission mode, host-wide, saved by the terminal service; Update
+ *   Claude on Hoster; login and connect status, read-only).
  * - Report view: an "Agent" button next to the Terminal button. Its popover starts
  *   the report agent (change the PoC format, or ask a question), shows a running
- *   agent with Stop, and lists agents already running on Hoster (agent connect).
+ *   agent with Stop, and lists agents already running on Hoster (agent connect),
+ *   the agent that wrote this report first (recorded in the ledger by BBH). Model,
+ *   reasoning and permissions can be picked there and saved as the default.
  * - Code blocks: a "Convert" action in the terminal's block bar starts the agent on
  *   that block (task.block).
  * - Drawer tabs: "Agent" (WebSocket kind=agent) and one tab per connect session
@@ -40,8 +43,9 @@
   let status = null;          // GET /api/status (agent_connect flag)
   let session = {state: 'none'}, sessionSig = '', pollTimer = null, pollKey = '';
   let pop = null, popAnchor = null, convertMenu = null;
-  const form = {format: null, text: '', cli: null, model: null, custom: '', busy: false, error: ''};
-  const agentsView = {all: false, loading: false, enabled: null, items: [], error: ''};
+  const form = {format: null, text: '', cli: null, model: null, custom: '', effort: null, permissions: null, busy: false, error: '', saved: ''};
+  const agentsView = {all: false, loading: false, enabled: null, items: [], error: '', author: null, key: ''};
+  const update = {busy: false, message: '', tone: ''};   // Update Claude (shared by Settings and the popover)
   let agentTab = null;        // tab api of the Agent tab while attached
   const handles = new Map();  // tab id -> terminal handle (tests and diagnostics)
   const BT = () => window.BoardTerminal;
@@ -72,13 +76,27 @@
     return s < 60 ? 'under a minute ago' : s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min ago`;
   };
   const cliLabel = id => config?.clis?.find(c => c.id === id)?.label || id || '';
-  const modelLabel = m => (m === 'default' ? 'Default model' : m);
+  const cliOf = id => config?.clis?.find(c => c.id === id) || null;
+  // Named models (Ryu: "name what it is"); a custom id shows as itself.
+  const modelLabel = (m, cliId) => cliOf(cliId || config?.selected?.cli)?.model_labels?.[m] || (m === 'default' ? 'CLI default' : m);
+  const effortLabel = id => config?.effort_levels?.find(e => e.id === id)?.label || id;
+  const PERM_SHORT = {ask: 'Asks first', auto: 'Auto mode', bypass: 'No permission checks'};
+  const PERM_COPY = {
+    ask: 'Answer its questions in the Agent tab. It asks before every shell command or web request.',
+    auto: 'Auto mode: it approves routine commands itself and asks only about risky ones. It still asks you before a live run.',
+    bypass: 'Permission checks are off: it runs commands and web requests without asking. It still asks you before a live run.',
+  };
+  const PERM_HINT = {
+    ask: 'Every shell command, web request and tool call asks you in the Agent tab.',
+    auto: "Claude Code's auto mode approves routine actions and asks about risky ones.",
+    bypass: 'Runs every command without asking, inside the sandbox and its egress filter. It can read /tmp/bb-auth through the shell.',
+  };
 
-  async function api(path, body) {
+  async function api(path, body, timeout) {
     const options = body
       ? {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'Bounty-Board'}, body: JSON.stringify(body)}
       : {credentials: 'same-origin', cache: 'no-store'};
-    const response = await fetch(base + path, {...options, signal: AbortSignal.timeout(body ? 90000 : 15000)});
+    const response = await fetch(base + path, {...options, signal: AbortSignal.timeout(timeout || (body ? 90000 : 15000))});
     let data = null;
     try { data = await response.json(); } catch {}
     if (!response.ok) {
@@ -131,6 +149,12 @@
     const fast = session.state === 'starting' || session.state === 'working';
     pollTimer = setTimeout(pollSession, delay ?? (fast ? 3000 : 10000));
   }
+  // The first poll for a report: when the drawer remembered the Agent tab but no agent runs
+  // any more, tell it to stop waiting for that tab.
+  async function firstPoll(key) {
+    await pollSession();
+    if (key === selKey && !hasSession() && BT()?.rememberedTab?.() === 'agent') BT()?.settleRestore?.();
+  }
   let soonPoll = false;
   async function pollSession() {
     soonPoll = false;
@@ -144,7 +168,7 @@
   }
   function setSession(next) {
     next = next && typeof next === 'object' ? next : {state: 'none'};
-    const sig = JSON.stringify([next.state, next.cli, next.model, next.started, next.exit_code, next.viewers]);
+    const sig = JSON.stringify([next.state, next.cli, next.model, next.permissions, next.effort, next.started, next.exit_code, next.viewers]);
     if (sig === sessionSig) return;
     const wasLive = hasSession();
     session = next; sessionSig = sig;
@@ -163,7 +187,8 @@
     const after = toggle.nextElementSibling?.matches('[data-term-reason]') ? toggle.nextElementSibling : toggle;
     button = h('button', {type: 'button', className: 'button subtle ra-toggle', dataset: {agentToggle: ''}, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: onButton},
       icon('magic'), h('span', {className: 'ra-toggle-label', text: 'Agent'}),
-      h('span', {className: 'ra-state', dataset: {agentState: ''}, hidden: true}, h('span', {className: 'ra-dot', 'aria-hidden': 'true'}), h('span', {className: 'ra-state-text'})));
+      h('span', {className: 'ra-state', dataset: {agentState: ''}, hidden: true}, h('span', {className: 'ra-dot', 'aria-hidden': 'true'}), h('span', {className: 'ra-state-text'})),
+      h('span', {className: 'ra-writer-dot', dataset: {agentWriterLive: ''}, hidden: true, 'aria-hidden': 'true'}));
     const reason = h('span', {className: 'hint ra-reason', dataset: {agentReason: ''}, id: `agent-reason-${Date.now().toString(36)}`, hidden: true});
     button.setAttribute('aria-describedby', reason.id);
     after.after(button, reason);
@@ -182,8 +207,12 @@
     const reason = hasSession() || !agentReason || connectAvailable() ? '' : agentReason;
     const loading = !configError && !config && !!base;
     button.disabled = !!reason;
+    const writer = writerItem();
     button.title = reason || (hasSession() ? `Agent: ${STATE_LABEL[session.state] || session.state}. Open the session.`
+      : writer ? 'The agent that wrote this report is running. Open it from here.'
       : agentReason ? `Running agents on Hoster. ${agentReason}` : 'Report agent: change the PoC format or ask a question');
+    const dot = button.querySelector('[data-agent-writer-live]');
+    if (dot) dot.hidden = !writer || hasSession();
     const reasonEl = document.querySelector('[data-agent-reason]');
     if (reasonEl) { reasonEl.textContent = loading ? '' : reason; reasonEl.hidden = loading || !reason; }
     const stateEl = button.querySelector('[data-agent-state]');
@@ -209,8 +238,11 @@
     if (!form.cli || !config?.clis?.some(c => c.id === form.cli && c.sandbox_ready)) {
       form.cli = ready(config?.clis?.find(c => c.id === cfgCli)) || ready(config?.clis?.find(c => c.sandbox_ready)) || cfgCli || null;
       form.model = form.cli === cfgCli ? config?.selected?.model : config?.clis?.find(c => c.id === form.cli)?.default_model;
+      form.effort = form.cli === cfgCli ? config?.selected?.effort : cliOf(form.cli)?.default_effort;
+      form.permissions = form.cli === cfgCli ? config?.selected?.permissions : 'ask';
       form.custom = '';
     }
+    form.saved = '';
     pop = h('div', {className: 'popover ra-pop', role: 'dialog', 'aria-label': 'Report agent', dataset: {agentPopover: ''}});
     document.body.appendChild(pop);
     anchor.setAttribute('aria-expanded', 'true');
@@ -271,6 +303,7 @@
     const startReason = unavailable();
     if (!live) parts.push(startReason ? h('p', {className: 'hint ra-start-off', dataset: {agentStartOff: ''}, text: startReason}) : startForm());
     parts.push(connectSection());
+    if (config?.enabled && !configError) parts.push(updateLine());
     pop.replaceChildren(...parts);
     paintConnect();
     const again = focusedKey ? pop.querySelector(focusedKey) : null;
@@ -284,7 +317,8 @@
 
   function liveSection() {
     const live = running();
-    const bits = [cliLabel(session.cli), session.model ? modelLabel(session.model) : null, session.started ? `started ${ago(session.started)}` : null].filter(Boolean);
+    const bits = [cliLabel(session.cli), session.model ? modelLabel(session.model, session.cli) : null, session.effort ? `${effortLabel(session.effort)} reasoning` : null,
+      PERM_SHORT[session.permissions] || null, session.started ? `started ${ago(session.started)}` : null].filter(Boolean);
     if (session.state === 'exited') bits.push(`exit code ${session.exit_code ?? '?'}`);
     const stop = h('button', {type: 'button', className: 'button sm subtle', dataset: {agentAction: 'stop'}, text: live ? 'Stop' : 'Close session',
       title: live ? 'Stop the agent' : 'End the finished session and clear its output', onclick: () => stopAgent(live)});
@@ -292,7 +326,7 @@
       icon('terminal'), ' Open Agent tab');
     return h('div', {className: 'ra-live'},
       h('p', {className: 'ra-sub', text: bits.join(' · ')}),
-      live ? h('p', {className: 'hint ra-copy', text: 'Answer its questions in the Agent tab. It asks before every shell command or web request.'}) : null,
+      live ? h('p', {className: 'hint ra-copy', dataset: {agentModeCopy: session.permissions || 'ask'}, text: PERM_COPY[session.permissions] || PERM_COPY.ask}) : null,
       h('div', {className: 'ra-actions'}, stop, openTab));
   }
 
@@ -313,13 +347,22 @@
       area.setAttribute('aria-label', form.format ? 'Extra instructions for the format change (optional)' : 'Ask the agent');
     };
     syncChips();
-    const fields = modelFields(form, quiet => { form.error = ''; if (quiet) paintHint(); else paintPopover(); }, 'agent');
+    const fields = modelFields(form, quiet => { form.error = ''; form.saved = ''; if (quiet) paintHint(); else paintPopover(); }, 'agent');
+    // "Make default": the popover is where Ryu works, so the default can be set there too.
+    const differs = Object.keys(overrides(form.cli, effectiveModel(form), form.permissions, form.effort)).length > 0;
+    const makeDefault = h('button', {type: 'button', className: 'button sm ghost ra-make-default', dataset: {agentAction: 'make-default'},
+      title: 'Save this CLI, model, reasoning and permission mode as the default (Settings)',
+      onclick: () => saveDefaultFromForm()}, 'Make default');
+    const savedNote = form.saved ? h('span', {className: 'hint ra-saved', dataset: {agentSaved: ''}, text: form.saved}) : null;
+    const permNote = form.permissions && form.permissions !== 'ask' ? h('p', {className: 'hint ra-perm-note', dataset: {agentPermNote: form.permissions}, text: PERM_HINT[form.permissions]}) : null;
     const hint = h('p', {className: 'hint ra-hint', dataset: {agentHint: ''}, role: 'status', 'aria-live': 'polite'});
     const start = h('button', {type: 'button', className: 'button primary sm', dataset: {agentAction: 'start'}, onclick: () => startFromForm()}, icon('play'), ' Start');
     const wrap = h('div', {className: 'ra-form'},
       h('div', {className: 'ra-label', text: 'Change PoC format'}), chips,
       areaLabel, area,
       h('div', {className: 'ra-models'}, fields),
+      permNote,
+      (differs || savedNote) ? h('div', {className: 'ra-default-row'}, savedNote, differs && effectiveModel(form) !== null ? makeDefault : null) : null,
       hint,
       h('div', {className: 'ra-actions'}, h('span', {className: 'ra-where hint', text: 'Runs in this report\'s sandbox.'}), start));
     function paintHint() {
@@ -358,7 +401,8 @@
   function modelFields(state, onChange, prefix) {
     const clis = config?.clis || [];
     const cliSelect = h('select', {name: `${prefix}-cli`, className: 'ra-select', 'aria-label': 'CLI',
-      onchange: event => { state.cli = event.target.value; state.model = clis.find(c => c.id === state.cli)?.default_model || 'default'; state.custom = ''; onChange(); }},
+      onchange: event => { state.cli = event.target.value; const next = clis.find(c => c.id === state.cli); state.model = next?.default_model || 'default'; state.custom = '';
+        state.effort = next?.default_effort ?? null; if (!(next?.permissions || ['ask']).includes(state.permissions)) state.permissions = 'ask'; onChange(); }},
     clis.map(c => h('option', {value: c.id, disabled: !c.sandbox_ready, selected: c.id === state.cli},
       c.sandbox_ready ? `${c.label}${c.available ? '' : ' (not found on Hoster)'}` : `${c.label} (${NEEDS_LOGIN})`)));
     const cli = clis.find(c => c.id === state.cli);
@@ -366,10 +410,24 @@
     if (state.model && state.model !== '__custom' && !models.includes(state.model)) { state.custom = state.model; state.model = cli?.custom_models ? '__custom' : (cli?.default_model || 'default'); }
     const modelSelect = h('select', {name: `${prefix}-model`, className: 'ra-select', 'aria-label': 'Model',
       onchange: event => { state.model = event.target.value; onChange(); }},
-    models.map(m => h('option', {value: m, selected: m === state.model}, m === 'default' ? 'Default model' : m)),
+    models.map(m => h('option', {value: m, selected: m === state.model}, cli?.model_labels?.[m] || (m === 'default' ? 'CLI default' : m))),
     cli?.custom_models ? h('option', {value: '__custom', selected: state.model === '__custom'}, 'Custom...') : null);
     const out = [h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'CLI'}), cliSelect),
       h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Model'}), modelSelect)];
+    const efforts = cli?.efforts || [];
+    if (!efforts.length) state.effort = null;
+    else if (!efforts.includes(state.effort)) state.effort = cli.default_effort || efforts[0];
+    const perms = cli?.permissions || ['ask'];
+    if (!perms.includes(state.permissions)) state.permissions = 'ask';
+    if (efforts.length) {
+      out.push(h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Reasoning'}),
+        h('select', {name: `${prefix}-effort`, className: 'ra-select', 'aria-label': 'Reasoning effort', onchange: event => { state.effort = event.target.value; onChange(); }},
+          efforts.map(e => h('option', {value: e, selected: e === state.effort}, effortLabel(e))))));
+    }
+    out.push(h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Permissions'}),
+      h('select', {name: `${prefix}-permissions`, className: 'ra-select', 'aria-label': 'Permission mode', disabled: perms.length < 2,
+        dataset: {mode: state.permissions}, onchange: event => { state.permissions = event.target.value; onChange(); }},
+      perms.map(m => h('option', {value: m, selected: m === state.permissions}, config?.permission_modes?.find(x => x.id === m)?.label || m)))));
     if (state.model === '__custom') {
       const valid = CUSTOM_RE.test(state.custom);
       const input = h('input', {name: `${prefix}-custom`, className: 'ra-custom', type: 'text', value: state.custom, placeholder: 'model id', spellcheck: 'false', autocomplete: 'off',
@@ -381,9 +439,25 @@
   }
 
   // -- start and stop ----------------------------------------------------------------
-  function overrides(cli, model) {
+  // What differs from the saved default (sent with start; empty when the popover matches Settings).
+  function overrides(cli, model, permissions, effort) {
     const selected = config?.selected || {};
-    return cli && model && (cli !== selected.cli || model !== selected.model) ? {cli, model} : {};
+    const out = cli && model && (cli !== selected.cli || model !== selected.model) ? {cli, model} : {};
+    if (permissions && permissions !== (cli === selected.cli ? selected.permissions : 'ask')) out.permissions = permissions;
+    if (effort && effort !== (cli === selected.cli ? selected.effort : cliOf(cli)?.default_effort)) out.effort = effort;
+    if ((out.permissions || out.effort) && !out.cli && cli && model) Object.assign(out, {cli, model});
+    return out;
+  }
+  async function saveDefaultFromForm() {
+    const model = effectiveModel(form);
+    if (model === null || !form.cli) return;
+    const body = {cli: form.cli, model, permissions: form.permissions || 'ask'};
+    if (form.effort) body.effort = form.effort;
+    try {
+      config = await api('api/agent/config', body); configAt = Date.now(); configError = null;
+      form.saved = 'Saved as the default for every device.';
+    } catch (error) { form.error = `Not saved: ${error.message}`; }
+    paintPopover(); paintButton();
   }
   async function startFromForm() {
     const problem = formProblem();
@@ -391,7 +465,7 @@
     const text = form.text.replace(/\r\n?/g, '\n');
     const task = !form.format ? {kind: 'ask', text} : text.trim() ? {kind: 'poc_format', format: form.format, note: text} : {kind: 'poc_format', format: form.format};
     form.busy = true; form.error = ''; paintPopover();
-    const error = await start(task, overrides(form.cli, effectiveModel(form)));
+    const error = await start(task, overrides(form.cli, effectiveModel(form), form.permissions, form.effort));
     form.busy = false;
     if (error) { form.error = error; paintPopover(); return; }
     form.text = ''; form.format = null;
@@ -451,7 +525,8 @@
     T.registerTab({id: 'agent', label: 'Agent', title: 'Report agent session (in the sandbox)', connect: connectAgent});
   }
   function agentMeta() {
-    const bits = [cliLabel(session.cli), session.model ? modelLabel(session.model) : null].filter(Boolean);
+    const bits = [cliLabel(session.cli), session.model ? modelLabel(session.model, session.cli) : null,
+      session.effort ? `${effortLabel(session.effort)} reasoning` : null, PERM_SHORT[session.permissions] || null].filter(Boolean);
     if (session.viewers > 1) bits.push(`${session.viewers} viewers`);
     if (session.state === 'exited') bits.push(`exit code ${session.exit_code ?? '?'}`);
     return bits.join(' · ');
@@ -527,10 +602,13 @@
   }
 
   // -- agent connect (kind=connect, no sandbox) ---------------------------------------
-  async function loadAgents() {
-    if (!pop || !sel) return;
+  // Also called once per report without the popover, so the Agent button can say that the
+  // agent which wrote this report is running (quiet: errors keep the last state).
+  async function loadAgents(quiet) {
+    if (!sel || (!pop && !quiet)) return;
+    if (quiet && !connectAvailable()) return;
     const key = selKey, all = agentsView.all;
-    agentsView.loading = true; agentsView.error = '';
+    agentsView.loading = true; if (!quiet) agentsView.error = '';
     paintConnect();
     try {
       // all=1 carries no selector, so its items have match null: the scoped list
@@ -540,19 +618,25 @@
       if (key !== selKey || all !== agentsView.all) return;
       if (scoped?.agents) {
         const id = item => JSON.stringify([item.pane_id, item.terminal_id]);
-        const matches = new Map(scoped.agents.map(item => [id(item), item.match]));
-        data.agents = (data.agents || []).map(item => (item.match == null && matches.get(id(item)) ? {...item, match: matches.get(id(item))} : item));
+        const matches = new Map(scoped.agents.map(item => [id(item), item]));
+        data.agents = (data.agents || []).map(item => { const m = matches.get(id(item)); return item.match == null && m ? {...item, match: m.match, author_match: m.author_match} : item; });
       }
       agentsView.enabled = !!data.enabled;
-      const rank = item => (item.match === 'lane' ? 0 : item.match === 'program' ? 1 : 2);
+      agentsView.author = all ? (scoped?.author ?? agentsView.author) : (data.author ?? null);
+      agentsView.key = key;
+      const rank = item => (item.author_match === 'session' ? -2 : item.author_match === 'pane' ? -1 : item.match === 'lane' ? 0 : item.match === 'program' ? 1 : 2);
       agentsView.items = (data.agents || []).map((item, i) => ({item, i})).sort((a, b) => rank(a.item) - rank(b.item) || a.i - b.i).map(x => x.item);
     } catch (error) {
       if (key !== selKey) return;
-      agentsView.error = error.message || 'Could not list the agents.';
-      agentsView.items = [];
+      if (!quiet) { agentsView.error = error.message || 'Could not list the agents.'; agentsView.items = []; }
     }
     agentsView.loading = false;
-    paintConnect();
+    paintConnect(); paintButton();
+  }
+  // The running agent that wrote this report (session match first), or null.
+  function writerItem() {
+    if (agentsView.key !== selKey) return null;
+    return agentsView.items.find(item => item.author_match === 'session') || agentsView.items.find(item => item.author_match === 'pane') || null;
   }
   function connectSection() {
     return h('section', {className: 'ra-connect', dataset: {agentConnect: ''}, 'aria-label': 'Running agents on this program'});
@@ -571,13 +655,68 @@
     const refresh = h('button', {type: 'button', className: 'button sm ghost icon-only', dataset: {agentAction: 'refresh'}, 'aria-label': 'Refresh the list', title: 'Refresh the list', onclick: () => loadAgents()}, icon('refresh'));
     const head = h('div', {className: 'ra-connect-head'}, h('h3', {text: agentsView.all ? 'All running agents' : 'Running agents on this program'}), h('span', {className: 'ra-connect-tools'}, refresh, showAll));
     const body = [];
+    const writer = writerItem();
+    const rest = agentsView.items.filter(item => item !== writer);
     if (agentsView.loading && !agentsView.items.length) body.push(h('p', {className: 'hint', text: 'Loading...'}));
     else if (agentsView.error) body.push(h('p', {className: 'hint ra-error', text: agentsView.error}));
-    else if (!agentsView.items.length) body.push(h('p', {className: 'hint', text: agentsView.all ? 'No agents are running on Hoster.' : 'No agents are running in this program. Show all lists every agent.'}));
-    else body.push(h('ul', {className: 'ra-agents', dataset: {agentList: ''}}, agentsView.items.map(agentRow)));
-    host.replaceChildren(head, h('p', {className: 'hint ra-copy', text: CONNECT_COPY}), ...body);
+    else if (!rest.length) body.push(h('p', {className: 'hint', text: writer ? 'No other agents are running in this program.' : agentsView.all ? 'No agents are running on Hoster.' : 'No agents are running in this program. Show all lists every agent.'}));
+    else body.push(h('ul', {className: 'ra-agents', dataset: {agentList: ''}}, rest.map(agentRow)));
+    host.replaceChildren(...writerBlock(writer), head, h('p', {className: 'hint ra-copy', text: CONNECT_COPY}), ...body);
     if (popAnchor) position(pop, popAnchor);
   }
+  // "Wrote this report": the agent BBH recorded when it added the finding to the ledger.
+  function writerBlock(writer) {
+    const author = agentsView.key === selKey ? agentsView.author : null;
+    if (!author) return [];
+    const kind = KIND_LABEL[author.cli] || author.cli || 'Agent';
+    const when = author.recorded_at && !Number.isNaN(Date.parse(author.recorded_at)) ? ` ${ago(Date.parse(author.recorded_at) / 1000)}` : '';
+    const where = author.pane_id ? `pane ${author.pane_id}` : 'an unknown pane';
+    if (!writer) {
+      const why = author.other_herdr_session ? `It ran in another Herdr session (${author.herdr_session}), which this Board does not list.`
+        : `It is not running in Herdr now (${kind}, ${where}).`;
+      return [h('section', {className: 'ra-writer ra-writer-gone', dataset: {agentWriter: 'gone'}},
+        h('h3', {text: 'Agent that wrote this report'}), h('p', {className: 'hint', text: why}))];
+    }
+    const exact = writer.author_match === 'session';
+    const open = h('button', {type: 'button', className: 'button sm primary ra-writer-open', dataset: {agentAction: 'open-writer'},
+      title: `Connect to ${writer.title || writer.pane_id} (real session on Hoster)`, onclick: () => openConnect(writer)}, icon('plug'), ' Open its session');
+    return [h('section', {className: 'ra-writer', dataset: {agentWriter: writer.author_match}},
+      h('div', {className: 'ra-writer-head'}, h('h3', {text: 'Agent that wrote this report'}),
+        h('span', {className: `badge ${exact ? 'success' : 'warning'}`, dataset: {agentWriterMatch: writer.author_match},
+          title: exact ? 'Same agent session that added the finding to the ledger.' : 'The same pane and CLI, but the session id differs or was not recorded: it may be a newer session.',
+          text: exact ? 'Same session' : 'Same pane'})),
+      h('ul', {className: 'ra-agents ra-writer-row'}, agentRow(writer)),
+      h('div', {className: 'ra-actions'}, h('span', {className: 'hint ra-where', title: 'Recorded by BBH when this agent added the finding to the ledger.', text: `Recorded${when}`}), open))];
+  }
+  // "Claude Code 2.1.346 on Hoster · Update" (popover footer and Settings).
+  function updateLine(settings) {
+    const claude = cliOf('claude');
+    if (!claude?.updatable) return null;
+    const button = h('button', {type: 'button', className: 'button sm ghost', dataset: {agentAction: 'update-cli'}, disabled: update.busy,
+      title: 'Run claude update on Hoster. New agents use the new version; a running sandbox picks it up after Reset.', onclick: () => updateCli()},
+    icon(update.busy ? 'spinner fa-spin' : 'download'), update.busy ? ' Updating' : ' Update Claude');
+    return h('div', {className: `ra-update${settings ? ' ra-update-settings' : ''}`, dataset: {agentUpdate: ''}},
+      h('span', {className: 'hint', dataset: {agentVersion: claude.version || ''}, text: `${claude.label} ${claude.version || '(version unknown)'} on Hoster`}),
+      button,
+      update.message ? h('p', {className: `hint ra-update-msg${update.tone ? ` ${update.tone}` : ''}`, dataset: {agentUpdateMsg: ''}, role: 'status', text: update.message}) : null);
+  }
+  const updateListeners = new Set();
+  async function updateCli() {
+    if (update.busy) return;
+    update.busy = true; update.message = 'Updating Claude Code on Hoster. This can take a minute.'; update.tone = '';
+    paintPopover(); updateListeners.forEach(fn => fn());
+    try {
+      const result = await api('api/agent/update', {cli: 'claude'}, 330000);
+      if (result.config) { config = result.config; configAt = Date.now(); }
+      update.message = !result.ok ? `Update failed (exit ${result.exit_code}). ${result.output ? result.output.split('\n').slice(-2).join(' ') : ''}`.trim()
+        : result.changed ? `Updated ${result.before || ''} to ${result.after || 'a new version'}. New agents use it; a running sandbox picks it up after Reset.`
+        : `Already up to date${result.after ? ` (${result.after})` : ''}.`;
+      update.tone = result.ok ? '' : 'ra-error';
+    } catch (error) { update.message = `Not updated: ${error.message}`; update.tone = 'ra-error'; }
+    update.busy = false;
+    paintPopover(); updateListeners.forEach(fn => fn());
+  }
+
   function agentRow(item) {
     const kind = KIND_LABEL[item.agent] || item.agent || 'Agent';
     const title = item.title || item.pane_id || 'Untitled agent';
@@ -596,15 +735,53 @@
     const hash = BT()?.sha256hex ? BT().sha256hex(JSON.stringify([item.pane_id, item.terminal_id, item.session_ref])).slice(0, 12) : String(Date.now());
     return `connect-${hash}`;
   }
+  // Connect tabs are remembered per report (sessionStorage, like the drawer's dock), so coming back
+  // to a report from Settings or another report shows the same tabs; the drawer reselects the
+  // remembered active tab when it is registered again.
+  const CONNECT_STORE = 'bounty-board-agent-connect-tabs:v1', CONNECT_REPORTS_MAX = 50;
+  function readConnectStore() {
+    try { const v = JSON.parse(sessionStorage.getItem(CONNECT_STORE) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+  }
+  function writeConnectTabs(key, items) {
+    const all = readConnectStore();
+    delete all[key];
+    if (items.length) all[key] = items;
+    const keys = Object.keys(all);
+    for (const old of keys.slice(0, Math.max(0, keys.length - CONNECT_REPORTS_MAX))) delete all[old];
+    try { sessionStorage.setItem(CONNECT_STORE, JSON.stringify(all)); } catch {}
+  }
+  const connectFields = item => ({pane_id: item.pane_id, terminal_id: item.terminal_id, session_ref: item.session_ref, agent: item.agent, title: item.title});
+  function rememberConnect(item, keep) {
+    if (!selKey) return;
+    const items = (readConnectStore()[selKey] || []).filter(x => connectId(x) !== connectId(item));
+    if (keep) items.push(connectFields(item));
+    writeConnectTabs(selKey, items.slice(-4));
+  }
+  function restoreConnectTabs() {
+    const items = readConnectStore()[selKey];
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      if (item && typeof item.pane_id === 'string' && typeof item.terminal_id === 'string' && typeof item.session_ref === 'string') registerConnect(item);
+    }
+  }
   function openConnect(item) {
     const T = BT();
     if (!T?.registerTab) return;
+    const id = registerConnect(item);
+    rememberConnect(item, true);
+    closePopover();
+    T.openTab(id);
+  }
+  function registerConnect(item) {
+    const T = BT();
     const id = connectId(item);
     if (!T.tabs().includes(id)) {
       const kind = KIND_LABEL[item.agent] || item.agent || 'Agent';
       const short = String(item.title || item.pane_id || '').slice(0, 22);
       const q = new URLSearchParams({kind: 'connect', pane: item.pane_id, terminal_id: item.terminal_id, session_ref: item.session_ref}).toString();
+      const key = selKey;
       T.registerTab({id, label: short ? `${kind} · ${short}` : kind, title: `${kind}: ${item.title || item.pane_id} (real session on Hoster)`, heading: 'Hoster', closable: true,
+        onClose: () => { if (key === selKey) rememberConnect(item, false); },
         connect: (container, tabApi) => {
           tabApi.setMeta('Real session on Hoster, no sandbox. Typing goes to the agent.');
           let ended = false;
@@ -617,8 +794,7 @@
           });
         }});
     }
-    closePopover();
-    T.openTab(id);
+    return id;
   }
 
   // -- Convert on code blocks (BoardTerminal.registerBlockAction) ---------------------
@@ -668,7 +844,7 @@
           closeConvert();
         }}, label))),
       status,
-      h('p', {className: 'hint', text: `Uses ${cliLabel(config?.selected?.cli)}, ${modelLabel(config?.selected?.model || 'default')} (Settings).`}));
+      h('p', {className: 'hint', text: `Uses ${cliLabel(config?.selected?.cli)}, ${modelLabel(config?.selected?.model || 'default')}${config?.selected?.effort ? `, ${effortLabel(config.selected.effort)} reasoning` : ''}, ${(PERM_SHORT[config?.selected?.permissions] || PERM_SHORT.ask).toLowerCase()} (Settings).`}));
     document.body.appendChild(el);
     convertMenu = {el, anchor};
     anchor.setAttribute('aria-expanded', 'true');
@@ -692,8 +868,10 @@
 
   // -- Settings: Agent section ------------------------------------------------------
   function renderSettings(host) {
-    const state = {cli: null, model: null, custom: '', saving: false, message: '', tone: '', replacing: false, loginBusy: false, loginMsg: '', loginTone: ''};
+    const state = {cli: null, model: null, custom: '', effort: null, permissions: null, saving: false, message: '', tone: '', replacing: false, loginBusy: false, loginMsg: '', loginTone: ''};
     let alive = true;
+    const isDirty = model => state.cli !== config.selected?.cli || model !== config.selected?.model
+      || (state.permissions || 'ask') !== (config.selected?.permissions || 'ask') || (state.effort ?? null) !== (config.selected?.effort ?? null);
     const paint = () => {
       if (!alive) return;
       const parts = [];
@@ -704,17 +882,24 @@
       } else if (!config.enabled) {
         parts.push(h('p', {className: 'hint ra-set-off', dataset: {agentSettingsOff: ''}, text: 'The report agent is off on this Board. The terminal service needs the --report-agent flag.'}));
       } else {
-        if (state.cli === null) { state.cli = config.selected?.cli; state.model = config.selected?.model; }
+        if (state.cli === null) { state.cli = config.selected?.cli; state.model = config.selected?.model; state.effort = config.selected?.effort ?? null; state.permissions = config.selected?.permissions || 'ask'; }
+        const fields = modelFields(state, quiet => { state.message = ''; if (quiet) paintSave(); else paint(); }, 'set-agent');
         const model = effectiveModel(state);
-        const dirty = state.cli !== config.selected?.cli || model !== config.selected?.model;
-        const save = h('button', {type: 'button', className: 'button sm primary', dataset: {agentSave: ''}, disabled: state.saving || !dirty || model === null, onclick: saveSettings}, state.saving ? 'Saving' : 'Save');
+        const save = h('button', {type: 'button', className: 'button sm primary', dataset: {agentSave: ''}, disabled: state.saving || !isDirty(model) || model === null, onclick: saveSettings}, state.saving ? 'Saving' : 'Save');
         parts.push(h('div', {className: 'set-row ra-set-row'},
-          h('div', {className: 'set-text'}, h('span', {className: 'set-label', text: 'CLI and model'}),
+          h('div', {className: 'set-text'}, h('span', {className: 'set-label', text: 'Default agent'}),
             h('p', {className: 'hint', text: 'Saved on Hoster, for every device.'})),
-          h('div', {className: 'set-controls ra-set-controls'}, modelFields(state, quiet => { state.message = ''; if (quiet) paintSave(); else paint(); }, 'set-agent'), save)));
+          h('div', {className: 'set-controls ra-set-controls'}, fields, save)));
+        if (state.permissions && state.permissions !== 'ask') {
+          parts.push(h('p', {className: `hint ra-perm-note ra-set-perm${state.permissions === 'bypass' ? ' ra-error' : ''}`, dataset: {agentPermNote: state.permissions}, text: PERM_HINT[state.permissions]}));
+        }
         parts.push(h('p', {className: `hint ra-set-msg${state.tone ? ` ${state.tone}` : ''}`, dataset: {agentSettingsMsg: ''}, role: 'status', 'aria-live': 'polite',
           text: state.message || (model === null ? 'Custom model ids use lowercase letters, digits, dots and dashes.' : '')}));
         parts.push(...loginRow());
+        const upd = updateLine(true);
+        if (upd) parts.push(h('div', {className: 'set-row ra-update-row'},
+          h('div', {className: 'set-text'}, h('span', {className: 'set-label', text: 'Claude Code on Hoster'}),
+            h('p', {className: 'hint', text: 'A running sandbox keeps its version until Reset.'})), upd));
       }
       const connectOn = status ? !!status.agent_connect : null;
       parts.push(h('div', {className: 'set-row'},
@@ -811,7 +996,7 @@
     const paintSave = () => {
       const model = effectiveModel(state);
       const button = host.querySelector('[data-agent-save]');
-      if (button) button.disabled = state.saving || model === null || (state.cli === config.selected?.cli && model === config.selected?.model);
+      if (button) button.disabled = state.saving || model === null || !isDirty(model);
       const msg = host.querySelector('[data-agent-settings-msg]');
       if (msg) msg.textContent = state.message || (model === null ? 'Custom model ids use lowercase letters, digits, dots and dashes.' : '');
     };
@@ -820,9 +1005,12 @@
       if (model === null) return;
       state.saving = true; state.message = ''; paint();
       try {
-        config = await api('api/agent/config', {cli: state.cli, model});
+        const body = {cli: state.cli, model, permissions: state.permissions || 'ask'};
+        if (state.effort) body.effort = state.effort;
+        config = await api('api/agent/config', body);
         configAt = Date.now(); configError = null;
         state.cli = config.selected.cli; state.model = config.selected.model; state.custom = '';
+        state.effort = config.selected.effort ?? null; state.permissions = config.selected.permissions || 'ask';
         state.message = 'Saved for every device.'; state.tone = '';
         paintButton(); BT()?.refreshBlocks?.();
       } catch (error) { state.message = `Not saved: ${error.message}`; state.tone = 'ra-error'; }
@@ -830,9 +1018,10 @@
       paint();
     }
     paint();
+    updateListeners.add(paint);
     // base is set by this module's afterRender, which runs after the Settings module's in the same pass.
     Promise.resolve().then(() => loadConfig(true)).then(paint);
-    return () => { alive = false; };
+    return () => { alive = false; updateListeners.delete(paint); };
   }
   window.BoardSettings?.register?.({id: 'agent', group: 'terminal', title: 'Agent', order: 20, render: renderSettings});
 
@@ -860,8 +1049,10 @@
         agentsView.all = false; agentsView.items = []; agentsView.enabled = null;
         form.format = null; form.text = ''; form.error = '';
         closePopover(); closeConvert();
-        loadConfig();
-        pollSession();
+        agentsView.author = null; agentsView.key = '';
+        restoreConnectTabs();
+        loadConfig().then(() => { if (key === selKey) loadAgents(true); });
+        firstPoll(key);
       }
       placeButton();
       paintButton();

@@ -20,6 +20,18 @@ the service spawned); the agent's own process is never signalled.
 Every string from Herdr is display-escaped (control, bidi and invisible
 characters become ``\\xNN``/``\\uNNNN``) and items carry ``unsafe_chars`` when
 the raw value had any.
+
+The writer of a report: BBH records the agent that added a finding to the
+ledger (``agent_session``: CLI, agent session id, Herdr session and pane, from
+that agent's environment). For a report that maps to a ledger finding, the
+scoped list marks the running agent with that session id (``match: "author"``,
+``author_match: "session"``) or, without one, the same CLI in the recorded pane
+of this Herdr session (``author_match: "pane"``: pane ids are reused, so this is
+a hint: a pane closed and reused, or a Claude Code ``/clear``, also lands here),
+and lists it even when its working directory is elsewhere. The
+response's ``author`` says what was recorded and whether it is running. The
+ledger is agent-written data: it only ranks the list, and an attach is checked
+against Herdr exactly as for any other row.
 """
 import json
 import os
@@ -43,6 +55,8 @@ TERMINAL_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}')
 REF_RE = re.compile(r'[^\x00-\x1f\x7f]{1,1024}')
 SESSION_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
 STATUS_ORDER = {'working': 0, 'blocked': 1, 'idle': 2, 'done': 3}
+AUTHOR_KEYS = ('cli', 'id', 'herdr_session', 'pane_id', 'recorded_at')
+CLI_NAME_RE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 TEXT_LIMIT = 300
 # Same sets as recon_intel (UNSAFE_CHARS for the flag, DISPLAY_ESCAPE for display).
 UNSAFE_CHARS = re.compile('[\x00-\x1f\x7f-\x9f­؜​-‏‪-‮⁠-⁩  ﻿]')
@@ -112,6 +126,46 @@ def session_ref(agent):
     return _str(ref.get('value')) if isinstance(ref, dict) else None
 
 
+def clean_author(raw):
+    """The ledger's ``agent_session`` record, or None. Only bounded single-line strings are kept;
+    a record without a session id or a pane is useless for matching and is dropped."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for key in AUTHOR_KEYS:
+        value = raw.get(key)
+        if isinstance(value, str) and value and REF_RE.fullmatch(value) and len(value) <= 300 and not unsafe(value):
+            out[key] = value
+    if 'cli' in out and not CLI_NAME_RE.fullmatch(out['cli']):
+        del out['cli']
+    if 'pane_id' in out and not PANE_RE.fullmatch(out['pane_id']):
+        del out['pane_id']
+    return out if ('id' in out or 'pane_id' in out) else None
+
+
+def report_author(root, sel):
+    """``agent_session`` of the ledger finding this report belongs to (same mapping as the
+    sandbox mount: packet folder, or the finding's recorded report path), or None."""
+    try:
+        mount = sb.resolve_mount(root, sel)
+    except sb.SandboxError:
+        return None
+    if not mount.fid:
+        return None
+    try:
+        lane_fd = ra.open_lane(str(root), sel['family'], sel['program'], sel['lane'])
+    except OSError:
+        return None
+    try:
+        findings = sb._ledger_findings(lane_fd)
+    finally:
+        os.close(lane_fd)
+    for finding in findings:
+        if finding['fid'] == mount.fid:
+            return clean_author(finding.get('agent_session'))
+    return None
+
+
 class ConnectSession:
     """One attach client in a host PTY, shared by every viewer of that agent."""
 
@@ -143,14 +197,30 @@ class ConnectHub:
         real = os.path.realpath(path)
         return os.path.relpath(real, self.root) if inside(real, self.root) else None
 
-    def items(self, lane=None, program=None):
+    def author_match(self, agent, author):
+        """'session', 'pane' or None: is this Herdr agent the recorded writer?"""
+        if not author:
+            return None
+        ref = session_ref(agent)
+        if author.get('id') and ref == author['id']:
+            return 'session'
+        same_herdr = author.get('herdr_session') in (None, getattr(self.herdr, 'session', None))
+        same_cli = author.get('cli') in (None, _str(agent.get('agent')))
+        if author.get('pane_id') and _str(agent.get('pane_id')) == author['pane_id'] and same_herdr and same_cli:
+            return 'pane'
+        return None
+
+    def items(self, lane=None, program=None, author=None):
         agents = self.herdr.list_agents()
         out = []
         for agent in agents:
             cwd = _str(agent.get('foreground_cwd')) or _str(agent.get('cwd'))
             real = os.path.realpath(cwd) if cwd and os.path.isabs(cwd) and '\0' not in cwd else None
             match = None
-            if real is not None and lane is not None and inside(real, lane):
+            wrote = self.author_match(agent, author)
+            if wrote:
+                match = 'author'
+            elif real is not None and lane is not None and inside(real, lane):
                 match = 'lane'
             elif real is not None and program is not None and inside(real, program):
                 match = 'program'
@@ -164,10 +234,14 @@ class ConnectHub:
                 'agent': escape(raw[3]), 'status': escape(raw[4]),
                 'cwd_relative': escape(self._relative(real)) if real is not None and self._relative(real) is not None else None,
                 'title': escape(raw[6]), 'state_change_seq': seq if type(seq) is int else None, 'match': match,
+                'author_match': wrote,
                 'unsafe_chars': unsafe(*raw),
                 'connected': (raw[0], raw[1], raw[2]) in {(s.pane, s.terminal_id, s.ref) for s in self._live()},
             })
-        out.sort(key=lambda item: (STATUS_ORDER.get(item['status'], 4), -(item['state_change_seq'] or 0)))
+        # The writer first (an exact session before a pane hint), then by status and recency.
+        rank = {'session': 0, 'pane': 1}
+        out.sort(key=lambda item: (rank.get(item['author_match'], 2), STATUS_ORDER.get(item['status'], 4),
+                                   -(item['state_change_seq'] or 0)))
         return out
 
     def _live(self):
@@ -188,7 +262,17 @@ class ConnectHub:
         os.close(lane_fd)
         program = os.path.join(self.root, sel['family'], sel['program'])
         lane = os.path.join(program, sel['lane'])
-        return {'enabled': True, 'agents': self.items(lane=lane, program=program)}
+        author = report_author(self.root, sel)
+        agents = self.items(lane=lane, program=program, author=author)
+        found = next((item for item in agents if item['author_match']), None)
+        info = None
+        if author:
+            info = {'cli': escape(author.get('cli')), 'pane_id': escape(author.get('pane_id')),
+                    'herdr_session': escape(author.get('herdr_session')), 'recorded_at': escape(author.get('recorded_at')),
+                    'has_session_id': 'id' in author, 'running': found is not None,
+                    'match': found['author_match'] if found else None,
+                    'other_herdr_session': author.get('herdr_session') not in (None, getattr(self.herdr, 'session', None))}
+        return {'enabled': True, 'agents': agents, 'author': info}
 
     # -- attach ------------------------------------------------------------------------
     @staticmethod

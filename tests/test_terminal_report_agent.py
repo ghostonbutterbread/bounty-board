@@ -148,15 +148,28 @@ class CliRegistryTests(unittest.TestCase):
         self.assertEqual(sorted(cli.REGISTRY), ['claude', 'codex', 'omp', 'opencode'])
         claude = cli.REGISTRY['claude']
         self.assertTrue(claude.sandbox_ready)
-        for model in ('default', 'opus', 'sonnet', 'haiku', 'claude-opus-5-5', 'claude-sonnet-5-5'):
+        for model in ('claude-opus-5-5', 'claude-opus-5', 'opus', 'claude-fable-5-2', 'claude-sonnet-5-5', 'claude-sonnet-5',
+                      'claude-haiku-5-5', 'sonnet', 'claude-synthetic-9'):
             self.assertTrue(claude.valid_model(model), model)
-        for model in ('', '-x', 'Opus', 'a b', 'x' * 65, '--dangerously', 'opus;rm', None, 5):
+        # Named models (Ryu: no "Default model"); the first is the default.
+        self.assertEqual(claude.models[:3], ('claude-opus-5-5', 'claude-opus-5', 'opus'))
+        self.assertNotIn('default', claude.models)
+        self.assertEqual(claude.default_model, 'claude-opus-5-5')
+        self.assertEqual((claude.model_labels['claude-opus-5-5'], claude.model_labels['claude-opus-5']), ('Opus 5.5', 'Opus 5'))
+        self.assertEqual(claude.permission_modes, ('ask', 'auto', 'bypass'))
+        self.assertEqual((claude.efforts, claude.default_effort), (('low', 'medium', 'high', 'xhigh', 'max'), 'high'))
+        for value in ('', 'Ask', 'dangerous', None, 1):
+            self.assertFalse(claude.valid_permissions(value), value)
+        for value in ('', 'HIGH', 'ultra', None, 3):
+            self.assertFalse(claude.valid_effort(value), value)
+        for model in ('', '-x', 'Opus', 'a b', 'x' * 65, '--dangerously', 'opus;rm', None, 5, 'default'):
             self.assertFalse(claude.valid_model(model), model)
         for other in ('codex', 'omp', 'opencode'):
             spec = cli.REGISTRY[other]
             self.assertFalse(spec.sandbox_ready)
             self.assertEqual(spec.reason, 'needs_sandbox_login')
             self.assertFalse(spec.valid_model('opus'))
+            self.assertEqual((spec.permission_modes, spec.efforts), (('ask',), ()))
 
     def test_flags(self):
         self.assertEqual(cli.parse_cli_flags(['claude=/usr/bin/x']), {'claude': '/usr/bin/x'})
@@ -209,6 +222,13 @@ class CliRegistryTests(unittest.TestCase):
         self.assertEqual(cli.ClaudeAdapter().argv('/opt/report-agent/claude', 'default'),
                          ['/opt/report-agent/claude', *cli.CLAUDE_FIXED_ARGS, '--', cli.INITIAL_PROMPT])
         self.assertEqual(cli.ClaudeAdapter().argv('/b', 'opus')[1:3], ['--model', 'opus'])
+        # Permission mode and effort flags come before the fixed args, never after "--".
+        fixed = [*cli.CLAUDE_FIXED_ARGS, '--', cli.INITIAL_PROMPT]
+        self.assertEqual(cli.ClaudeAdapter().argv('/b', 'opus', 'ask', 'high'), ['/b', '--model', 'opus', '--effort', 'high', *fixed])
+        self.assertEqual(cli.ClaudeAdapter().argv('/b', 'opus', 'auto', 'max'),
+                         ['/b', '--model', 'opus', '--effort', 'max', '--permission-mode', 'auto', *fixed])
+        self.assertEqual(cli.ClaudeAdapter().argv('/b', 'opus', 'bypass', 'low'),
+                         ['/b', '--model', 'opus', '--effort', 'low', '--dangerously-skip-permissions', *fixed])
 
     def test_home_archive(self):
         files, links = cli.ClaudeAdapter().home_files(['s1'])
@@ -236,9 +256,12 @@ class SettingsTests(unittest.TestCase):
     def test_defaults_set_and_persist(self):
         hub = self.hub()
         try:
-            self.assertEqual(hub.selected(), ('claude', 'default'))
+            self.assertEqual(hub.selected(), ('claude', 'claude-opus-5-5'))
+            self.assertEqual((hub.selected_permissions('claude'), hub.selected_effort('claude')), ('ask', 'high'))
             self.assertFalse((self.dir / 'agent-settings.json').exists())
             hub.set_config({'cli': 'claude', 'model': 'opus'})
+            self.assertEqual((hub.selected_permissions('claude'), hub.selected_effort('claude')), ('ask', 'high'))
+            hub.set_config({'cli': 'claude', 'model': 'opus', 'permissions': 'auto', 'effort': 'xhigh'})
             self.assertEqual(stat.S_IMODE(os.stat(self.dir / 'agent-settings.json').st_mode), 0o600)
             self.assertFalse([p for p in os.listdir(self.dir) if p.endswith('.tmp')])
         finally:
@@ -246,8 +269,13 @@ class SettingsTests(unittest.TestCase):
         again = self.hub()
         try:
             self.assertEqual(again.selected(), ('claude', 'opus'))
+            self.assertEqual((again.selected_permissions('claude'), again.selected_effort('claude')), ('auto', 'xhigh'))
             for body in ({'cli': 'claude'}, {'cli': 'claude', 'model': 'opus', 'x': 1}, {'cli': 'nope', 'model': 'default'},
-                         {'cli': 'claude', 'model': 'Bad Model'}, {'cli': 1, 'model': 'opus'}):
+                         {'cli': 'claude', 'model': 'Bad Model'}, {'cli': 1, 'model': 'opus'},
+                         {'cli': 'claude', 'model': 'opus', 'permissions': 'yolo'},
+                         {'cli': 'claude', 'model': 'opus', 'effort': 'ultra'},
+                         {'cli': 'codex', 'model': 'default', 'permissions': 'bypass'},
+                         {'cli': 'codex', 'model': 'default', 'effort': 'high'}):
                 with self.assertRaises(ra.AgentError) as caught:
                     again.set_config(body)
                 self.assertEqual(caught.exception.status, 400)
@@ -259,7 +287,7 @@ class SettingsTests(unittest.TestCase):
         path.write_text('{not json')
         hub = self.hub()
         try:
-            self.assertEqual(hub.selected(), ('claude', 'default'))
+            self.assertEqual(hub.selected(), ('claude', 'claude-opus-5-5'))
             hub.set_config({'cli': 'codex', 'model': 'default'})
             self.assertEqual(len(list(self.dir.glob('agent-settings.json.corrupt-*'))), 1)
         finally:
@@ -330,8 +358,10 @@ class DockerExecTests(unittest.TestCase):
                 session = type('S', (), {})()
                 args = hub.run_args_extra(session)
                 tree = hub.tree[1]
+                policy = hub.policy_dir(session)
+                self.assertEqual(policy.parent, hub.managed_dir)
                 self.assertEqual(args, ['--mount', f'type=bind,source={real},target=/opt/report-agent/claude,readonly',
-                                        '--mount', f'type=bind,source={hub.managed_dir.absolute()},target=/etc/claude-code,readonly',
+                                        '--mount', f'type=bind,source={policy.absolute()},target=/etc/claude-code,readonly',
                                         '--mount', f'type=bind,source={tree},target=/opt/report-agent/skills,readonly'])
                 self.assertEqual(session.agent_mounts, {'clis': {'claude': str(real)}, 'skills': ['poc-tooling-policy'], 'skills_tree': tree})
                 skill.rmdir()
@@ -438,7 +468,12 @@ class AgentServiceTests(unittest.TestCase):
         clis = {c['id']: c for c in payload['clis']}
         self.assertEqual(set(clis), {'claude', 'codex', 'omp', 'opencode'})
         self.assertTrue(clis['claude']['available'] and clis['claude']['sandbox_ready'])
-        self.assertEqual(clis['claude']['models'], ['default', 'opus', 'sonnet', 'haiku'])
+        self.assertEqual(clis['claude']['models'], [m for m, _ in cli.CLAUDE_MODELS])
+        self.assertEqual(clis['claude']['model_labels']['claude-opus-5-5'], 'Opus 5.5')
+        self.assertEqual((clis['claude']['permissions'], clis['claude']['efforts'][-1]), (['ask', 'auto', 'bypass'], 'max'))
+        self.assertEqual([m['id'] for m in payload['permission_modes']], ['ask', 'auto', 'bypass'])
+        self.assertEqual([e['id'] for e in payload['effort_levels']], ['low', 'medium', 'high', 'xhigh', 'max'])
+        self.assertEqual(payload['selected'], {'cli': 'claude', 'model': 'claude-opus-5-5', 'permissions': 'ask', 'effort': 'high'})
         self.assertEqual((clis['codex']['available'], clis['codex']['sandbox_ready'], clis['codex']['reason']),
                          (False, False, 'needs_sandbox_login'))
         self.assertEqual(self.request('GET', '/terminal/api/agent/config', tailnet=False)[0], 401)
@@ -448,9 +483,15 @@ class AgentServiceTests(unittest.TestCase):
         self.assertEqual(self.request('POST', '/terminal/api/agent/config', body, tailnet=False)[0], 401)
         self.assertEqual(self.request('POST', '/terminal/api/agent/config', {'cli': 'claude'})[0], 400)
         status, payload = self.request('POST', '/terminal/api/agent/config', body)
-        self.assertEqual((status, payload['selected']), (200, body))
+        self.assertEqual((status, payload['selected']), (200, {**body, 'permissions': 'ask', 'effort': 'high'}))
         status, payload = self.request('POST', '/terminal/api/agent/config', {'cli': 'claude', 'model': 'default'})
-        self.assertEqual(payload['selected']['model'], 'default')
+        self.assertEqual(status, 400)  # no unnamed "default" model any more
+        full = {'cli': 'claude', 'model': 'claude-opus-5', 'permissions': 'bypass', 'effort': 'max'}
+        status, payload = self.request('POST', '/terminal/api/agent/config', full)
+        self.assertEqual((status, payload['selected']), (200, full))
+        self.assertEqual(self.request('POST', '/terminal/api/agent/config', {**full, 'permissions': 'yolo'})[0], 400)
+        restore = {'cli': 'claude', 'model': 'claude-opus-5-5', 'permissions': 'ask', 'effort': 'high'}
+        self.assertEqual(self.request('POST', '/terminal/api/agent/config', restore)[1]['selected'], restore)
         status, payload = self.request('GET', '/terminal/api/status')
         self.assertEqual((payload['report_agent'], payload['agent_connect']), (True, False))
 
@@ -468,7 +509,7 @@ class AgentServiceTests(unittest.TestCase):
         status, info = self.start()
         self.assertEqual(status, 200, info)
         self.assertIn(info['state'], ('working', 'waiting'))
-        self.assertEqual((info['cli'], info['model']), ('claude', 'default'))
+        self.assertEqual((info['cli'], info['model'], info['permissions'], info['effort']), ('claude', 'claude-opus-5-5', 'ask', 'high'))
         status, again = self.start()
         self.assertEqual((status, again['error']), (409, 'agent_running'))
         self.assertEqual(again['agent']['cli'], 'claude')
@@ -479,7 +520,7 @@ class AgentServiceTests(unittest.TestCase):
             hello = [c for c in client.controls if c.get('type') == 'hello'][0]
             self.assertEqual((hello['kind'], hello['agent']['cli']), ('agent', 'claude'))
             out = bytes(client.output).decode('utf-8', 'replace')
-            self.assertIn('ARGV ["--setting-sources", "user", "--strict-mcp-config", "--mcp-config", "{\\"mcpServers\\":{}}", "--", '
+            self.assertIn('ARGV ["--model", "claude-opus-5-5", "--effort", "high", "--setting-sources", "user", "--strict-mcp-config", "--mcp-config", "{\\"mcpServers\\":{}}", "--", '
                           '"Read /home/sandbox/.report-agent/task.md and follow it."]', out)
             self.assertIn('CWD ' + str(self.root / fx.FAMILY / fx.PROGRAM / fx.LANE / 'reports/D1-sqli-login'), out)
             self.assertIn('The main report is `example-com-sqli-D1.md`', out)

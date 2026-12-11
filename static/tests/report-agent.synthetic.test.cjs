@@ -135,7 +135,16 @@ test('settings: Agent section loads and saves the CLI and model; login and conne
     assert.deepEqual(options.map(o=>o.v),['claude','codex','omp','opencode'],'every CLI is listed');
     assert.equal(options[0].d,false);
     for(const o of options.slice(1)){assert.equal(o.d,true,`${o.v} disabled`);assert.match(o.t,/Needs a sandbox login on Hoster/);}
-    assert.deepEqual(await section.locator('select[name="set-agent-model"] option').evaluateAll(os=>os.map(o=>o.value)),['default','opus','sonnet','haiku','__custom']);
+    // Named models, no "Default model" (Ryu); labels name the version.
+    assert.deepEqual(await section.locator('select[name="set-agent-model"] option').evaluateAll(os=>os.map(o=>o.value)),
+      ['claude-opus-5-5','claude-opus-5','opus','claude-fable-5-2','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5-5','__custom']);
+    assert.deepEqual((await section.locator('select[name="set-agent-model"] option').allTextContents()).slice(0,3),['Opus 5.5','Opus 5','Opus (newest)']);
+    assert.equal(await section.locator('select[name="set-agent-model"]').inputValue(),'claude-opus-5-5');
+    assert.deepEqual(await section.locator('select[name="set-agent-effort"] option').allTextContents(),['Low','Medium','High','Extra high','Max']);
+    assert.equal(await section.locator('select[name="set-agent-effort"]').inputValue(),'high');
+    assert.deepEqual(await section.locator('select[name="set-agent-permissions"] option').evaluateAll(os=>os.map(o=>[o.value,o.textContent])),
+      [['ask','Ask before commands'],['auto','Auto mode'],['bypass','Skip all permission checks (dangerous)']]);
+    assert.equal(await section.locator('select[name="set-agent-permissions"]').inputValue(),'ask');
     assert.equal(await section.locator('[data-agent-login]').textContent(),'Sandbox login ready');
     assert.equal(await section.locator('[data-agent-connect-flag]').textContent(),'Connect to running agents: on');
     assert.match(await section.textContent(),/every device/,'host-wide setting says so');
@@ -396,7 +405,10 @@ test('popover start, Agent tab output and typing through the filter, status dot,
     const start=pop.locator('[data-agent-action="start"]');
     assert.equal(await start.isDisabled(),true,'nothing picked yet');
     assert.equal(await pop.locator('select[name="agent-cli"]').inputValue(),'claude','defaults to the Settings choice');
-    assert.equal(await pop.locator('select[name="agent-model"]').inputValue(),'default');
+    assert.equal(await pop.locator('select[name="agent-model"]').inputValue(),'claude-opus-5-5');
+    assert.equal(await pop.locator('select[name="agent-effort"]').inputValue(),'high');
+    assert.equal(await pop.locator('select[name="agent-permissions"]').inputValue(),'ask');
+    assert.equal(await pop.locator('[data-agent-action="make-default"]').count(),0,'nothing differs from Settings');
     // Unsafe question text is refused before sending.
     await pop.locator('textarea[name="agent-ask"]').fill('why ‮ this');
     assert.match(await pop.locator('[data-agent-hint]').textContent(),/control or invisible characters/);
@@ -489,7 +501,7 @@ test('popover start, Agent tab output and typing through the filter, status dot,
     // Ask: the question is the task; no override when the Settings choice is kept.
     await button.click();
     await pop.locator('[data-agent-format="python"]').waitFor();
-    await pop.locator('select[name="agent-model"]').selectOption('default');
+    await pop.locator('select[name="agent-model"]').selectOption('claude-opus-5-5');
     await pop.locator('textarea[name="agent-ask"]').fill('Which header does poc.py need?\r\nThanks');
     assert.equal(await pop.locator('[data-agent-action="start"]').isDisabled(),false);
     await pop.locator('[data-agent-action="start"]').click();
@@ -610,6 +622,138 @@ test('connect list: lane matches first, Show all, escaped strings; a connect tab
     // Closing the tab detaches it.
     await page.locator(`[data-term-tab-close="${id}"]`).click();
     assert.equal(await page.locator(`[data-term-tab-select="${id}"]`).count(),0);
+    assert.equal(await page.evaluate(()=>window.BoardTerminal.activeTab()),'terminal');
+    assert.deepEqual(page.errors,[]);
+  });
+});
+
+// -- agent controls (Ryu, 2026-12-11): named models, reasoning, permission modes, Update Claude --------
+const SECOND_REPORT='D10-xss/example-com-xss-D10.md';
+test('agent controls: reasoning and permissions in Settings and the popover, Make default, Update Claude; the mode reaches the CLI',{timeout:240000},async()=>{
+  await withFixture('',async({base,newPage,dir})=>{
+    const page=await newPage();
+    await page.goto(`${base}/#/settings`);
+    const section=page.locator('[data-settings-group="terminal"] [data-settings-section="agent"]');
+    await section.locator('select[name="set-agent-permissions"]').waitFor({timeout:15000});
+    // The Settings view re-renders when the Board's data finishes loading (unsaved picks reset: BUGFIXES.md).
+    await dismissToasts(page);
+    const stored=()=>JSON.parse(fs.readFileSync(path.join(dir,'term-state','agent-settings.json'),'utf8'));
+    await section.locator('select[name="set-agent-permissions"]').selectOption('bypass');
+    assert.match(await section.locator('[data-agent-perm-note="bypass"]').textContent(),/without asking/,'the dangerous mode says what it does');
+    await section.locator('select[name="set-agent-effort"]').selectOption('max');
+    await section.locator('[data-agent-save]').click();
+    await section.locator('[data-agent-settings-msg]').filter({hasText:'Saved for every device.'}).waitFor();
+    assert.equal(stored().report_agent_permissions,'bypass');
+    assert.equal(stored().report_agent_effort,'max');
+    // Update Claude runs the configured binary's updater on Hoster (the fake CLI prints like "claude update").
+    const upd=section.locator('[data-agent-update]');
+    assert.match(await upd.textContent(),/Claude Code \(version unknown\) on Hoster/);
+    await upd.locator('[data-agent-action="update-cli"]').click();
+    await section.locator('[data-agent-update-msg]').filter({hasText:/Already up to date/}).waitFor({timeout:30000});
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await dismissToasts(page);await shot(page,`controls-settings-${t}`,page.locator('[data-settings-group="terminal"]'));}
+    await theme(page,'light');
+    // The popover starts from the Settings choice and can change it for one run or for good.
+    await openReport(page,base);
+    const button=agentButton(page);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    await barToTop(page);
+    await button.click();
+    const pop=popover(page);
+    await pop.locator('select[name="agent-permissions"]').waitFor();
+    assert.equal(await pop.locator('select[name="agent-permissions"]').inputValue(),'bypass','defaults to Settings');
+    assert.equal(await pop.locator('select[name="agent-effort"]').inputValue(),'max');
+    assert.match(await pop.locator('[data-agent-perm-note="bypass"]').textContent(),/without asking/);
+    await pop.locator('select[name="agent-permissions"]').selectOption('auto');
+    await pop.locator('select[name="agent-effort"]').selectOption('low');
+    await pop.locator('[data-agent-action="make-default"]').click();
+    await pop.locator('[data-agent-saved]').waitFor();
+    assert.equal(stored().report_agent_permissions,'auto');
+    assert.equal(stored().report_agent_effort,'low');
+    assert.equal(await pop.locator('[data-agent-action="make-default"]').count(),0,'matches the default now');
+    await pop.locator('select[name="agent-effort"]').selectOption('xhigh');   // this run only
+    await pop.locator('textarea[name="agent-ask"]').fill('Hi');
+    await insideViewport(page,pop,'popover with the agent controls');
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`controls-popover-${t}`,pop);}
+    await theme(page,'light');
+    await pop.locator('[data-agent-action="start"]').click();
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
+    assert.deepEqual(page.starts[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},task:{kind:'ask',text:'Hi'},cli:'claude',model:'claude-opus-5-5',effort:'xhigh'});
+    const text=await waitTab(page,'agent',/READY/,'start');
+    assert.match(text,/ARGV .*"--effort", ?"xhigh", ?"--permission-mode", ?"auto"/);
+    assert.match(text.replace(/\s+/g,' '),/runs in auto mode/,'the prompt says what the mode means');
+    await page.waitForFunction(()=>window.BoardReportAgent.session.permissions==='auto',null,{timeout:15000});
+    await button.click();
+    await pop.locator('.ra-live').waitFor();
+    assert.match(await pop.locator('.ra-live .ra-sub').textContent(),/Claude Code · Opus 5\.5 · Extra high reasoning · Auto mode/);
+    assert.equal(await pop.locator('[data-agent-mode-copy]').getAttribute('data-agent-mode-copy'),'auto');
+    assert.match(await page.locator('#term-drawer').textContent(),/Opus 5\.5 · Extra high reasoning · Auto mode/,'the Agent tab meta');
+    assert.deepEqual(page.errors,[]);
+  });
+});
+
+test('writer and layout: the agent that wrote the report comes first; drawer tabs come back after Settings, another report and a reload',{timeout:240000},async()=>{
+  await withFixture('writer',async({base,newPage})=>{
+    const page=await newPage();
+    await openReport(page,base);
+    const button=agentButton(page);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    // The Agent button says the writer runs (one quiet list request per report).
+    await page.locator('[data-agent-writer-live]:not([hidden])').waitFor({timeout:15000});
+    assert.match(await button.getAttribute('title'),/agent that wrote this report is running/);
+    await barToTop(page);
+    await button.click();
+    const pop=popover(page);
+    const writer=pop.locator('[data-agent-writer="session"]');
+    await writer.waitFor({timeout:15000});
+    assert.equal(await writer.locator('.ra-row-title').textContent(),'Outside agent','listed although it works outside the program');
+    assert.equal(await writer.locator('[data-agent-writer-match]').textContent(),'Same session');
+    assert.equal(await pop.locator('[data-agent-list] [data-agent-pane="w1:p3"]').count(),0,'not listed twice');
+    await insideViewport(page,pop,'popover with the writer');
+    await noWrap(page,'[data-agent-popover] .badge, [data-agent-popover] .ra-row-title','writer pills');
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`writer-${t}`,pop);}
+    await theme(page,'light');
+    await writer.locator('[data-agent-action="open-writer"]').click();
+    const connectId=await page.evaluate(()=>window.BoardTerminal.activeTab());
+    assert.match(connectId,/^connect-/);
+    await waitTab(page,connectId,/ATTACHED w1:p3/,'attach to the writer');
+    // Settings and back: the connect tab is registered again and active; the shell never attached.
+    await page.locator('a[data-view="settings"]').first().click();
+    await page.locator('[data-settings-section="agent"]').waitFor({timeout:15000});
+    assert.deepEqual(await page.evaluate(()=>window.BoardTerminal.tabs()),[]);
+    await page.goBack();
+    await page.locator('#live-report-host .live-editor .CodeMirror').waitFor({timeout:15000});
+    if(await page.locator('#report-select').inputValue()!==REPORT)await page.locator('#report-select').selectOption(REPORT);
+    await page.waitForFunction(id=>window.BoardTerminal.activeTab()===id,connectId,{timeout:15000});
+    assert.equal(await page.evaluate(()=>window.BoardTerminal.status),'idle','no shell behind the restored tab');
+    await waitTab(page,connectId,/ATTACHED w1:p3/,'reattached after Settings');
+    // Another report starts on its own layout (Terminal); coming back restores this one.
+    await page.locator('#report-select').selectOption(SECOND_REPORT);
+    await page.waitForFunction(()=>window.BoardTerminal.selector()?.path==='D10-xss/example-com-xss-D10.md',null,{timeout:15000});
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='terminal'&&window.BoardTerminal.tabs().length===0,null,{timeout:15000});
+    await page.locator('#report-select').selectOption(REPORT);
+    await page.waitForFunction(id=>window.BoardTerminal.activeTab()===id,connectId,{timeout:15000});
+    // The Agent tab too: start one, leave, come back, also after a reload.
+    await button.click();
+    await pop.locator('textarea[name="agent-ask"]').fill('Hi');
+    await pop.locator('[data-agent-action="start"]').click();
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
+    await page.locator('a[data-view="settings"]').first().click();
+    await page.locator('[data-settings-section="agent"]').waitFor({timeout:15000});
+    await page.goBack();
+    if(await page.locator('#report-select').inputValue()!==REPORT)await page.locator('#report-select').selectOption(REPORT);
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
+    assert.deepEqual((await page.evaluate(()=>window.BoardTerminal.tabs())).sort(),['agent',connectId].sort(),'both tabs are back');
+    await page.reload();
+    await page.locator('#live-report-host .live-editor .CodeMirror').waitFor({timeout:15000}).catch(()=>{});
+    if(await page.locator('#report-select').count()&&await page.locator('#report-select').inputValue()!==REPORT)await openReport(page,base);
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:20000});
+    // Picking Terminal is remembered as well.
+    await page.locator('[data-term-tab-select="terminal"]').click();
+    await page.locator('#report-select').selectOption(SECOND_REPORT);
+    await page.waitForFunction(()=>window.BoardTerminal.selector()?.path==='D10-xss/example-com-xss-D10.md',null,{timeout:15000});
+    await page.locator('#report-select').selectOption(REPORT);
+    await page.waitForFunction(()=>window.BoardTerminal.selector()?.path==='D1-sqli-login/example-com-sqli-D1.md',null,{timeout:15000});
+    await page.waitForTimeout(1500);
     assert.equal(await page.evaluate(()=>window.BoardTerminal.activeTab()),'terminal');
     assert.deepEqual(page.errors,[]);
   });

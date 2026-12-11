@@ -4,7 +4,8 @@
 Prints what it was given (argv, cwd, the task file, selected env), makes one
 model request through the relay (127.0.0.1:3129 in a sandbox, or the
 ``BBTERM_TEST_MODEL_SOCK`` Unix socket with the local test backend) with
-credentials the relay must drop, then echoes input lines. Input ``spam``
+credentials the relay must drop, then echoes input lines. ``update`` alone prints like
+``claude update`` and exits. Input ``spam``
 prints a line every 0.2 s for 3 s; ``child`` starts ``sleep 300`` and prints
 its pid; ``nohup`` makes it ignore SIGHUP and the end of input; ``quit`` exits
 with code 7.
@@ -42,6 +43,13 @@ def model_request():
 
 
 def main():
+    if sys.argv[1:] == ['update']:  # like "claude update" (Update Claude from the Board); FAKE_CLI_UPDATE=fail exits 1
+        print('\x1b[1mCurrent version: 0.0.1\x1b[0m', flush=True)
+        if os.environ.get('FAKE_CLI_UPDATE') == 'fail':
+            print('Update failed: synthetic error', file=sys.stderr, flush=True)
+            sys.exit(1)
+        print('Successfully updated from 0.0.1 to version 0.0.2', flush=True)
+        return
     print('FAKE-CLI-START', flush=True)
     print('ARGV ' + json.dumps(sys.argv[1:]), flush=True)
     print('CWD ' + os.getcwd(), flush=True)
