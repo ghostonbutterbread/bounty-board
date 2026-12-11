@@ -530,6 +530,11 @@ class ReportAgentDockerTests(unittest.TestCase):
             session.agent.pty.detach(viewer)
             self.hub.stop(self.manager, {'selector': sel})
             marker.unlink()
+            # A stricter mode in the sandbox the bypass run used is refused until it is reset (review).
+            with self.assertRaises(ra.AgentError) as caught:
+                self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'}, permissions='auto')
+            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
+            self.manager.reset(sel)
             # Auto mode: starts without its opt-in dialog and reaches the model.
             self.upstream.script = []
             info = self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'}, permissions='auto')
@@ -543,7 +548,11 @@ class ReportAgentDockerTests(unittest.TestCase):
             evidence.append('auto: started without a dialog, reached the model')
             session.agent.pty.detach(viewer)
             self.hub.stop(self.manager, {'selector': sel})
-            # Back to ask: the reviewed policy is in place again for the next run in the same sandbox.
+            with self.assertRaises(ra.AgentError) as caught:
+                self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'})
+            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
+            self.manager.reset(sel)
+            # Back to ask in a new sandbox: the reviewed policy, and the container sees exactly it.
             self.upstream.script = [('Bash', {'command': 'touch /report/bypass-marker', 'description': 'marker'})]
             self.start(sel=sel, task={'kind': 'ask', 'text': 'Do the scripted steps.'})
             session, viewer = self.viewer(sel)
@@ -553,7 +562,7 @@ class ReportAgentDockerTests(unittest.TestCase):
             session.agent.pty.write(b'\x1b')
             time.sleep(2)
             self.assertFalse(marker.exists())
-            evidence.append('ask again in the same sandbox: Bash asks')
+            evidence.append('stricter mode refused until Reset; ask after Reset: Bash asks')
             session.agent.pty.detach(viewer)
             self.hub.stop(self.manager, {'selector': sel})
             print('MODE EVIDENCE', evidence, file=sys.stderr)

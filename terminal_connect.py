@@ -204,8 +204,9 @@ class ConnectHub:
         ref = session_ref(agent)
         if author.get('id') and ref == author['id']:
             return 'session'
-        same_herdr = author.get('herdr_session') in (None, getattr(self.herdr, 'session', None))
-        same_cli = author.get('cli') in (None, _str(agent.get('agent')))
+        # A pane id means something only in the Herdr session it was recorded in (review: required, not assumed).
+        same_herdr = author.get('herdr_session') is not None and author['herdr_session'] == getattr(self.herdr, 'session', None)
+        same_cli = author.get('cli') in (None, _str(agent.get('agent')))   # BBH records the CLI only for Claude
         if author.get('pane_id') and _str(agent.get('pane_id')) == author['pane_id'] and same_herdr and same_cli:
             return 'pane'
         return None
@@ -271,7 +272,8 @@ class ConnectHub:
                     'herdr_session': escape(author.get('herdr_session')), 'recorded_at': escape(author.get('recorded_at')),
                     'has_session_id': 'id' in author, 'running': found is not None,
                     'match': found['author_match'] if found else None,
-                    'other_herdr_session': author.get('herdr_session') not in (None, getattr(self.herdr, 'session', None))}
+                    'other_herdr_session': author.get('herdr_session') not in (None, getattr(self.herdr, 'session', None)),
+                    'cli_recorded': 'cli' in author}
         return {'enabled': True, 'agents': agents, 'author': info}
 
     # -- attach ------------------------------------------------------------------------

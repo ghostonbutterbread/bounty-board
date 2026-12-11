@@ -243,6 +243,7 @@
       form.custom = '';
     }
     form.saved = '';
+    loadConfig();   // at most 30 s old when a run starts from here
     pop = h('div', {className: 'popover ra-pop', role: 'dialog', 'aria-label': 'Report agent', dataset: {agentPopover: ''}});
     document.body.appendChild(pop);
     anchor.setAttribute('aria-expanded', 'true');
@@ -349,7 +350,7 @@
     syncChips();
     const fields = modelFields(form, quiet => { form.error = ''; form.saved = ''; if (quiet) paintHint(); else paintPopover(); }, 'agent');
     // "Make default": the popover is where Ryu works, so the default can be set there too.
-    const differs = Object.keys(overrides(form.cli, effectiveModel(form), form.permissions, form.effort)).length > 0;
+    const differs = differsFromDefault(form.cli, effectiveModel(form), form.permissions, form.effort);
     const makeDefault = h('button', {type: 'button', className: 'button sm ghost ra-make-default', dataset: {agentAction: 'make-default'},
       title: 'Save this CLI, model, reasoning and permission mode as the default (Settings)',
       onclick: () => saveDefaultFromForm()}, 'Make default');
@@ -439,14 +440,18 @@
   }
 
   // -- start and stop ----------------------------------------------------------------
-  // What differs from the saved default (sent with start; empty when the popover matches Settings).
-  function overrides(cli, model, permissions, effort) {
-    const selected = config?.selected || {};
-    const out = cli && model && (cli !== selected.cli || model !== selected.model) ? {cli, model} : {};
-    if (permissions && permissions !== (cli === selected.cli ? selected.permissions : 'ask')) out.permissions = permissions;
-    if (effort && effort !== (cli === selected.cli ? selected.effort : cliOf(cli)?.default_effort)) out.effort = effort;
-    if ((out.permissions || out.effort) && !out.cli && cli && model) Object.assign(out, {cli, model});
+  // Every start says exactly what the user sees (review: a start that left the mode to the server's
+  // current default could run in bypass while this tab still showed "Ask", after a change elsewhere).
+  function runChoice(cli, model, permissions, effort) {
+    const out = {cli, model, permissions: permissions || 'ask'};
+    if (effort) out.effort = effort;
     return out;
+  }
+  // The popover's choice differs from the saved default (offers Make default).
+  function differsFromDefault(cli, model, permissions, effort) {
+    const selected = config?.selected || {};
+    return cli !== selected.cli || model !== selected.model || (permissions || 'ask') !== (selected.permissions || 'ask')
+      || (effort ?? null) !== (selected.effort ?? null);
   }
   async function saveDefaultFromForm() {
     const model = effectiveModel(form);
@@ -465,10 +470,10 @@
     const text = form.text.replace(/\r\n?/g, '\n');
     const task = !form.format ? {kind: 'ask', text} : text.trim() ? {kind: 'poc_format', format: form.format, note: text} : {kind: 'poc_format', format: form.format};
     form.busy = true; form.error = ''; paintPopover();
-    const error = await start(task, overrides(form.cli, effectiveModel(form), form.permissions, form.effort));
+    const error = await start(task, runChoice(form.cli, effectiveModel(form), form.permissions, form.effort));
     form.busy = false;
     if (error) { form.error = error; paintPopover(); return; }
-    form.text = ''; form.format = null;
+    form.text = ''; form.format = null; form.cli = null;   // the next start begins from the saved default again
     closePopover();
   }
   // Returns '' on success, else the message to show.
@@ -683,7 +688,8 @@
     return [h('section', {className: 'ra-writer', dataset: {agentWriter: writer.author_match}},
       h('div', {className: 'ra-writer-head'}, h('h3', {text: 'Agent that wrote this report'}),
         h('span', {className: `badge ${exact ? 'success' : 'warning'}`, dataset: {agentWriterMatch: writer.author_match},
-          title: exact ? 'Same agent session that added the finding to the ledger.' : 'The same pane and CLI, but the session id differs or was not recorded: it may be a newer session.',
+          title: exact ? 'Same agent session that added the finding to the ledger.'
+            : `The same pane${author.cli_recorded ? ' and CLI' : ' (the CLI was not recorded)'}, but the session id differs or was not recorded: it may be another agent.`,
           text: exact ? 'Same session' : 'Same pane'})),
       h('ul', {className: 'ra-agents ra-writer-row'}, agentRow(writer)),
       h('div', {className: 'ra-actions'}, h('span', {className: 'hint ra-where', title: 'Recorded by BBH when this agent added the finding to the ledger.', text: `Recorded${when}`}), open))];
@@ -750,19 +756,25 @@
     for (const old of keys.slice(0, Math.max(0, keys.length - CONNECT_REPORTS_MAX))) delete all[old];
     try { sessionStorage.setItem(CONNECT_STORE, JSON.stringify(all)); } catch {}
   }
-  const connectFields = item => ({pane_id: item.pane_id, terminal_id: item.terminal_id, session_ref: item.session_ref, agent: item.agent, title: item.title});
+  const str = value => (typeof value === 'string' ? value : null);
+  const connectFields = item => ({pane_id: str(item.pane_id), terminal_id: str(item.terminal_id), session_ref: str(item.session_ref), agent: str(item.agent), title: str(item.title)});
   function rememberConnect(item, keep) {
     if (!selKey) return;
     const items = (readConnectStore()[selKey] || []).filter(x => connectId(x) !== connectId(item));
     if (keep) items.push(connectFields(item));
     writeConnectTabs(selKey, items.slice(-4));
   }
+  // Stored values are re-checked: only strings are kept, at most 4 tabs, and a bad entry never stops the report view.
   function restoreConnectTabs() {
-    const items = readConnectStore()[selKey];
-    if (!Array.isArray(items)) return;
-    for (const item of items) {
-      if (item && typeof item.pane_id === 'string' && typeof item.terminal_id === 'string' && typeof item.session_ref === 'string') registerConnect(item);
-    }
+    try {
+      const items = readConnectStore()[selKey];
+      if (!Array.isArray(items)) return;
+      for (const raw of items.slice(-4)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const item = connectFields(raw);
+        if (item.pane_id && item.terminal_id && item.session_ref) registerConnect(item);
+      }
+    } catch (error) { console.error('Restoring agent tabs failed:', error); }
   }
   function openConnect(item) {
     const T = BT();
@@ -774,6 +786,7 @@
   }
   function registerConnect(item) {
     const T = BT();
+    if (!T?.registerTab) return null;
     const id = connectId(item);
     if (!T.tabs().includes(id)) {
       const kind = KIND_LABEL[item.agent] || item.agent || 'Agent';
@@ -839,7 +852,9 @@
           el.querySelectorAll('button').forEach(b => { b.disabled = true; });
           event.currentTarget.setAttribute('aria-pressed', 'true');
           status.textContent = 'Starting the agent...';
-          const error = await start({kind: 'poc_format', format: id, block: {text: block.text, lang: block.lang, index: block.index}});
+          const sel_ = config?.selected || {};
+          const error = await start({kind: 'poc_format', format: id, block: {text: block.text, lang: block.lang, index: block.index}},
+            runChoice(sel_.cli, sel_.model, sel_.permissions, sel_.effort));
           if (error) { status.textContent = error; status.dataset.tone = 'warn'; el.querySelectorAll('button').forEach(b => { b.disabled = false; }); return; }
           closeConvert();
         }}, label))),
@@ -1047,7 +1062,7 @@
         sel = next; selKey = key;
         session = {state: 'none'}; sessionSig = ''; agentTab = null;
         agentsView.all = false; agentsView.items = []; agentsView.enabled = null;
-        form.format = null; form.text = ''; form.error = '';
+        form.format = null; form.text = ''; form.error = ''; form.cli = null;   // each report starts from the saved default
         closePopover(); closeConvert();
         agentsView.author = null; agentsView.key = '';
         restoreConnectTabs();

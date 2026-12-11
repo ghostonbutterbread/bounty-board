@@ -77,6 +77,18 @@ Not run: the full `npm test` (about 45 files on a shared box) and a live Chromiu
 
 Screenshots (synthetic fixture, regenerate with `REPORT_AGENT_SCREENSHOT_DIR=$PWD/docs/integrations node --test --test-concurrency=1 --test-name-pattern="agent controls|writer and layout" static/tests/report-agent.synthetic.test.cjs`): `report-agent-ui-controls-settings-{light,dark}.png`, `report-agent-ui-controls-popover-{light,dark}.png`, `report-agent-ui-writer-{light,dark}.png`.
 
+## Review round (5e1b840..3469755, independent read-only review)
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| 1 (high) A start that matched the tab's copy of the default sent no `permissions`; Convert never did. After the default changed elsewhere (another device or tab), a run shown as "Ask" started with the server's new default, possibly bypass. A one-off popover pick also stayed for later reports. | Every start (popover and Convert) sends `cli`, `model`, `permissions` and `effort` exactly as shown; the popover refreshes the config (30 s cache) when it opens; the form returns to the saved default on a report change and after each start. | browser: start bodies now carry all four (`popover start...`, `Convert...`, `agent controls`) |
+| 2 (medium) After an auto or bypass run, a stricter run in the same sandbox could inherit what that run left (a background job still holding the relay and proxy, a planted `~/.claude/CLAUDE.md`); a leftover CLI whose `docker exec` client died could still run while the policy was rewritten. | The sandbox records the weakest mode it ran (`permissions_used`); a stricter start answers 409 `sandbox_reset_needed` ("Reset the sandbox..."); Reset (a new container) clears it. A previous agent still alive in the container is ended (same HUP/TERM/KILL by recorded pid as Stop) before the policy is rewritten. | `test_agent_controls.test_a_stricter_run_needs_a_new_sandbox_after_auto_or_bypass`; Docker `test_08` (refused, Reset, then Bash asks) |
+| 3 (low) Nothing checked that the container reads the policy the host wrote (a replaced folder would leave the bind on a deleted directory and Claude Code with no managed settings). | After writing the policy, `docker exec cat /etc/claude-code/managed-settings.json` must equal the bytes written, else 500 `policy_not_mounted` and no start. | Docker `test_01`, `test_07`, `test_08` start through the check |
+| 4 (low) A pane match accepted a record without a Herdr session; the badge claimed "same pane and CLI" when BBH records no CLI (non-Claude agents). | A pane match needs the recorded Herdr session to equal the service's; the response says `cli_recorded` and the badge's tooltip says when the CLI was not recorded. A recorded session id still names its agent anywhere (the ledger is the user's own agents' data; nothing attaches without a click and attach is checked against Herdr). | `test_terminal_connect` writer test: pane without Herdr session, no CLI recorded |
+| 5 (low) A tampered `sessionStorage` entry (non-string `title`/`agent`) could throw in the report view and drop its Agent button. | Restored entries keep only strings, at most 4, inside try/catch; `registerConnect` checks the drawer API. | covered by the layout browser test (valid entries); the guard is code review |
+
+The reviewer found the update endpoint (same auth, Origin and CSRF gate as other POSTs; fixed argv; lock; bounded escaped output), the per-sandbox policy folders (random id, written under the session lock, read-only host-owned bind) and the JS report-change handling fine.
+
 ## Known gaps
 
 - The writer is matched only for findings BBH adds after its change; older findings have no record. Reports written straight to Markdown without a ledger add have no writer either.
@@ -93,3 +105,4 @@ Screenshots (synthetic fixture, regenerate with `REPORT_AGENT_SCREENSHOT_DIR=$PW
 3. In auto and dangerous modes the prompt still makes the agent ask you in the chat before the first live request to the target (a permission prompt is no longer your approval). Say if you want that dropped too.
 4. Update Claude runs on Hoster for everyone, not per sandbox, and does not reset running sandboxes.
 5. The writer block shows a pane-only match as "Same pane" rather than hiding it.
+6. (Review) After an auto or bypass run, starting a stricter run needs a Reset of that report's sandbox (the shell restarts too); the popover says so. Alternative: reset automatically on such a start.

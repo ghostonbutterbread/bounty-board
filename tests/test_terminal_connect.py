@@ -149,7 +149,8 @@ class ConnectTests(unittest.TestCase):
             self.assertEqual([i['pane_id'] for i in payload['agents'] if i['author_match']], ['w1:p5'])
             self.assertEqual(payload['author'], {'cli': 'claude', 'pane_id': 'w1:p5', 'herdr_session': 'test-session',
                                                  'recorded_at': '2026-12-11T00:00:00Z', 'has_session_id': True,
-                                                 'running': True, 'match': 'session', 'other_herdr_session': False})
+                                                 'running': True, 'match': 'session', 'other_herdr_session': False,
+                                                 'cli_recorded': True})
             # Only a pane (OMP has no session id in its environment): a hint, same CLI required.
             record(D1={'cli': 'omp', 'pane_id': 'w1:p2', 'herdr_session': 'test-session'})
             status, payload = self.get(fx.selector())
@@ -163,6 +164,15 @@ class ConnectTests(unittest.TestCase):
             record(D1={'cli': 'claude', 'id': 'uuid-c', 'pane_id': 'w1:p1', 'herdr_session': 'test-session'})
             status, payload = self.get(fx.selector())
             self.assertEqual([(i['pane_id'], i['author_match']) for i in payload['agents'][:2]], [('w1:p3', 'session'), ('w1:p1', 'pane')])
+            # A pane without the Herdr session it belongs to is no match (review).
+            record(D1={'cli': 'omp', 'pane_id': 'w1:p2'})
+            status, payload = self.get(fx.selector())
+            self.assertFalse(any(i['author_match'] for i in payload['agents']))
+            # No CLI recorded (BBH records it only for Claude): a pane hint for any CLI, and the response says so.
+            record(D1={'pane_id': 'w1:p2', 'herdr_session': 'test-session'})
+            status, payload = self.get(fx.selector())
+            self.assertEqual((payload['agents'][0]['pane_id'], payload['agents'][0]['author_match']), ('w1:p2', 'pane'))
+            self.assertFalse(payload['author']['cli_recorded'])
             # Recorded in another Herdr session: its pane ids mean nothing here.
             record(D1={'cli': 'claude', 'pane_id': 'w1:p1', 'herdr_session': 'other-session'})
             status, payload = self.get(fx.selector())

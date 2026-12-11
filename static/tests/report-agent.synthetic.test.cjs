@@ -424,7 +424,7 @@ test('popover start, Agent tab output and typing through the filter, status dot,
     await pop.locator('select[name="agent-model"]').selectOption('opus');   // per-run override
     await start.click();
     await page.locator('#term-drawer [data-term-tabs]').waitFor({timeout:15000});
-    assert.deepEqual(page.starts[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},task:{kind:'poc_format',format:'python',note:'Keep the curl as a fallback.'},cli:'claude',model:'opus'});
+    assert.deepEqual(page.starts[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},task:{kind:'poc_format',format:'python',note:'Keep the curl as a fallback.'},cli:'claude',model:'opus',permissions:'ask',effort:'high'});
     assert.equal(await pop.count(),0,'popover closes after start');
     // Drawer on the Agent tab.
     assert.deepEqual(await page.locator('[data-term-tab-select]').allTextContents(),['Terminal','Agent']);
@@ -507,7 +507,8 @@ test('popover start, Agent tab output and typing through the filter, status dot,
     await pop.locator('[data-agent-action="start"]').click();
     await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
     assert.deepEqual(page.starts[1].task,{kind:'ask',text:'Which header does poc.py need?\nThanks'},'LF line ends');
-    assert.equal('cli' in page.starts[1],false);
+    // Every start names what the popover showed (review: never the server's current default).
+    assert.deepEqual([page.starts[1].cli,page.starts[1].model,page.starts[1].permissions,page.starts[1].effort],['claude','claude-opus-5-5','ask','high']);
     text=await waitTab(page,'agent',/READY/,'second start');
     assert.match(text,/Which header does poc\.py need\?/);
     // Exit: the button and the tab say so.
@@ -541,6 +542,7 @@ test('Convert on code blocks: starts with task.block; report and editor stay byt
     await menu.locator('[data-agent-format="curl"]').click();
     await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
     assert.deepEqual(page.starts[0].task,{kind:'poc_format',format:'curl',block:{text:'print("hello from python")\n',lang:'python',index:2}});
+    assert.deepEqual([page.starts[0].cli,page.starts[0].model,page.starts[0].permissions,page.starts[0].effort],['claude','claude-opus-5-5','ask','high'],'Convert sends the Settings choice it names');
     const text=await waitTab(page,'agent',/READY/,'the fake CLI start');
     assert.match(text,/block 3, language `python`/);
     assert.match(text,/hello from python/);
@@ -677,7 +679,7 @@ test('agent controls: reasoning and permissions in Settings and the popover, Mak
     await theme(page,'light');
     await pop.locator('[data-agent-action="start"]').click();
     await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
-    assert.deepEqual(page.starts[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},task:{kind:'ask',text:'Hi'},cli:'claude',model:'claude-opus-5-5',effort:'xhigh'});
+    assert.deepEqual(page.starts[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},task:{kind:'ask',text:'Hi'},cli:'claude',model:'claude-opus-5-5',permissions:'auto',effort:'xhigh'});
     const text=await waitTab(page,'agent',/READY/,'start');
     assert.match(text,/ARGV .*"--effort", ?"xhigh", ?"--permission-mode", ?"auto"/);
     assert.match(text.replace(/\s+/g,' '),/runs in auto mode/,'the prompt says what the mode means');

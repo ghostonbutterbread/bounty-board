@@ -96,6 +96,16 @@ class AgentSettings(terminal_ports.SettingsStore):
                 'report_agent_permissions': cli.DEFAULT_PERMISSIONS, 'report_agent_effort': cli.DEFAULT_EFFORT}
 
 
+def policy_bytes(permissions):
+    """The exact managed-settings.json written for a permission mode (also what the sandbox must see)."""
+    return json.dumps(cli.REGISTRY['claude'].adapter.managed_settings(permissions), indent=2, sort_keys=True).encode() + b'\n'
+
+
+# A sandbox that ran an agent with fewer checks (auto, bypass) may hold processes or files that agent
+# left behind (review: a background job, a planted ~/.claude/CLAUDE.md). A stricter run needs a new sandbox.
+PERMISSION_RANK = {'ask': 0, 'auto': 1, 'bypass': 2}
+
+
 # -- task validation and prompt ---------------------------------------------------
 
 def _text(value, limit, what):
@@ -278,6 +288,17 @@ class DockerExec:
             return False
         return result.returncode == 0
 
+    def policy_seen(self, session, expected):
+        """The sandbox reads exactly the policy the host just wrote (review: a policy folder replaced on the host
+        after docker run would leave the bind mount on the old, deleted directory, and Claude Code would start
+        with no managed settings)."""
+        try:
+            result = self.backend.run('exec', self.backend.name(session), 'cat', cli.MANAGED_DIR + '/managed-settings.json',
+                                      check=False, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0 and result.stdout == expected
+
     def signal_agent(self, session, sig, pid):
         """Signal the agent's process group (commands it started, such as a hanging poc.py),
         then the agent itself, inside the container."""
@@ -336,6 +357,9 @@ class LocalExec:
             os.killpg(pid, sig)
         except OSError:
             pass
+
+    def policy_seen(self, session, expected):
+        return True  # the test-only local backend has no /etc/claude-code
 
 
 # -- one agent ---------------------------------------------------------------------
@@ -458,8 +482,7 @@ class ReportAgentHub:
         folder = self.policy_dir(session)
         folder.mkdir(mode=0o755, parents=True, exist_ok=True)
         os.chmod(folder, 0o755)
-        data = json.dumps(cli.REGISTRY['claude'].adapter.managed_settings(permissions), indent=2,
-                          sort_keys=True).encode() + b'\n'
+        data = policy_bytes(permissions)
         tmp = folder / f'.managed-settings.{secrets.token_hex(6)}.tmp'
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         try:
@@ -792,6 +815,7 @@ class ReportAgentHub:
         relay, session.relay = getattr(session, 'relay', None), None
         self.relay_paths.pop(session.id, None)
         shutil.rmtree(self.policy_dir(session), ignore_errors=True)
+        session.permissions_used = cli.DEFAULT_PERMISSIONS   # a reset keeps the session object; the container is new
         with self.tree_lock:
             if self.tree_users.pop(getattr(session, 'id', None) or id(session), None) is not None:
                 self._gc_trees()
@@ -859,8 +883,18 @@ class ReportAgentHub:
             current = session.agent
             if current is not None and current.live():
                 raise AgentError(409, 'agent_running', 'An agent is already running for this report.', agent=current.info())
+            used = getattr(session, 'permissions_used', cli.DEFAULT_PERMISSIONS)
+            if PERMISSION_RANK[permissions] < PERMISSION_RANK.get(used, 0):
+                raise AgentError(409, 'sandbox_reset_needed', f'This sandbox already ran an agent with '
+                                 f'{"permission checks off" if used == "bypass" else "auto mode"}, which can leave '
+                                 'processes or files behind. Reset the sandbox (Reset in the terminal drawer) to start one '
+                                 'that asks first.', used=used)
             if session.paused:
                 manager._resume_locked(session)
+            if current is not None:
+                # An earlier agent whose docker exec client is gone can still run in the container: end it
+                # before the policy file is rewritten for this run.
+                self._end_agent_process(manager, session, current)
             mounted = getattr(session, 'agent_mounts', {}).get('clis', {})
             if isinstance(manager.backend, sb.DockerBackend) and cli_id not in mounted:
                 raise AgentError(409, 'cli_unavailable', f'{spec.label} was not available when this sandbox started. '
@@ -868,6 +902,7 @@ class ReportAgentHub:
             manager._check_memory()
             agent = ReportAgent(self, session, cli_id, model, task['kind'], permissions, effort)
             session.agent = agent
+            session.permissions_used = max(used, permissions, key=lambda mode: PERMISSION_RANK.get(mode, 0))
             session.left_at = manager.clock()  # removal counts from now, not from an old shell viewer
             try:
                 self._launch(manager, session, agent, spec, real, model, task, inner)
@@ -899,6 +934,9 @@ class ReportAgentHub:
         executor.write_home(session, home_archive(files, links, prompt))
         if spec.id == 'claude':
             self.write_policy(session, agent.permissions)  # before the CLI starts: it reads the policy once
+            if not executor.policy_seen(session, policy_bytes(agent.permissions)):
+                raise AgentError(500, 'policy_not_mounted', 'The sandbox does not see its permission policy. Reset the '
+                                 'sandbox and try again.')
         env = spec.adapter.env()
         target = executor.binary_target(spec.id, real)
         argv = executor.argv(session, target, spec.adapter.argv(target, model, agent.permissions, agent.effort)[1:], env)
@@ -951,30 +989,34 @@ class ReportAgentHub:
             agent = session.agent
             if agent is None or session.closed:
                 return none_info()
-            executor = self.executor(manager)
-            pid = agent.container_pid
-            if pid is not None or agent.live():
+            if agent.container_pid is not None or agent.live():
                 if session.paused:
                     manager._resume_locked(session)
-                # By the pid recorded at start, also when the docker exec client is already gone
-                # (the agent then reads as exited, but may still run in the container).
-                for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGKILL):
-                    if pid is None or not executor.alive(session, agent, pid):
-                        break
-                    executor.signal_agent(session, sig, pid)
-                    deadline = time.monotonic() + self.stop_grace
-                    while time.monotonic() < deadline and executor.alive(session, agent, pid):
-                        time.sleep(0.25)
-                if agent.pty is not None:
-                    agent.pty.stop(grace=1.0)  # the client, if it is still there
-                if session.relay is not None and self.relay is not None:
-                    self.relay.cancel(session.relay)  # in-flight model requests end with the agent
+                self._end_agent_process(manager, session, agent)
             if agent.pty is not None:
                 agent.pty.close_viewers('The agent was stopped.')
             session.agent = None
             if not session.viewer_count():
                 session.left_at = manager.clock()
         return none_info()
+
+    def _end_agent_process(self, manager, session, agent):
+        """End an agent by the pid recorded at start, also when the docker exec client is already gone
+        (the agent then reads as exited, but may still run in the container). Caller holds session.lock
+        and has resumed a paused sandbox."""
+        executor = self.executor(manager)
+        pid = agent.container_pid
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGKILL):
+            if pid is None or not executor.alive(session, agent, pid):
+                break
+            executor.signal_agent(session, sig, pid)
+            deadline = time.monotonic() + self.stop_grace
+            while time.monotonic() < deadline and executor.alive(session, agent, pid):
+                time.sleep(0.25)
+        if agent.pty is not None:
+            agent.pty.stop(grace=1.0)  # the client, if it is still there
+        if session.relay is not None and self.relay is not None:
+            self.relay.cancel(session.relay)  # in-flight model requests end with the agent
 
     # -- WebSocket ---------------------------------------------------------------------
     def attach(self, manager, sel, viewer):

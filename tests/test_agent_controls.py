@@ -157,7 +157,9 @@ class ControlsServiceTests(unittest.TestCase):
             self.assertIn('skips permission prompts', ' '.join(out.split()), 'the prompt says what the mode means')
             self.assertEqual(self.policy_now(), cli.ClaudeAdapter().managed_settings('bypass'))
             self.request('POST', '/terminal/api/agent/stop', {'selector': fx.selector()})
-            # Per-run override, back to the reviewed policy.
+            # Per-run override, back to the reviewed policy: after bypass that needs a new sandbox.
+            self.assertEqual(self.start(permissions='ask', effort='low')[1]['error'], 'sandbox_reset_needed')
+            self.server.manager.reset(fx.selector())
             status, info = self.start(permissions='ask', effort='low')
             self.assertEqual((status, info['permissions'], info['effort']), (200, 'ask', 'low'))
             argv, _ = self.argv_of_run()
@@ -176,6 +178,30 @@ class ControlsServiceTests(unittest.TestCase):
         finally:
             self.request('POST', '/terminal/api/agent/config',
                          {'cli': 'claude', 'model': 'claude-opus-5-5', 'permissions': 'ask', 'effort': 'high'})
+
+    def test_a_stricter_run_needs_a_new_sandbox_after_auto_or_bypass(self):
+        """Review: a bypass run can leave a background job or a planted ~/.claude/CLAUDE.md behind; an "ask"
+        (or "auto") run in that same sandbox would inherit it. The service refuses until the sandbox is reset."""
+        sel = fx.selector()
+        status, info = self.start(permissions='auto')
+        self.assertEqual((status, info['permissions']), (200, 'auto'))
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        self.assertEqual(self.start(permissions='auto')[0], 200, 'same mode again is fine')
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        self.assertEqual(self.start(permissions='bypass')[0], 200, 'fewer checks is fine')
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        for stricter in ('auto', 'ask'):
+            status, payload = self.start(permissions=stricter)
+            self.assertEqual((status, payload['error'], payload['used']), (409, 'sandbox_reset_needed', 'bypass'), stricter)
+            self.assertIn('Reset the sandbox', payload['message'])
+        session = self.server.manager.get(sel)
+        self.assertEqual(json.loads((self.hub.policy_dir(session) / 'managed-settings.json').read_text())['permissions']['defaultMode'],
+                         'bypassPermissions', 'a refused start does not touch the policy')
+        self.server.manager.reset(sel)   # what the drawer's Reset does
+        status, info = self.start(permissions='ask')
+        self.assertEqual(status, 200, info)
+        self.assertEqual(info['permissions'], 'ask')
+        self.assertEqual(self.policy_now(), cli.ClaudeAdapter().managed_settings('ask'))
 
     def test_update_claude_runs_the_updater_once_and_reports_versions(self):
         status, result = self.request('POST', '/terminal/api/agent/update', {'cli': 'claude'})
