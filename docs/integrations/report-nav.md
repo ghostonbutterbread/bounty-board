@@ -4,7 +4,7 @@
 - **Branch:** `feat/board-report-nav`; base `board-v1.1` @ `5e1b840`.
 - **Intended integration target:** `board-v1.1` (the coordinator merges; activation is a separate decision).
 - **Last updated:** 2026-12-11
-- **Commits:** `git log --oneline 5e1b840..feat/board-report-nav` (feature commit, then this dossier's run results if any).
+- **Commits:** feature `4e33a82` (code, tests, screenshots, this dossier); a dossier-only follow-up records the Python suite result. Recovery checkpoint: `4e33a82` on `feat/board-report-nav`.
 - **Owner surfaces:** `static/modules/report-return.js|css` (new), `static/modules/live-editor.js|css`, `static/app.js` (renderer line marks, Refresh, sticky bars, non-live heading row, double-click helpers), `static/style.css`, `static/modules/report-artifacts.js` (one listener), `app.py` (live stream heartbeat), `static/index.html` (one module line), `package.json` (test added to `npm test`), tests.
 - Not touched: `static/modules/report-agent.js`, `static/modules/sandbox-terminal.js`, `terminal_*.py` (a parallel branch edits them). No hook in them was needed.
 
@@ -96,7 +96,7 @@ Runs on this machine (shared with other agents, load average 4 to 13), serially,
 | After the last changes (full Preview font, screenshot waits, a phone check for Back to report): `report-nav`, `live-editor`, `sandbox-terminal-filter` | 23 pass, 0 fail |
 | `python3 -m unittest tests.test_live_api tests.test_live_editing` | 38 tests OK |
 | Dead-stream reproduction (scratch script, frozen proxy, 0.5 s heartbeat) on `git archive 5e1b840` and on this branch | base: not updated after 20 s; branch: updated after 2.7 s |
-| `python3 tests/safe_suite.py` | running when the feature commit was made; result in the follow-up dossier commit |
+| `python3 tests/safe_suite.py` | stopped after 167 of about 960 tests (it would pass its 30-minute cap on this loaded machine): 166 ok, 1 fail, `test_config.ConfigCliTest.test_main_forwards_explicit_acknowledgement`, a known `board-v1.1` failure listed in `BUGFIXES.md`. The Python changed here (the `app.py` stream and `tests/test_live_api.py`) is covered by the 38 tests above |
 
 `npm test` as a whole was not run (about 45 files; one browser suite at a time on a shared machine); the files above cover what this branch touches.
 
