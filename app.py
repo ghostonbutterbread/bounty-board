@@ -13,6 +13,8 @@ from recon_intel import BBH_LANES, MARK_STATUSES
 MARK_LOCATIONS = ('query', 'body', 'header', 'cookie', 'path', 'json')
 
 FAMILIES = {'web_bounty': {'web', 'api'}, 'binaries': {'apk', 'exe', 'mac'}}
+# Seconds between live-edit stream heartbeats (a 'ping' event); browsers reconnect after three missed ones.
+LIVE_HEARTBEAT = 5
 SEVERITIES = ('EXCEPTIONAL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO', 'UNKNOWN')
 # Offered status values. Bounty Core lifecycle values (active is its default,
 # pending-review) are offered too; BBH accepts any string, so a write may also
@@ -1346,13 +1348,19 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 self.send_header('Cache-Control', 'no-store')
                 self.send_header('X-Accel-Buffering', 'no')
                 self.end_headers()
-                self.wfile.write(b'retry: 2000\n\n')
+                # A stream can die without closing (sleep, network change, a
+                # proxy dropping it): the browser then never errors and misses
+                # every change. 'hello' tells it the heartbeat interval; a
+                # 'ping' event (comments are invisible to EventSource) lets it
+                # notice silence and reconnect (live-editor.js).
+                heartbeat = getattr(self.server, 'live_heartbeat', LIVE_HEARTBEAT)
+                self.wfile.write(f'retry: 2000\nevent: hello\ndata: {json.dumps({"heartbeat": heartbeat})}\n\n'.encode())
                 self.wfile.flush()
                 while not live.stopped.is_set():
                     try:
-                        event = subscriber.get(timeout=15)
+                        event = subscriber.get(timeout=heartbeat)
                     except queue.Empty:
-                        self.wfile.write(b': keep-alive\n\n')
+                        self.wfile.write(b'event: ping\ndata: {}\n\n')
                         self.wfile.flush()
                         continue
                     if event is None:

@@ -65,6 +65,8 @@
   --focus-ring:0 0 0 2px var(--surface),0 0 0 4px var(--focus);
   --ease:cubic-bezier(.2,.7,.2,1);--dur:140ms;
   --sidebar-w:232px;--sidebar-rail:60px;--topbar-h:52px;
+  /* Where sticky report bars stop: under the top bar and a top-docked terminal (sandbox-terminal.css). */
+  --report-bar-top:calc(var(--topbar-h) + var(--term-space-top,0px));
   /* Legacy aliases for modules written against the original variable names. */
   --ink:var(--text);--muted:var(--text-2);--page:var(--bg);--panel:var(--surface);--top:var(--surface);--table:var(--surface-2);
   --nav:var(--sidebar);--nav-ink:var(--text-2);--nav-active:var(--surface-3);--warning-bg:var(--warning-soft);--shadow:var(--shadow-sm);
@@ -439,6 +441,14 @@ dialog::backdrop{background:var(--overlay)}
   .report-side{position:sticky;top:calc(var(--topbar-h) + var(--space-3));max-height:calc(100vh - var(--topbar-h) - var(--space-6));overflow:auto;border-radius:var(--radius-lg)}
 }
 .report-picker{margin-top:4px;max-width:100%;min-width:min(420px,100%)}
+/* Sticky report bars (feat/board-report-nav): the non-live Reports heading row
+   (Terminal and Agent are placed after the heading) and the live editor's bar
+   (live-editor.css) stay under the top bar while a long report scrolls.
+   app.js adds .is-stuck while one floats over the content. */
+.report-bar{position:sticky;top:var(--report-bar-top);z-index:6;display:flex;align-items:center;flex-wrap:wrap;gap:6px var(--space-2);min-height:40px;margin:-4px -6px var(--space-1);padding:4px 6px;border:1px solid transparent;border-radius:var(--radius);background:var(--surface);transition:box-shadow var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+.report-bar>h2{margin:0 var(--space-2) 0 0}
+.report-bar .term-toggle,.report-bar .term-reason{margin:0}
+.report-bar.is-stuck,.live-bar.is-stuck{background:var(--surface-raised);border-color:var(--border);box-shadow:var(--shadow-md)}
 /* Packet files switcher (feat/board-one-report-per-packet): the main report
    and its packet files, above the report. Same card treatment as the
    artifacts panel. Archive and Older copies are collapsed groups. */
@@ -539,6 +549,7 @@ dialog::backdrop{background:var(--overlay)}
 }
 /* Responsive: phone. The sidebar becomes a top bar so navigation stays visible. */
 @media (max-width:650px){
+  :root{--report-bar-top:var(--term-space-top,0px)}
   .app,.app.sidebar-collapsed{display:block}
   .sidebar{position:static;height:auto;flex-direction:row;align-items:center;gap:var(--space-2);padding:8px 12px;border-right:0;border-bottom:1px solid var(--border);overflow:visible}
   .brand{padding:0;margin-right:auto}

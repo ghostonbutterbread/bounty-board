@@ -54,7 +54,7 @@
   }
   // Feature modules (static/modules/*.js) push {name, afterRender(ctx)} onto
   // window.BoardModules and mount into host elements after every render.
-  const moduleContext = () => ({app, state, esc, markdown, display, programs, currentProgram, currentLane, rows, reportById, render, navigate:moduleNavigate, hrefFor, api:window.BoardAPI, ui:window.BoardUI, reload:()=>load(), reportIdFor, evidenceIdFor});
+  const moduleContext = () => ({app, state, esc, markdown, sourceLine, sourceTarget, selectSource, display, programs, currentProgram, currentLane, rows, reportById, render, navigate:moduleNavigate, hrefFor, api:window.BoardAPI, ui:window.BoardUI, reload:()=>load(), reportIdFor, evidenceIdFor});
   // ---- Real links (feat/board-report-links-recent) ----
   // Every in-app destination is an <a href> in the hash route format, so
   // middle-click, Ctrl/Cmd/Shift+click and "Open link in new tab" work
@@ -550,7 +550,60 @@
     event.preventDefault();
     navigate({view:'program',program:button.dataset.recentProgram,section:state.section});
   });
-  document.querySelector('#refresh').addEventListener('click', load);
+  // Refresh (feat/board-report-nav). On an open live report it rereads that
+  // report and the Board data in the background and applies them in place, so
+  // the editor, its view, scroll positions and the terminal drawer stay as they
+  // are. Shift+click, or any other view, reloads everything as before.
+  const refreshButton=document.querySelector('#refresh');
+  const liveReportOpen=()=>!!(state.data?.capabilities?.live_edit && !state.loading && state.view==='program' && state.section==='reports' && app.querySelector('#live-report-host'));
+  refreshButton.addEventListener('click',event=>{if(!event.shiftKey && liveReportOpen())softRefresh();else load();});
+  let softRefreshing=false;
+  async function softRefresh() {
+    if(state.metadataPending || pendingReportRefresh || softRefreshing || state.loading)return;
+    const snapshot=state.data, generation=loadGeneration;
+    softRefreshing=true;refreshButton.setAttribute('aria-busy','true');refreshButton.querySelector('.fa')?.classList.add('fa-spin');
+    // The live editor rereads the report (and reopens its update stream) at once.
+    window.dispatchEvent(new CustomEvent('board:refresh'));
+    try {
+      let data;
+      try {data=await BoardAPI.load(snapshot.root_instance ? 'complete' : undefined,snapshot.root_instance);}
+      catch (error) {if(error?.status!==409)throw error;data=null;}
+      if(generation!==loadGeneration || state.data!==snapshot)return;
+      // A changed root (or an unexpected answer) needs the full reload.
+      if(!data || !Array.isArray(data.programs) || data.reports_loading || data.root_identity!==snapshot.root_identity){load();return;}
+      const apply=()=>{
+        if(generation!==loadGeneration || state.data!==snapshot)return;
+        state.data=data;normalizeSelection();phaseMessage('');render();
+        toast('Refreshed. The page was kept as it was.','success',{timeout:2500});
+      };
+      if(safeToApply())apply();else phaseMessage(DEFER_REPORTS,apply);
+    } catch (error) {
+      if(generation===loadGeneration && state.data===snapshot)toast(error?.code==='portfolio_scan_busy' ? 'A portfolio scan is running. Try Refresh again in a moment.' : 'Refresh failed. The report itself is still live; Shift+click Refresh reloads everything.','warning');
+    } finally {softRefreshing=false;refreshButton.removeAttribute('aria-busy');refreshButton.querySelector('.fa')?.classList.remove('fa-spin');}
+  }
+  // Sticky bars ([data-sticky-bar], style.css) are raised while they float over content.
+  let stuckFrame=0;
+  function markStuck() {
+    stuckFrame=0;
+    for(const bar of document.querySelectorAll('[data-sticky-bar]')){const top=parseFloat(getComputedStyle(bar).top);bar.classList.toggle('is-stuck',Number.isFinite(top) && window.scrollY>0 && bar.getBoundingClientRect().top<=top+0.5);}
+  }
+  const queueStuck=()=>{if(!stuckFrame)stuckFrame=requestAnimationFrame(markStuck);};
+  window.addEventListener('scroll',queueStuck,{passive:true});
+  window.addEventListener('resize',queueStuck);
+  // Non-live editor: double-click a preview block to put the cursor on its
+  // source line (the live editor does this in live-editor.js).
+  app.addEventListener('dblclick',event=>{
+    const pane=event.target.closest?.('#report-preview,.editor-preview-full,.editor-preview-side');
+    if(!editor || !pane || pane.closest('#live-report-host') || event.target.closest('[data-term-controls],button,a,input,select,textarea,label'))return;
+    const target=sourceTarget(event.target);if(!target)return;
+    if(editor.isPreviewActive())editor.togglePreview();
+    const cm=editor.codemirror, line=selectSource(cm,target);
+    cm.scrollIntoView({line,ch:0},80);
+    if(!cm.getOption('fullScreen')){
+      const box=cm.cursorCoords(true,'window'), top=app.querySelector('.report-bar')?.getBoundingClientRect().bottom ?? 0;
+      if(box.top<top || box.bottom>window.innerHeight)window.scrollBy(0,box.top-(top+window.innerHeight)/2);
+    }
+  });
   let routePush=false;
   function normalizeSelection() {
     const ps=programs();
@@ -1186,17 +1239,54 @@
   }
   // Deliberately small Markdown subset; all source is escaped before formatting.
   // Links/images remain text. No HTML, navigation, external images or scripts.
+  // Every block carries data-line, the 0-based source line it starts on (a
+  // code block: its opening fence), so previews can map back to the source
+  // (sourceLine below; scroll sync and double-click to edit in live-editor.js).
   function markdown(source) {
     const inline=s=>esc(s).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>').replace(/\*([^*]+)\*/g,'<em>$1</em>');
     let code=false, result=[], inList=false;
-    for (const line of String(source).split('\n')) {
-      if (line.startsWith('```')) {if(inList){result.push('</ul>');inList=false;} const lang=code?'':line.slice(3).trim().split(/\s+/)[0].toLowerCase(); result.push(code?'</code></pre>':(lang?`<pre data-lang="${esc(lang)}"><code>`:'<pre><code>'));code=!code;continue;}
+    const lines=String(source).split('\n');
+    for (let n=0;n<lines.length;n++) {
+      const line=lines[n], at=` data-line="${n}"`;
+      if (line.startsWith('```')) {if(inList){result.push('</ul>');inList=false;} const lang=code?'':line.slice(3).trim().split(/\s+/)[0].toLowerCase(); result.push(code?'</code></pre>':(lang?`<pre${at} data-lang="${esc(lang)}"><code>`:`<pre${at}><code>`));code=!code;continue;}
       if(code){result.push(esc(line)+'\n');continue;}
-      const bullet=line.match(/^\s*[-*] (.*)$/); if(bullet){if(!inList){result.push('<ul>');inList=true;} result.push(`<li>${inline(bullet[1])}</li>`);continue;}
+      const bullet=line.match(/^\s*[-*] (.*)$/); if(bullet){if(!inList){result.push('<ul>');inList=true;} result.push(`<li${at}>${inline(bullet[1])}</li>`);continue;}
       if(inList){result.push('</ul>');inList=false;}
-      const heading=line.match(/^(#{1,3})\s+(.+)$/); if(heading){const n=heading[1].length;result.push(`<h${n}>${inline(heading[2])}</h${n}>`);} else if(line.trim()) result.push(`<p>${inline(line)}</p>`);
+      const heading=line.match(/^(#{1,3})\s+(.+)$/); if(heading){const k=heading[1].length;result.push(`<h${k}${at}>${inline(heading[2])}</h${k}>`);} else if(line.trim()) result.push(`<p${at}>${inline(line)}</p>`);
     }
     if(inList)result.push('</ul>');if(code)result.push('</code></pre>');return result.join('');
+  }
+  // The source line a node of a markdown() preview stands for, or null. Inside
+  // a code block it is the line holding the selection a double click made.
+  function sourceLine(node) {
+    const el=node?.nodeType===1 ? node : node?.parentElement;
+    const block=el?.closest?.('[data-line]');if(!block)return null;
+    let line=Number(block.dataset.line);if(!Number.isInteger(line) || line<0)return null;
+    if(block.tagName==='PRE'){
+      line++;
+      const selection=window.getSelection(), code=block.querySelector('code') || block;
+      if(selection?.rangeCount && code.contains(selection.anchorNode)){
+        const range=document.createRange();range.setStart(code,0);range.setEnd(selection.anchorNode,selection.anchorOffset);
+        line+=(range.toString().match(/\n/g)||[]).length;
+      }
+    }
+    return line;
+  }
+  // What a double click in a preview points at: its source line and the word
+  // it selected (empty when that is not a short single-line text).
+  function sourceTarget(node) {
+    const line=sourceLine(node);if(line==null)return null;
+    const word=String(window.getSelection()||'').trim();
+    return {line,word:word && word.length<=200 && !word.includes('\n') ? word : ''};
+  }
+  // Puts the editor cursor on a sourceTarget (selecting its word when the line
+  // has it) and focuses the editor. Scrolling is left to the caller.
+  function selectSource(cm, {line, word}) {
+    const at=Math.max(0,Math.min(line,cm.lastLine())), ch=word ? cm.getLine(at).indexOf(word) : -1;
+    window.getSelection()?.removeAllRanges();
+    cm.setSelection({line:at,ch:Math.max(ch,0)},{line:at,ch:ch>=0 ? ch+word.length : 0},{scroll:false});
+    cm.focus();
+    return at;
   }
   function savedSharedRecovery() {
     if(!state.data?.capabilities?.collaboration)return '';
@@ -1316,6 +1406,10 @@
     const empty=app.querySelector('#report-filter-empty');if(empty && rowsEl.length)empty.hidden=shown>0;
     const count=app.querySelector('#report-filter-count');if(count)count.textContent=q?`${shown} of ${rowsEl.length}`:'';
   }
+  // Non-live report view: the heading row is a sticky bar (style.css), so the
+  // Terminal and Agent buttons that modules put after the heading stay reachable
+  // while scrolling a long report. The live editor has its own bar.
+  const REPORT_BAR='<div class="report-bar" data-sticky-bar><h2>Reports</h2></div>';
   function reportEditor() {
     if(state.data?.portfolio_unloaded && !currentLane()?._reportsLoaded)return '<section class="panel panel-pad"><h2>Reports</h2><div class="state">Reports are loading.</div></section>';
     if(state.data?.reports_loading && !currentLane()?._reportsLoaded)return '<section class="panel panel-pad"><h2>Reports</h2><div class="state">Reports are loading.</div></section>';
@@ -1371,12 +1465,12 @@
     const draft=draftFor(report);
     if(reportReadOnly(draft)) {
       clearTimeout(draft.saveTimer);
-      return `<section class="panel panel-pad"><h2>Reports</h2>${picker}<div id="report-status" class="message warning" role="status">This report is read-only under the backend editing policy. Any retained browser draft is shown for copying; it will not be published.</div><div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" readonly spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
+      return `<section class="panel panel-pad">${REPORT_BAR}${picker}<div id="report-status" class="message warning" role="status">This report is read-only under the backend editing policy. Any retained browser draft is shown for copying; it will not be published.</div><div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" readonly spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
     }
     if(state.data?.capabilities?.collaboration && !draft.collabStarted) startCollaboration(draft, currentProgram(), report.path);
     const status=reportStatus(draft)+(draft.historyGaps?.length ? ' History is incomplete; fetching missing pages.' : '')+(draft.undoNotice ? ` ${draft.undoNotice}` : '');
     const unavailableSource=report.loadState==='error' ? '<div class="message warning">Report could not be loaded. Source is unavailable; your draft is shown below. Refresh the workspace to retry.</div>' : '';
-    return `<section class="panel panel-pad"><div class="blockhead"><div><h2>Reports</h2><p class="hint">Markdown source and safe preview. Reports remain in their owning source.</p></div></div>${picker}${unavailableSource}<div id="report-status" class="message report-status" role="status">${esc(status)}</div><p class="hint">${state.data?.capabilities?.report_autosave ? 'Autosave is experimental. Shared draft and Markdown publication are separate; external writers can change the file after confirmation. Browser drafts and pending requests may be lost if browser data is cleared.' : 'Drafts are stored in this browser and can be lost if browser data is cleared. They are not saved to the report.'} Older unscoped drafts are retained but not automatically imported.</p>${state.data?.capabilities?.report_autosave ? '' : '<button class="button" disabled title="Report writing is disabled to protect source files">Save to report unavailable</button>'}${state.data?.capabilities?.collaboration ? '<div id="orphan-drafts"><button type="button" class="button" data-find-drafts>Find saved drafts</button><div data-draft-candidates></div></div><div id="collaboration-history"></div>' : ''}<div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
+    return `<section class="panel panel-pad">${REPORT_BAR}<p class="hint">Markdown source and safe preview. Reports remain in their owning source. Double-click the preview to edit that line.</p>${picker}${unavailableSource}<div id="report-status" class="message report-status" role="status">${esc(status)}</div><p class="hint">${state.data?.capabilities?.report_autosave ? 'Autosave is experimental. Shared draft and Markdown publication are separate; external writers can change the file after confirmation. Browser drafts and pending requests may be lost if browser data is cleared.' : 'Drafts are stored in this browser and can be lost if browser data is cleared. They are not saved to the report.'} Older unscoped drafts are retained but not automatically imported.</p>${state.data?.capabilities?.report_autosave ? '' : '<button class="button" disabled title="Report writing is disabled to protect source files">Save to report unavailable</button>'}${state.data?.capabilities?.collaboration ? '<div id="orphan-drafts"><button type="button" class="button" data-find-drafts>Find saved drafts</button><div data-draft-candidates></div></div><div id="collaboration-history"></div>' : ''}<div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
   }
   function findSavedDrafts(draft, box=app.querySelector('[data-draft-candidates]'), includeCurrent=false) {
     if(!box || !rootIdentity())return;
@@ -1910,6 +2004,8 @@
     reanchorPopover();
     syncRoute();
     for(const module of window.BoardModules || []){try{module.afterRender?.(moduleContext());}catch(error){console.error('Board module failed:',module?.name,error);}}
+    refreshButton.title=liveReportOpen() ? 'Refresh this report and its data without resetting the page. Shift+click reloads the whole Board.' : 'Reload the Board data';
+    queueStuck();
     if(!state.loading){loadSelectedLane();loadSelectedReports();retryDeferredApply();}
   }
   // Recent reports view: the page frame only; static/modules/recent-reports.js

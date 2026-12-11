@@ -1,0 +1,7 @@
+/* Back to report (feat/board-report-nav): top bar link to the last open report. Tokens only. */
+.report-return{max-width:min(340px,40vw);min-width:0;text-decoration:none;color:var(--text-2)}
+.report-return:hover{color:var(--text)}
+.report-return .fa{color:var(--accent-text)}
+.report-return-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.report-return-title{color:var(--text);font-weight:600}
+@media (max-width:650px){.report-return{max-width:52vw}}

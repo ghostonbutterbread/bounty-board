@@ -143,6 +143,8 @@
   }
   document.addEventListener('visibilitychange', refreshVisible);
   window.addEventListener('focus', refreshVisible);
+  // The Board's in-place Refresh on an open report (app.js).
+  window.addEventListener('board:refresh', refreshVisible);
 
   function draw(panel) {
     const {node, data, selector} = panel;
