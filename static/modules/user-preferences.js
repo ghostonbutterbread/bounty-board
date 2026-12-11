@@ -8,7 +8,7 @@
     'bounty-board-finding-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
     'bounty-board-report-list-hide-na', 'bounty-board-report-list-open', 'bounty-board-recent-programs',
     'bounty-board-last-program',
-    'bounty-board-recent-panel-show-na',
+    'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links',
   ];
   const fields = ['copyOnSelect', 'ctrlCCopy', 'ctrlVPaste', 'shortcut', 'dock'];
   const listFields = ['window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'classes'];
@@ -33,6 +33,10 @@
     if (key === 'bounty-board-dashboard-work') return ['all','open'].includes(value);
     if (key === 'bounty-board-class-group') return ['class','category'].includes(value);
     if (key === 'bounty-board-finding-sort') return value && Object.keys(value).length === 2 && ['', 'title','severity','class','status','id','first_seen','last_seen'].includes(value.key) && ['asc','desc'].includes(value.dir);
+    if (key === 'bounty-board-engagement-links') {
+      return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length <= 1000
+        && Object.entries(value).every(([k, v]) => k.length > 0 && k.length <= 300 && typeof v === 'string' && v.length <= 500 && /^https:\/\/[^\s<>"'`\x00-\x1f]+$/.test(v));
+    }
     if (['bounty-board-recent-programs','bounty-board-last-program'].includes(key)) {
       const items = key === 'bounty-board-last-program' ? [value] : value;
       return Array.isArray(items) && items.length <= 5 && items.every(v => v && typeof v === 'object' && Object.keys(v).length === 2 && ['program','lane'].every(k => typeof v[k] === 'string' && v[k].length <= 200));

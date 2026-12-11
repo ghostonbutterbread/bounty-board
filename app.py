@@ -1,6 +1,9 @@
 """Local, read-only Bounty Board server."""
 import argparse
 import json
+import os
+import re
+import stat
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Literal, overload
@@ -370,8 +373,90 @@ def discover(root, report_autosave=False, *, include_reports=True, inventory_onl
                                   'warnings': warnings, **({'unscanned': True} if inventory_only else {})})
             if found:
                 programs.append({'id': family + '/' + program.name, 'name': program.name,
-                                 'family': family, 'lanes': found})
+                                 'family': family, 'lanes': found, 'engagement': engagement_link(program)})
     return {'programs': programs, 'warnings': global_warnings}
+
+
+# The program's page on its bounty platform ("engagement"), for the workspace's Engagement button.
+# From scope/scope-pull.json (platform + program handle, or its source_url) or the first platform link
+# in scope/testing-policy.md. A link Ryu sets in the Board (preference) overrides it in the page.
+ENGAGEMENT_MAX_READ = 512 * 1024
+PLATFORM_LINK = re.compile(r'https://(?:www\.)?(bugcrowd\.com|hackerone\.com|app\.intigriti\.com|yeswehack\.com)'
+                           r'(/[A-Za-z0-9_.~%/-]*)?')
+HANDLE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}')
+H1_RESERVED = {'reports', 'bugs', 'hacktivity', 'directory', 'users', 'settings', 'opportunities', 'programs', 'leaderboard',
+               'security', 'inbox', 'sign_in', 'organizations', 'resources', 'blog', 'policy'}
+
+
+def _platform_page(url):
+    """The program page for a platform URL (policy, scope or report links included), or None."""
+    match = PLATFORM_LINK.fullmatch(url.rstrip('.,;:)]>\'"'))
+    if not match:
+        return None
+    host = match.group(1)
+    parts = [x for x in (match.group(2) or '').split('/') if x]
+    if host == 'hackerone.com':
+        if parts and HANDLE.fullmatch(parts[0]) and parts[0] not in H1_RESERVED:
+            return f'https://hackerone.com/{parts[0]}'
+    elif host == 'bugcrowd.com':
+        if len(parts) >= 2 and parts[0] == 'engagements' and HANDLE.fullmatch(parts[1]):
+            return f'https://bugcrowd.com/engagements/{parts[1]}'
+        if parts and HANDLE.fullmatch(parts[0]) and parts[0] not in ('engagements', 'programs', 'submissions', 'user'):
+            return f'https://bugcrowd.com/engagements/{parts[0]}'
+    elif host == 'app.intigriti.com':
+        if 'programs' in parts:
+            rest = parts[parts.index('programs') + 1:]
+            if len(rest) >= 2 and all(HANDLE.fullmatch(x) for x in rest[:2]):
+                return f'https://app.intigriti.com/programs/{rest[0]}/{rest[1]}'
+    elif host == 'yeswehack.com':
+        if len(parts) >= 2 and parts[0] == 'programs' and HANDLE.fullmatch(parts[1]):
+            return f'https://yeswehack.com/programs/{parts[1]}'
+    return None
+
+
+def _read_scope_file(scope_dir, name):
+    try:
+        fd = os.open(scope_dir / name, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, ENGAGEMENT_MAX_READ).decode('utf-8', 'replace')
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def engagement_link(program_dir):
+    """{url, source} for the program's platform page, or None."""
+    scope_dir = Path(program_dir) / 'scope'
+    raw = _read_scope_file(scope_dir, 'scope-pull.json')
+    if raw:
+        try:
+            pull = json.loads(raw)
+        except ValueError:
+            pull = None
+        if isinstance(pull, dict):
+            # source_url names the platform's own handle; "program" is often the Board's folder name.
+            source = pull.get('source_url')
+            page = _platform_page(source) if isinstance(source, str) else None
+            if page:
+                return {'url': page, 'source': 'scope-pull.json'}
+            platform, handle = pull.get('platform'), pull.get('program')
+            if isinstance(handle, str) and HANDLE.fullmatch(handle) and not source:
+                if platform == 'hackerone':
+                    return {'url': f'https://hackerone.com/{handle}', 'source': 'scope-pull.json'}
+                if platform == 'bugcrowd':
+                    return {'url': f'https://bugcrowd.com/engagements/{handle}', 'source': 'scope-pull.json'}
+    text = _read_scope_file(scope_dir, 'testing-policy.md')
+    if text:
+        for found in re.finditer(r'https://[^\s<>()\[\]"\'`]+', text):
+            page = _platform_page(found.group(0))
+            if page:
+                return {'url': page, 'source': 'testing-policy.md'}
+    return None
 
 
 def writer_available(writer):

@@ -13,7 +13,7 @@ KEYS = frozenset({
     'bounty-board-finding-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
     'bounty-board-report-list-hide-na', 'bounty-board-report-list-open',
     'bounty-board-recent-programs', 'bounty-board-last-program',
-    'bounty-board-recent-panel-show-na',
+    'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links',
     'terminal.copyOnSelect', 'terminal.ctrlCCopy', 'terminal.ctrlVPaste',
     'terminal.shortcut', 'terminal.dock',
 }) | frozenset(f'list.{name}.{field}' for name in ('recent', 'submissions') for field in
@@ -45,6 +45,14 @@ def validate(values):
                     sort['key'] not in ('', 'title', 'severity', 'class', 'status', 'id', 'first_seen', 'last_seen') or
                     sort['dir'] not in ('asc', 'desc')):
                 raise ValueError('invalid sort')
+        if key == 'bounty-board-engagement-links':
+            # {program id: https URL}, set from the workspace's Engagement button.
+            links = json.loads(value)
+            if (not isinstance(links, dict) or len(links) > 1000 or
+                    any(not isinstance(k, str) or not 0 < len(k) <= 300 or not isinstance(v, str) or not v.startswith('https://')
+                        or len(v) > 500 or any(ch.isspace() or ord(ch) < 0x20 or ch in '<>"\'`' for ch in v)
+                        for k, v in links.items())):
+                raise ValueError('invalid engagement links')
         if key in ('bounty-board-recent-programs', 'bounty-board-last-program'):
             parsed = json.loads(value)
             programs = parsed if key == 'bounty-board-recent-programs' else [parsed]
