@@ -1,7 +1,32 @@
 /* Live report editor module. Redesign tokens only (see the header of style.css). */
-.live-editor{display:grid;gap:var(--space-2)}
-.live-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:32px}
-.live-bar-actions{margin-left:auto;display:flex;gap:6px}
+/* A column flex box, not a grid: a grid item can only stick inside its own
+   row, while a flex item sticks across the whole editor. */
+.live-editor{display:flex;flex-direction:column;gap:var(--space-2);
+  /* Split and Preview panes fill the window below the sticky bar and the editor toolbar. */
+  --live-pane-h:max(280px,calc(100vh - var(--report-bar-top) - var(--live-bar-h,46px) - var(--live-toolbar-h,42px) - var(--term-space-bottom,0px) - var(--space-4)))}
+@supports (height:100dvh){.live-editor{--live-pane-h:max(280px,calc(100dvh - var(--report-bar-top) - var(--live-bar-h,46px) - var(--live-toolbar-h,42px) - var(--term-space-bottom,0px) - var(--space-4)))}}
+/* Sticky under the top bar (and a top-docked terminal) so status, view modes,
+   Terminal, Agent and History stay one click away in a long report. Below
+   EasyMDE's full screen layers (z-index 8 and 9). */
+.live-bar{position:sticky;top:var(--report-bar-top);z-index:6;display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;min-height:32px;padding:4px 6px;border:1px solid transparent;border-radius:var(--radius);background:var(--surface);transition:box-shadow var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+.live-bar-actions{margin-left:auto;display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.live-views button{display:inline-flex;align-items:center;gap:6px}
+.live-views .fa{font-size:12px}
+@media (max-width:760px){.live-views button span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}}
+/* Split and Preview: fixed-height panes that scroll on their own (synced by line in Split). */
+.live-editor[data-view="split"] .EasyMDEContainer .CodeMirror:not(.CodeMirror-fullscreen),
+.live-editor[data-view="preview"] .EasyMDEContainer .CodeMirror:not(.CodeMirror-fullscreen){height:var(--live-pane-h)}
+.live-editor .EasyMDEContainer.sided--no-fullscreen .CodeMirror-sided{border-bottom-right-radius:0}
+.live-editor .EasyMDEContainer.sided--no-fullscreen .editor-preview-active-side{height:var(--live-pane-h);overflow:auto;padding:var(--space-3) var(--space-4);border-left:0;border-radius:0 0 var(--radius) 0;line-height:1.6}
+.live-editor .editor-preview-full{padding:var(--space-3) var(--space-4);line-height:1.6;font-family:var(--font-sans);font-size:var(--text-base)}
+/* Blocks map to source lines: double-click one to edit it. */
+.live-editor .editor-preview-full [data-line],.live-editor .editor-preview-side [data-line]{cursor:text}
+@media (max-width:650px){
+  /* Phones: Split stacks the preview under the source. */
+  .live-editor .EasyMDEContainer.sided--no-fullscreen .CodeMirror-sided{width:100%!important;flex-basis:100%;border-right:1px solid var(--border-strong)!important;border-radius:0}
+  .live-editor[data-view="split"] .EasyMDEContainer .CodeMirror:not(.CodeMirror-fullscreen){height:calc(var(--live-pane-h) / 2)}
+  .live-editor .EasyMDEContainer.sided--no-fullscreen .editor-preview-active-side{width:100%;height:calc(var(--live-pane-h) / 2);border-left:1px solid var(--border-strong);border-top:0;border-radius:0 0 var(--radius) var(--radius)}
+}
 .live-pill{display:inline-flex;align-items:center;gap:6px;padding:0 10px;line-height:22px;border-radius:var(--radius-pill);font-size:var(--text-xs);font-weight:600;color:var(--text-2);background:var(--surface-3)}
 .live-pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.8}
 .live-pill[data-state="saving"],.live-pill[data-state="unsaved"],.live-pill[data-state="opening"]{color:var(--info);background:var(--info-soft)}
@@ -19,7 +44,8 @@
 .live-readonly .editor-toolbar{display:none}
 .live-review,.live-history-view{margin-top:var(--space-2);padding-top:var(--space-2);border-top:1px solid var(--border)}
 .live-preview{max-height:320px;overflow:auto;padding:8px 10px;margin:6px 0;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text)}
-.live-history{border:1px solid var(--border);border-radius:var(--radius-lg);padding:var(--space-3);background:var(--surface-2)}
+/* History opens as a panel under the sticky bar, so it shows where the report is scrolled to. */
+.live-history{position:absolute;top:calc(100% + 4px);right:0;z-index:1;width:min(560px,100%);max-height:min(70vh,620px);overflow:auto;border:1px solid var(--border);border-radius:var(--radius-lg);padding:var(--space-3);background:var(--surface-raised);box-shadow:var(--shadow-lg)}
 .live-history-head{display:flex;justify-content:space-between;align-items:center}
 .live-history-list{list-style:none;margin:6px 0;padding:0;max-height:280px;overflow:auto}
 .live-history-list li{padding:2px 0}

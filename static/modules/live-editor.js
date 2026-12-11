@@ -20,6 +20,14 @@
   const BACKUP_PREFIX = 'bounty-board-live:v1:';
   const LOCK_PREFIX = 'bounty-board-live-client:';
   const OUTSIDE = 'Changed outside the Board';
+  const CATCHUP = 'catch-up';
+  // Report view, remembered in this browser for every report: Edit (source
+  // only), Split (source with the preview beside it) or Preview.
+  const VIEW_KEY = 'bounty-board-report-view:v1';
+  const VIEWS = {edit: ['pencil', 'Edit', 'Edit the Markdown source'],
+    split: ['columns', 'Split', 'Edit with the preview beside it. Double-click the preview to edit that line.'],
+    preview: ['eye', 'Preview', 'Read the rendered report. Double-click a block to edit it.']};
+  const storedView = () => { try { const view = localStorage.getItem(VIEW_KEY); return Object.hasOwn(VIEWS, view) ? view : 'edit'; } catch { return 'edit'; } };
   const CLIENT = (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''));
   const AUTHOR = (() => {
     try { const name = localStorage.getItem('bounty-board-live-author'); if (name && name.length <= 60 && !/[\u0000-\u001f]/.test(name)) return name; } catch {}
@@ -63,6 +71,16 @@
     if (!data || typeof data !== 'object') { const error = new Error('bad response'); error.offline = true; throw error; }
     return data;
   }
+
+  // The toolbar's side-by-side button keeps opening full screen side by side
+  // (a focus mode). Split in the bar is the same layout inside the page.
+  const FULL_SIDE_BY_SIDE = {name: 'side-by-side', className: 'fa fa-columns', noDisable: true, noMobile: true, title: 'Full screen side by side',
+    action: editor => {
+      const fullScreen = editor.isFullscreenActive(), sided = editor.codemirror.getWrapperElement().classList.contains('CodeMirror-sided');
+      if (fullScreen && sided) editor.toggleSideBySide();
+      else if (sided) editor.toggleFullScreen();
+      else { if (!fullScreen) editor.toggleFullScreen(); editor.toggleSideBySide(); }
+    }};
 
   // -- browser backups -----------------------------------------------------
   const rootTag = () => (/^[a-f0-9]{64}$/.test(ctx?.state?.data?.root_identity || '') ? ctx.state.data.root_identity : '');
@@ -127,17 +145,221 @@
     if (s.conflict) refreshConflict(s);
   }
 
-  // EasyMDE renders the full Preview only when it is switched on (side by side
-  // follows edits by itself), so every text change while someone reads the
-  // Preview (agent text, merges, Keep mine/saved, restores) is rendered here.
+  // EasyMDE renders the full Preview only when it is switched on, and its side
+  // pane on every CodeMirror 'update' (each scroll frame too, which rebuilt the
+  // terminal's block bars while scrolling). Both are rendered here instead, on
+  // every text change (typing, agent text, merges, Keep mine/saved, restores).
   function refreshPreview(s) {
+    if (!s.mde) return;
+    const render = pane => {
+      // Keep the first visible block where it was. Restoring the raw scrollTop
+      // drifted: the terminal's block bars are re-added a frame later, and the
+      // browser's scroll anchoring then kept the shifted content in place.
+      const box = pane.getBoundingClientRect(), blocks = [...pane.querySelectorAll('[data-line]')], top = pane.scrollTop;
+      const index = top > 0 ? blocks.findIndex(el => el.getBoundingClientRect().bottom > box.top + 1) : -1;
+      const offset = index >= 0 ? blocks[index].getBoundingClientRect().top - box.top : 0;
+      const html = s.mde.options.previewRender(s.cm.getValue(), pane);
+      if (html != null) pane.innerHTML = html;
+      const again = index >= 0 ? pane.querySelectorAll('[data-line]')[index] : null;
+      if (again) pane.scrollTop += again.getBoundingClientRect().top - pane.getBoundingClientRect().top - offset;
+      else pane.scrollTop = top;
+      // A shorter text clamps the scroll; that is not the person scrolling.
+      if (pane === sidePane(s)) s.ignorePane = {top: pane.scrollTop, until: performance.now() + 200};
+    };
     // The toolbar button turns active at once; the pane class lands 1 ms later.
-    if (!s.mde || !(s.mde.isPreviewActive() || s.mde.toolbarElements?.preview?.classList.contains('active'))) return;
-    const preview = s.cm.getWrapperElement().lastChild;
-    const top = preview.scrollTop;
-    const html = s.mde.options.previewRender(s.cm.getValue(), preview);
-    if (html != null) preview.innerHTML = html;
-    preview.scrollTop = top;
+    if (previewOn(s)) render(s.cm.getWrapperElement().lastChild);
+    if (sideOn(s) && sidePane(s)) render(sidePane(s));
+  }
+
+  // -- report view ------------------------------------------------------------
+  const previewOn = s => !!(s.mde.isPreviewActive() || s.mde.toolbarElements?.preview?.classList.contains('active'));
+  const sideOn = s => s.cm.getWrapperElement().classList.contains('CodeMirror-sided');
+  const sidePane = s => { const pane = s.cm?.getWrapperElement().nextElementSibling; return pane?.classList.contains('editor-preview-side') ? pane : null; };
+  const fullPane = s => { const pane = s.cm?.getWrapperElement().lastElementChild; return pane?.classList.contains('editor-preview-full') ? pane : null; };
+  // 'full' is the toolbar's full screen mode, which covers the bar.
+  function currentView(s) {
+    if (!s.cm) return 'edit';
+    if (s.cm.getOption('fullScreen')) return 'full';
+    return sideOn(s) ? 'split' : previewOn(s) ? 'preview' : 'edit';
+  }
+  function paintView(s) {
+    const view = currentView(s);
+    for (const button of s.el.querySelectorAll('[data-live-mode]')) button.setAttribute('aria-pressed', String(button.dataset.liveMode === view));
+  }
+  // The toolbar buttons and EasyMDE's keys (Ctrl+P, F9, F11, Esc) change the
+  // view too; the bar and the pane heights follow whatever is shown.
+  function syncView(s) {
+    const view = currentView(s);
+    if (view !== 'full' && s.el.dataset.view !== view) { s.el.dataset.view = view; s.cm.refresh(); }
+    paintView(s);
+  }
+  function setView(s, view, {keep = true} = {}) {
+    if (!s.cm || !Object.hasOwn(VIEWS, view) || s.cm.getOption('fullScreen')) return;
+    const from = currentView(s);
+    if (from === view) { syncView(s); return; }
+    const line = keep ? topLine(s, from) : null;
+    s.el.dataset.view = view; // pane heights first, so EasyMDE's refresh measures them
+    if (view !== 'split' && sideOn(s)) s.mde.toggleSideBySide();
+    if (view !== 'preview' && previewOn(s)) s.mde.togglePreview();
+    if (view === 'split' && !sideOn(s)) s.mde.toggleSideBySide();
+    if (view === 'preview' && !previewOn(s)) s.mde.togglePreview();
+    s.cm.refresh();
+    paintView(s);
+    // EasyMDE shows the panes 1 ms later; keep the place once they are laid out.
+    if (line !== null) setTimeout(() => keepPlace(s, view, line), 20);
+  }
+  function chooseView(s, view) {
+    try { localStorage.setItem(VIEW_KEY, view); } catch {}
+    setView(s, view);
+  }
+  // Bottom edge of the bar once it sticks under the top bar.
+  function barBottom(s) {
+    const bar = s.el.querySelector('.live-bar');
+    return (parseFloat(getComputedStyle(bar).top) || 0) + bar.getBoundingClientRect().height;
+  }
+  // The source line at the top of what the person reads, or null when the
+  // start of the editor is in view.
+  function topLine(s, from) {
+    const cm = s.cm;
+    if (from === 'split') return cm.lineAtHeight(cm.getScrollInfo().top, 'local');
+    if (from === 'preview') {
+      const pane = fullPane(s);
+      if (!pane?.scrollTop) return null;
+      const top = pane.getBoundingClientRect().top;
+      const block = [...pane.querySelectorAll('[data-line]')].find(el => el.getBoundingClientRect().bottom > top + 1);
+      return block ? Number(block.dataset.line) : null;
+    }
+    const top = barBottom(s);
+    if (cm.getWrapperElement().getBoundingClientRect().top >= top) return null;
+    return cm.lineAtHeight(top, 'window');
+  }
+  function keepPlace(s, view, line) {
+    if (s.closed || currentView(s) !== view) return;
+    const cm = s.cm;
+    if (view === 'edit') { if (line > 0) window.scrollBy(0, cm.heightAtLine(line, 'window') - barBottom(s)); return; }
+    // The panes fill the window below the bar: show the toolbar and both panes.
+    const container = cm.getWrapperElement().parentElement, want = barBottom(s), top = container.getBoundingClientRect().top;
+    if (top < want - 1) window.scrollBy(0, top - want);
+    if (view === 'split') { setEditorTop(s, cm.heightAtLine(line, 'local')); syncPanes(s, 'editor'); return; }
+    const pane = fullPane(s);
+    const block = pane && [...pane.querySelectorAll('[data-line]')].reverse().find(el => Number(el.dataset.line) <= line);
+    if (block) pane.scrollTop += block.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+  }
+
+  // -- scroll sync between the source and the side preview ----------------------
+  // markdown() marks every preview block with its source line (data-line), so
+  // both panes show the same part of the report rather than the same percentage.
+  function anchors(s, pane) {
+    const base = pane.getBoundingClientRect().top + pane.clientTop - pane.scrollTop, out = [];
+    for (const el of pane.querySelectorAll('[data-line]')) {
+      const line = Number(el.dataset.line);
+      if (!Number.isInteger(line) || line > s.cm.lastLine() || (out.length && line <= out[out.length - 1].line)) continue;
+      out.push({line, e: s.cm.heightAtLine(line, 'local'), p: el.getBoundingClientRect().top - base});
+    }
+    return out;
+  }
+  function mapScroll(points, from, to, value, end) {
+    let a = {[from]: 0, [to]: 0}, b = end;
+    for (const point of points) { if (point[from] <= value) a = point; else { b = point; break; } }
+    const span = b[from] - a[from];
+    return a[to] + (span > 0 ? Math.min(1, Math.max(0, (value - a[from]) / span)) : 0) * (b[to] - a[to]);
+  }
+  function setEditorTop(s, top) {
+    const before = s.cm.getScrollInfo().top;
+    s.cm.scrollTo(null, Math.max(0, top));
+    const after = s.cm.getScrollInfo().top;
+    if (after !== before) s.ignoreEditor = {top: after, until: performance.now() + 200};
+  }
+  function setPaneTop(s, pane, top) {
+    const before = pane.scrollTop;
+    pane.scrollTop = Math.max(0, top);
+    if (pane.scrollTop !== before) s.ignorePane = {top: pane.scrollTop, until: performance.now() + 200};
+  }
+  function syncPanes(s, source) {
+    const pane = sidePane(s);
+    if (s.closed || !pane || !sideOn(s) || !pane.clientHeight) return;
+    const info = s.cm.getScrollInfo(), end = {e: info.height, p: pane.scrollHeight}, points = anchors(s, pane);
+    if (source === 'editor') {
+      const max = info.height - info.clientHeight;
+      setPaneTop(s, pane, info.top <= 0 ? 0 : info.top >= max - 1 ? pane.scrollHeight : mapScroll(points, 'e', 'p', info.top, end));
+    } else {
+      const max = pane.scrollHeight - pane.clientHeight;
+      setEditorTop(s, pane.scrollTop <= 0 ? 0 : pane.scrollTop >= max - 1 ? info.height : mapScroll(points, 'p', 'e', pane.scrollTop, end));
+    }
+  }
+  function queueSync(s, source) {
+    s.syncSource = source;
+    if (!s.syncFrame) s.syncFrame = requestAnimationFrame(() => { s.syncFrame = 0; syncPanes(s, s.syncSource); });
+  }
+  const ignored = (mark, top) => !!mark && performance.now() < mark.until && Math.abs(top - mark.top) < 2;
+  function onEditorScroll(s) {
+    const top = s.cm.getScrollInfo().top, skip = ignored(s.ignoreEditor, top);
+    s.ignoreEditor = null;
+    if (!skip && sideOn(s)) queueSync(s, 'editor');
+  }
+  // Scroll events do not bubble; the session listens in the capture phase.
+  // The preview also scrolls on its own (re-renders, the terminal's block bars
+  // coming and going, a render taking the editor out of the page), so only a
+  // scroll the person makes there (wheel, touch, keys, scrollbar) moves the source.
+  function onPaneScroll(s, pane) {
+    if (!pane?.classList) return;
+    const side = pane.classList.contains('editor-preview-side');
+    if (!side && !pane.classList.contains('editor-preview-full')) return;
+    s.paneTops[side ? 'side' : 'full'] = pane.scrollTop;
+    if (!side) return;
+    const skip = ignored(s.ignorePane, pane.scrollTop);
+    s.ignorePane = null;
+    if (!skip && (s.panePointer || performance.now() - s.paneInput < 1000)) queueSync(s, 'preview');
+  }
+  function onPaneInput(s, event) {
+    if (!event.target.closest?.('.editor-preview-side')) return;
+    if (event.type === 'pointerdown') s.panePointer = true;
+    s.paneInput = performance.now();
+  }
+
+  // -- preview to source --------------------------------------------------------
+  // Double-clicking a preview block puts the cursor on its source line (on the
+  // double-clicked word when the line has it). From Preview this opens Split,
+  // so the text being read stays in view next to the line being edited.
+  function onPreviewDblClick(s, event) {
+    const pane = event.target.closest?.('.editor-preview-full, .editor-preview-side');
+    if (!pane || !s.cm || !ctx?.sourceTarget || event.target.closest('[data-term-controls], button, a, input, select, textarea, label')) return;
+    const target = ctx.sourceTarget(event.target);
+    if (!target) return;
+    const block = event.target.closest('[data-line]');
+    const offset = block ? block.getBoundingClientRect().top - pane.getBoundingClientRect().top : 0;
+    const opening = pane.classList.contains('editor-preview-full');
+    if (opening) setView(s, 'split', {keep: false});
+    const line = ctx.selectSource(s.cm, target);
+    const place = () => {
+      if (s.closed) return;
+      setEditorTop(s, s.cm.heightAtLine(line, 'local') - offset);
+      if (opening) syncPanes(s, 'editor');
+    };
+    if (opening) setTimeout(place, 20); else place();
+  }
+
+  // A render takes the editor out of the page and puts it back (app.js keeps
+  // the node), which resets every scroll position inside it. That never showed
+  // while the editor grew with its text; Split and Preview scroll inside, so
+  // CodeMirror's own position (doc.scrollTop) and the panes' are put back.
+  function restoreScroll(s) {
+    if (!s.cm) return;
+    if (Math.abs(s.cm.getScrollerElement().scrollTop - s.cm.doc.scrollTop) > 1) {
+      s.cm.refresh();
+      s.ignoreEditor = {top: s.cm.doc.scrollTop, until: performance.now() + 200};
+    }
+    const side = sidePane(s), full = fullPane(s);
+    if (side && Math.abs(side.scrollTop - s.paneTops.side) > 1) setPaneTop(s, side, s.paneTops.side);
+    if (full && Math.abs(full.scrollTop - s.paneTops.full) > 1) full.scrollTop = s.paneTops.full;
+  }
+
+  // Bar and toolbar heights size the Split and Preview panes (live-editor.css);
+  // CodeMirror redraws when its fixed height changes.
+  function measure(s) {
+    const bar = s.el.querySelector('.live-bar'), toolbar = s.el.querySelector('.editor-toolbar');
+    s.el.style.setProperty('--live-bar-h', `${bar.offsetHeight}px`);
+    s.el.style.setProperty('--live-toolbar-h', `${toolbar?.offsetHeight || 0}px`);
   }
 
   function conflictBlocks(cm) {
@@ -343,7 +565,7 @@
         applyText(s, data.content);
         s.base = data.revision;
         s.lastStatus = null;
-        if (typeof author === 'string') flash(s, author === OUTSIDE ? 'Updated outside the Board' : `Updated by ${author}`);
+        if (typeof author === 'string') flash(s, author === OUTSIDE ? 'Updated outside the Board' : author === CATCHUP ? 'Updated with changes saved elsewhere' : `Updated by ${author}`);
       }
     } catch (error) {
       if (error.status === 404) { s.missing = true; watchMissing(s); }
@@ -359,11 +581,21 @@
     const query = new URLSearchParams(s.sel);
     const es = new EventSource(`/api/live/events?${query}`);
     s.es = es;
+    s.seen = Date.now(); // the heartbeat interval from the last hello stays known
+    // Anything from the server shows the stream is alive (see the watchdog).
+    const alive = () => { if (s.es === es) s.seen = Date.now(); };
     es.addEventListener('open', () => {
+      alive();
       s.streamDelay = 0;
-      if (s.streamDown) { s.streamDown = false; refresh(s); }
+      // The first open checks what changed while the editor was opening; a
+      // reopen catches up with what was missed while the stream was down.
+      if (s.streamDown) { s.streamDown = false; refresh(s, s.opened ? CATCHUP : undefined); }
+      s.opened = true;
     });
+    es.addEventListener('hello', event => { alive(); const heartbeat = Number(parse(event.data)?.heartbeat); s.heartbeat = heartbeat > 0 ? heartbeat : 0; });
+    es.addEventListener('ping', alive);
     es.addEventListener('changed', event => {
+      alive();
       const data = parse(event.data);
       if (!data || data.client === CLIENT) return;
       if (s.missing) { refresh(s); return; }
@@ -373,12 +605,13 @@
       refresh(s, author);
     });
     es.addEventListener('sync_conflicts', event => {
+      alive();
       const data = parse(event.data);
       s.copies = Array.isArray(data?.copies) ? data.copies : [];
       if (s.review && !s.copies.some(copy => copy.name === s.review.name)) s.review = null;
       paint(s);
     });
-    es.addEventListener('missing', () => { s.missing = true; watchMissing(s); paint(s); });
+    es.addEventListener('missing', () => { alive(); s.missing = true; watchMissing(s); paint(s); });
     es.onerror = () => {
       es.close();
       if (s.es === es) s.es = null;
@@ -390,23 +623,69 @@
     };
   }
 
+  // A stream that died without closing (sleep, a network change, a proxy
+  // dropping it) never errors, so changes stopped arriving until a reload.
+  // Three missed heartbeats now count as dead: the stream is reopened and the
+  // report reread (which also shows what was missed).
+  function reconnect(s) {
+    if (s.closed || s.parked) return;
+    if (s.es) { s.es.close(); s.es = null; }
+    clearTimeout(s.streamTimer);
+    s.streamDown = true;
+    connect(s);
+  }
+  const silent = (s, slack) => !s.es || (s.heartbeat > 0 && Date.now() - s.seen > s.heartbeat * 1000 * slack + 1000);
+  setInterval(() => { for (const s of sessions.values()) if (!s.closed && !s.parked && s.es && silent(s, 3)) reconnect(s); }, 1000);
+  // Coming back to the tab (or the Board's Refresh) rereads the open report at
+  // once instead of trusting the stream.
+  let caughtUp = 0;
+  function catchUp(force) {
+    if (!force && Date.now() - caughtUp < 2000) return;
+    caughtUp = Date.now();
+    for (const s of sessions.values()) {
+      if (s.closed || s.parked || !s.ready) continue;
+      if (force || silent(s, 1)) reconnect(s);
+      refresh(s, CATCHUP);
+    }
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) catchUp(false); });
+  window.addEventListener('focus', () => catchUp(false));
+  window.addEventListener('pageshow', event => { if (event.persisted) catchUp(true); });
+  window.addEventListener('board:refresh', () => catchUp(true));
+
   // -- session lifecycle ---------------------------------------------------
   function createSession(sel, host) {
     const el = document.createElement('div');
     el.className = 'live-editor';
     el.dataset.liveSession = '';
     const id = `live-source-${sessions.size}-${Date.now().toString(36)}`;
-    el.innerHTML = `<div class="live-bar"><span class="live-pill" data-live-status role="status" aria-live="polite" data-state="opening">Opening</span><span class="hint live-note" data-live-note aria-live="polite"></span><span class="live-bar-actions"><button type="button" class="button subtle" data-live-history aria-expanded="false">History</button></span></div><div data-live-banners></div><label class="hint" for="${id}">Report text</label><textarea id="${id}" data-live-source></textarea><section class="live-history" data-live-drawer hidden aria-label="Report history"></section>`;
+    el.dataset.view = 'edit';
+    // The bar sticks under the top bar (live-editor.css); History opens as a
+    // panel under it, so it shows wherever the report is scrolled to.
+    const modes = Object.entries(VIEWS).map(([view, [icon, label, title]]) => `<button type="button" data-live-mode="${view}" aria-pressed="false" title="${esc(title)}"><i class="fa fa-${icon}" aria-hidden="true"></i><span>${label}</span></button>`).join('');
+    el.innerHTML = `<div class="live-bar" data-sticky-bar><span class="live-pill" data-live-status role="status" aria-live="polite" data-state="opening">Opening</span><span class="segmented live-views" role="group" aria-label="Report view">${modes}</span><span class="hint live-note" data-live-note aria-live="polite"></span><span class="live-bar-actions"><button type="button" class="button subtle" data-live-history aria-expanded="false" aria-controls="${id}-history">History</button></span><section class="live-history" id="${id}-history" data-live-drawer hidden aria-label="Report history"></section></div><div data-live-banners></div><label class="hint" for="${id}">Report text</label><textarea id="${id}" data-live-source></textarea>`;
     const s = {
       sel, key: keyOf(sel), root: rootTag(), el, mde: null, cm: null, base: null, editable: false, reason: null,
       ready: false, dirty: false, inflight: null, conflict: false, blocks: [], marks: [], offline: false, missing: false,
       blocked: false, error: null, copies: [], review: null, resolvingCopy: null, lastStatus: null, recovered: false,
       recovering: false, pendingRemote: false, epoch: 0, retryDelay: 0, streamDelay: 0, timer: null, es: null,
       parked: false, closed: false, hadFocus: false, history: {open: false, events: [], more: false, view: null},
-      orphans: [], storageError: false,
+      orphans: [], storageError: false, paneTops: {side: 0, full: 0}, paneInput: 0, panePointer: false, observers: [], seen: 0, heartbeat: 0, opened: false,
     };
     s.backupKey = backupPrefix(s) + CLIENT;
     el.addEventListener('click', event => onClick(s, event));
+    el.addEventListener('dblclick', event => onPreviewDblClick(s, event));
+    el.addEventListener('scroll', event => onPaneScroll(s, event.target), true);
+    for (const type of ['wheel', 'touchmove', 'keydown', 'pointerdown']) el.addEventListener(type, event => onPaneInput(s, event), {capture: true, passive: true});
+    const release = () => { if (s.panePointer) { s.panePointer = false; s.paneInput = performance.now(); } };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    s.cleanups = [() => { window.removeEventListener('pointerup', release); window.removeEventListener('pointercancel', release); }];
+    el.querySelector('[data-live-drawer]').addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      s.history.open = false; s.history.view = null; paint(s);
+      s.el.querySelector('[data-live-history]').focus();
+    });
     host.replaceChildren(el);
     open(s);
     return s;
@@ -433,9 +712,14 @@
     s.mde = new EasyMDE({
       element: source, autoDownloadFontAwesome: false, autosave: {enabled: false}, forceSync: false, spellChecker: false, status: false,
       previewRender: text => (ctx?.markdown ? ctx.markdown(text) : esc(text)),
-      toolbar: ['bold', 'italic', 'heading', '|', 'quote', 'unordered-list', 'ordered-list', 'code', '|', 'preview', 'side-by-side'],
+      // Side by side stays inside the page (Split); scrolling is synced by line here.
+      sideBySideFullscreen: false, syncSideBySidePreviewScroll: false,
+      toolbar: ['bold', 'italic', 'heading', '|', 'quote', 'unordered-list', 'ordered-list', 'code', '|', 'preview', FULL_SIDE_BY_SIDE],
     });
     const cm = s.cm = s.mde.codemirror;
+    // Set before the first toggle, so EasyMDE keeps this one and does not
+    // re-render the side pane on every 'update'; refreshPreview renders it.
+    cm.sideBySideRenderingFunction = () => {};
     const fieldId = source.id;
     source.removeAttribute('id');
     cm.getInputField().id = fieldId;
@@ -444,6 +728,7 @@
     cm.setOption('extraKeys', {...(cm.getOption('extraKeys') || {}), 'Ctrl-S': saveNow, 'Cmd-S': saveNow});
     cm.on('change', () => { if (!s.applying) onLocalEdit(s); });
     cm.on('changes', () => refreshPreview(s));
+    cm.on('scroll', () => onEditorScroll(s));
     cm.on('focus', () => { s.hadFocus = true; });
     // An app re-render removes the focused editor and fires blur first; it
     // reattaches us synchronously, so only a blur that outlives the current
@@ -452,6 +737,17 @@
     s.ready = true;
     applyEditable(s);
     paint(s);
+    const viewChanges = new MutationObserver(() => syncView(s));
+    viewChanges.observe(cm.getWrapperElement(), {attributes: true, attributeFilter: ['class']});
+    if (s.mde.toolbarElements?.preview) viewChanges.observe(s.mde.toolbarElements.preview, {attributes: true, attributeFilter: ['class']});
+    const sizes = new ResizeObserver(() => {
+      measure(s);
+      const height = cm.getWrapperElement().offsetHeight;
+      if (height !== s.cmHeight) { const fixed = s.cmHeight !== undefined && s.el.dataset.view !== 'edit'; s.cmHeight = height; if (fixed) cm.refresh(); }
+    });
+    for (const target of [s.el.querySelector('.live-bar'), s.el.querySelector('.editor-toolbar'), cm.getWrapperElement()]) if (target) sizes.observe(target);
+    s.observers.push(viewChanges, sizes);
+    setView(s, storedView(), {keep: false});
     s.streamDown = true; // refresh once subscribed: catches changes made while opening
     connect(s);
     await recover(s);
@@ -504,12 +800,16 @@
   function unpark(s) {
     s.parked = false;
     if (!s.es) { s.streamDown = true; connect(s); }
+    setView(s, storedView(), {keep: false});
   }
 
   function destroy(s) {
     s.closed = true;
     for (const timer of [s.timer, s.streamTimer, s.missingTimer, s.openTimer, s.flashTimer]) clearTimeout(timer);
     s.es?.close();
+    for (const observer of s.observers) observer.disconnect();
+    for (const cleanup of s.cleanups || []) cleanup();
+    cancelAnimationFrame(s.syncFrame);
     try { s.mde?.toTextArea(); } catch {}
     s.el.remove();
     if (sessions.get(s.key) === s) sessions.delete(s.key);
@@ -636,6 +936,7 @@
     const button = event.target.closest('button');
     if (!button || !s.el.contains(button)) return;
     const data = button.dataset;
+    if (data.liveMode) { chooseView(s, data.liveMode); return; }
     if ('liveHistory' in data) { s.history.open = !s.history.open; if (s.history.open) loadHistory(s); paint(s); return; }
     if ('liveHistoryClose' in data) { s.history.open = false; s.history.view = null; paint(s); return; }
     if ('liveHistoryMore' in data) { loadHistory(s, true); return; }
@@ -715,7 +1016,7 @@
     for (const s of sessions.values()) if (!s.closed && (s.dirty || s.inflight !== null)) { event.preventDefault(); event.returnValue = ''; return; }
   });
   setInterval(() => { for (const s of sessions.values()) if (!s.closed && s.dirty && s.cm) writeBackup(s); }, 10000);
-  window.addEventListener('online', () => { for (const s of sessions.values()) if (s.offline) schedule(s, 0); });
+  window.addEventListener('online', () => { for (const s of sessions.values()) if (s.offline) schedule(s, 0); catchUp(true); });
 
   window.registerBoardModule?.({
     name: 'live-editor',
@@ -740,6 +1041,7 @@
         s.blurPending = false;
         if (s.cm) { s.cm.refresh(); if (refocus) s.cm.focus(); }
       }
+      restoreScroll(s);
     },
   });
   // Exposed for synthetic browser tests and diagnostics only.

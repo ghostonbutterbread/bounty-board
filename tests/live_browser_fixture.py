@@ -43,6 +43,8 @@ def held_save(self, *args, **kwargs):
 live_editing.LiveReports.save = held_save
 server = make_test_server(source, port=int(os.environ.get('PORT', '0')), live_edit_dir=root / 'state')
 server.live.poll_interval = 0.1
+if os.environ.get('LIVE_HEARTBEAT'):
+    server.live_heartbeat = float(os.environ['LIVE_HEARTBEAT'])
 print(server.server_port, flush=True)
 try:
     server.serve_forever()

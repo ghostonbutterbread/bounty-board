@@ -97,8 +97,7 @@ class LiveAPITests(unittest.TestCase):
         self.assertEqual((status, body['error']), (422, 'unresolved_conflict'))
         self.assertEqual(self.report.read_text(), '# Report\n\nfirst (agent)\n\nsecond\n')
 
-    def test_event_stream_announces_outside_change(self):
-        self.request('GET', f'/api/live/report?{QUERY}report.md')
+    def open_stream(self):
         sock = socket.create_connection(('127.0.0.1', self.port), timeout=10)
         self.addCleanup(sock.close)
         sock.sendall(f'GET /api/live/events?{QUERY}report.md HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n'.encode())
@@ -107,15 +106,44 @@ class LiveAPITests(unittest.TestCase):
         while stream.readline() not in (b'\r\n', b''):
             pass
         self.assertEqual(stream.readline(), b'retry: 2000\n')
-        self.report.write_text('# Report\n\nchanged by an agent\n')
-        lines = []
-        while not lines or lines[-1] != b'\n':
+        return stream
+
+    @staticmethod
+    def next_event(stream):
+        """The next event as (name, data); comments are skipped."""
+        fields = {}
+        while True:
             line = stream.readline()
-            if line.startswith(b':') or (line == b'\n' and not lines):
-                continue  # keep-alives and the retry block's terminator
-            lines.append(line)
-        self.assertEqual(lines[0], b'event: changed\n')
-        self.assertIn(b'Changed outside the Board', lines[1])
+            if not line:
+                raise EOFError('stream closed')
+            if line.startswith(b':'):
+                continue
+            if line == b'\n':
+                if fields:
+                    return fields.get('event'), json.loads(fields.get('data', 'null'))
+                continue
+            name, _, value = line.decode().rstrip('\n').partition(': ')
+            fields[name] = value
+
+    def test_event_stream_announces_outside_change(self):
+        self.request('GET', f'/api/live/report?{QUERY}report.md')
+        stream = self.open_stream()
+        self.assertEqual(self.next_event(stream), ('hello', {'heartbeat': app.LIVE_HEARTBEAT}))
+        self.report.write_text('# Report\n\nchanged by an agent\n')
+        name, data = self.next_event(stream)
+        while name == 'ping':
+            name, data = self.next_event(stream)
+        self.assertEqual(name, 'changed')
+        self.assertEqual(data['author'], 'Changed outside the Board')
+
+    def test_event_stream_sends_visible_heartbeats(self):
+        # EventSource never shows comments to the page, so a silently dead
+        # stream is only detectable through events it can see.
+        self.server.live_heartbeat = 0.2
+        stream = self.open_stream()
+        self.assertEqual(self.next_event(stream), ('hello', {'heartbeat': 0.2}))
+        self.assertEqual(self.next_event(stream), ('ping', {}))
+        self.assertEqual(self.next_event(stream), ('ping', {}))
 
     def test_event_stream_for_missing_report_is_refused_without_leaking_a_slot(self):
         for _ in range(40):  # more than the stream limit: a leaked slot would turn into 503
