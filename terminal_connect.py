@@ -58,6 +58,7 @@ STATUS_ORDER = {'working': 0, 'blocked': 1, 'idle': 2, 'done': 3}
 AUTHOR_KEYS = ('cli', 'id', 'herdr_session', 'pane_id', 'recorded_at')
 CLI_NAME_RE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 TEXT_LIMIT = 300
+LABEL_MAX = 80
 # Same sets as recon_intel (UNSAFE_CHARS for the flag, DISPLAY_ESCAPE for display).
 UNSAFE_CHARS = re.compile('[\x00-\x1f\x7f-\x9f­؜​-‏‪-‮⁠-⁩  ﻿]')
 DISPLAY_ESCAPE = re.compile('[\x00-\x1f\x7f-\x9f­؜​‎‏‪-‮⁠-⁩  ﻿]')
@@ -181,7 +182,7 @@ class ConnectSession:
 
 class ConnectHub:
     def __init__(self, *, enabled, root, herdr=None, max_sessions=MAX_SESSIONS, grace=GRACE, pty_env=None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, labels_path=None):
         self.enabled = bool(enabled)
         self.root = os.path.realpath(str(root))
         self.herdr = herdr
@@ -191,6 +192,60 @@ class ConnectHub:
         self.clock = clock
         self.lock = threading.Lock()
         self.sessions = {}
+        # Ryu's names for Herdr agents (Agents page), keyed by Herdr's terminal_id (pane ids are reused).
+        self.labels_path = Path(labels_path) if labels_path else None
+        self.labels = self._load_labels()
+
+    def _load_labels(self):
+        if self.labels_path is None:
+            return {}
+        try:
+            fd = os.open(self.labels_path, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, 'rb') as stream:
+                data = json.loads(stream.read(512 * 1024).decode('utf-8'))
+        except (OSError, ValueError, UnicodeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {k: v for k, v in data.items() if isinstance(k, str) and TERMINAL_RE.fullmatch(k) and isinstance(v, str)
+                and v and len(v) <= LABEL_MAX and not unsafe(v)}
+
+    def set_label(self, body):
+        """POST /api/agents/label {terminal_id, name}: name a Herdr agent in the Board ('' removes it)."""
+        if not isinstance(body, dict) or set(body) != {'terminal_id', 'name'}:
+            raise ConnectError(400, 'bad_request', 'Send terminal_id and name.')
+        terminal_id, name = body['terminal_id'], body['name']
+        if not isinstance(terminal_id, str) or not TERMINAL_RE.fullmatch(terminal_id):
+            raise ConnectError(400, 'bad_agent', 'The agent reference is invalid.')
+        if not isinstance(name, str) or len(name) > LABEL_MAX or unsafe(name):
+            raise ConnectError(400, 'bad_name', f'A name is plain text of at most {LABEL_MAX} characters.')
+        if self.labels_path is None:
+            raise ConnectError(409, 'labels_unavailable', 'Names cannot be saved on this service.')
+        name = name.strip()
+        with self.lock:
+            labels = dict(self.labels)
+            if name:
+                labels[terminal_id] = name
+            else:
+                labels.pop(terminal_id, None)
+            if len(labels) > 2000:
+                raise ConnectError(409, 'too_many_labels', 'Too many named agents.')
+            self.labels_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.labels_path.with_name(f'.{self.labels_path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump(labels, stream)
+            os.replace(tmp, self.labels_path)
+            self.labels = labels
+        return {'terminal_id': terminal_id, 'name': name}
+
+    def handle_post(self, path, body):
+        if path != '/api/agents/label':
+            return None
+        try:
+            return 200, self.set_label(body)
+        except ConnectError as error:
+            return error.status, error.payload()
 
     # -- listing -----------------------------------------------------------------------
     def _relative(self, path):
@@ -235,7 +290,7 @@ class ConnectHub:
                 'agent': escape(raw[3]), 'status': escape(raw[4]),
                 'cwd_relative': escape(self._relative(real)) if real is not None and self._relative(real) is not None else None,
                 'title': escape(raw[6]), 'state_change_seq': seq if type(seq) is int else None, 'match': match,
-                'author_match': wrote,
+                'author_match': wrote, 'label': self.labels.get(raw[1] or '', ''),
                 'unsafe_chars': unsafe(*raw),
                 'connected': (raw[0], raw[1], raw[2]) in {(s.pane, s.terminal_id, s.ref) for s in self._live()},
             })

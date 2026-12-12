@@ -10,6 +10,7 @@ import shutil
 import sys
 import threading
 import time
+import stat
 import unittest
 from pathlib import Path
 from urllib.parse import urlencode
@@ -23,6 +24,10 @@ from tests import fake_model_upstream as fu  # noqa: E402
 from tests import terminal_fixture as fx  # noqa: E402
 from tests.terminal_ws_client import Client  # noqa: E402
 from tests.test_terminal_report_agent import BOARD, FAKE_CLI, ORIGIN, write_token  # noqa: E402
+
+
+def stat_mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
 
 # The policy reviewed in r1/r2/rv2 (docs/integrations/report-agent.md): "ask" must not drift.
 REVIEWED_ASK_PERMISSIONS = {
@@ -158,8 +163,8 @@ class ControlsServiceTests(unittest.TestCase):
             self.assertEqual(self.policy_now(), cli.ClaudeAdapter().managed_settings('bypass'))
             self.request('POST', '/terminal/api/agent/stop', {'selector': fx.selector()})
             # Per-run override, back to the reviewed policy: after bypass that needs a new sandbox.
-            self.assertEqual(self.start(permissions='ask', effort='low')[1]['error'], 'sandbox_reset_needed')
-            self.server.manager.reset(fx.selector())
+            self.assertEqual(self.start(permissions='ask', effort='low')[1]['error'], 'start_over_needed')
+            self.request('POST', '/terminal/api/agent/forget', {'selector': fx.selector(), 'reset': True})   # Start over
             status, info = self.start(permissions='ask', effort='low')
             self.assertEqual((status, info['permissions'], info['effort']), (200, 'ask', 'low'))
             argv, _ = self.argv_of_run()
@@ -192,12 +197,14 @@ class ControlsServiceTests(unittest.TestCase):
         self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
         for stricter in ('auto', 'ask'):
             status, payload = self.start(permissions=stricter)
-            self.assertEqual((status, payload['error'], payload['used']), (409, 'sandbox_reset_needed', 'bypass'), stricter)
-            self.assertIn('Reset the sandbox', payload['message'])
+            self.assertEqual((status, payload['error'], payload['used']), (409, 'start_over_needed', 'bypass'), stricter)
+            self.assertIn('Start over', payload['message'])
         session = self.server.manager.get(sel)
         self.assertEqual(json.loads((self.hub.policy_dir(session) / 'managed-settings.json').read_text())['permissions']['defaultMode'],
                          'bypassPermissions', 'a refused start does not touch the policy')
-        self.server.manager.reset(sel)   # what the drawer's Reset does
+        self.server.manager.reset(sel)   # the drawer's Reset: a new container, but the saved conversation remembers
+        self.assertEqual(self.start(permissions='ask')[1]['error'], 'start_over_needed')
+        self.assertEqual(self.request('POST', '/terminal/api/agent/forget', {'selector': sel, 'reset': True})[0], 200)   # Start over
         status, info = self.start(permissions='ask')
         self.assertEqual(status, 200, info)
         self.assertEqual(info['permissions'], 'ask')
@@ -207,7 +214,7 @@ class ControlsServiceTests(unittest.TestCase):
         """Ryu: change a running agent's model, reasoning or mode in place. The CLI restarts with --continue (same
         conversation); only a mode change sends a message (the new approval rules)."""
         sel = fx.selector()
-        self.server.manager.reset(sel) if self.server.manager.get(sel) else None
+        self.request('POST', '/terminal/api/agent/forget', {'selector': sel, 'reset': True})
         self.assertEqual(self.start()[0], 200)
         self.argv_of_run()
         status, info = self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'model': 'claude-opus-5', 'effort': 'low'})
@@ -233,7 +240,7 @@ class ControlsServiceTests(unittest.TestCase):
         self.assertIs(self.server.manager.get(sel).agent, before)
         # Stricter after auto: Reset first, and nothing is restarted.
         status, payload = self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'permissions': 'ask'})
-        self.assertEqual((status, payload['error']), (409, 'sandbox_reset_needed'))
+        self.assertEqual((status, payload['error']), (409, 'start_over_needed'))
         self.assertIs(self.server.manager.get(sel).agent, before)
         for bad in ({'selector': sel}, {'selector': sel, 'model': 'Bad Model'}, {'selector': sel, 'effort': 'ultra'},
                     {'selector': sel, 'permissions': 'yolo'}, {'selector': sel, 'cli': 'codex'}, {'selector': sel, 'model': 'default'}):
@@ -241,7 +248,99 @@ class ControlsServiceTests(unittest.TestCase):
         self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
         status, payload = self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'model': 'claude-opus-5-5'})
         self.assertEqual((status, payload['error']), (409, 'no_agent'))
-        self.server.manager.reset(sel)
+        self.request('POST', '/terminal/api/agent/forget', {'selector': sel, 'reset': True})
+
+    def fake_transcript(self, sel):
+        """What Claude Code writes in the sandbox (~/.claude/projects/-report/<id>.jsonl, here straight on the host)."""
+        folder = self.hub.store.projects(sel, create=True) / '-report'
+        folder.mkdir(exist_ok=True)
+        (folder / 'conv.jsonl').write_text('{"type":"user"}\n')
+
+    def test_saved_conversation_resume_list_rename_forget(self):
+        """Ryu: agents persist over a restart. The conversation and settings are kept per report; Resume continues
+        it; the Agents page lists running and saved agents, renames and cleans them up."""
+        sel = fx.selector()
+        self.request('POST', '/terminal/api/agent/forget', {'selector': sel, 'reset': True})
+        self.assertEqual(self.start(model='claude-opus-5', effort='max')[0], 200)
+        meta = self.hub.store.meta(sel)
+        self.assertEqual((meta['cli'], meta['model'], meta['effort'], meta['permissions'], meta['task']['kind'], meta['selector']),
+                         ('claude', 'claude-opus-5', 'max', 'ask', 'ask', sel))
+        self.assertEqual(stat_mode(self.hub.store.folder(sel)), 0o700)
+        self.assertEqual(stat_mode(self.hub.store.folder(sel) / 'meta.json'), 0o600)
+        self.assertEqual(self.request('POST', '/terminal/api/agent/rename', {'selector': sel, 'name': 'SQLi PoC helper'})[1], {'name': 'SQLi PoC helper'})
+        status, listing = self.request('GET', '/terminal/api/agents/sandbox')
+        item = [i for i in listing['agents'] if i['selector'] == sel][0]
+        self.assertEqual((item['name'], item['model'], item['sandbox']), ('SQLi PoC helper', 'claude-opus-5', 'running'))
+        self.assertIn(item['state'], ('working', 'waiting', 'starting'))
+        self.assertEqual(self.request('GET', '/terminal/api/agent/session?' + urlencode(sel))[1]['name'], 'SQLi PoC helper')
+        # The service goes away (restart): the agent ends, its saved conversation stays.
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        self.fake_transcript(sel)
+        again = ra.ReportAgentHub(enabled=True, root=self.root, state_dir=self.base / 'state', clis={'claude': str(FAKE_CLI)},
+                                  token_file=self.token, template='x')
+        try:
+            self.assertEqual([m['selector'] for m in again.store.entries()], [sel], 'a new service still has it')
+        finally:
+            again.close()
+        status, info = self.request('GET', '/terminal/api/agent/session?' + urlencode(sel))
+        self.assertEqual((info['state'], info['stored']['model'], info['stored']['effort'], info['name']),
+                         ('none', 'claude-opus-5', 'max', 'SQLi PoC helper'))
+        item = [i for i in self.request('GET', '/terminal/api/agents/sandbox')[1]['agents'] if i['selector'] == sel][0]
+        self.assertEqual((item['state'], item['saved']), ('stopped', True))
+        # Resume: --continue with the saved settings and no new message; a mode change says so.
+        status, info = self.request('POST', '/terminal/api/agent/resume', {'selector': sel})
+        self.assertEqual((status, info['model'], info['effort']), (200, 'claude-opus-5', 'max'))
+        argv, _ = self.argv_of_run()
+        self.assertEqual(argv[:5], ['--continue', '--model', 'claude-opus-5', '--effort', 'max'])
+        self.assertNotIn('--', argv)
+        self.assertEqual(self.request('POST', '/terminal/api/agent/resume', {'selector': sel})[1]['error'], 'agent_running')
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        status, info = self.request('POST', '/terminal/api/agent/resume', {'selector': sel, 'permissions': 'auto', 'effort': 'low'})
+        self.assertEqual((status, info['permissions'], info['effort']), (200, 'auto', 'low'))
+        argv, _ = self.argv_of_run()
+        self.assertIn('permission mode "Auto mode"', argv[-1])
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        self.assertEqual(self.request('POST', '/terminal/api/agent/resume', {'selector': sel, 'permissions': 'ask'})[1]['error'],
+                         'start_over_needed', 'the conversation remembers the looser mode')
+        for bad in ({'selector': sel, 'model': 'Bad Model'}, {'selector': sel, 'x': 1}, {}):
+            self.assertEqual(self.request('POST', '/terminal/api/agent/resume', bad)[0], 400, bad)
+        for bad in ({'selector': sel, 'name': 'x' * 81}, {'selector': sel, 'name': 'evil\u202ename'}, {'selector': sel}):
+            self.assertEqual(self.request('POST', '/terminal/api/agent/rename', bad)[0], 400, bad)
+        # Clean up: the conversation and its metadata go; resume then has nothing.
+        self.assertEqual(self.request('POST', '/terminal/api/agent/forget', {'selector': sel})[0], 200)
+        self.assertIsNone(self.hub.store.meta(sel))
+        self.assertTrue(self.hub.store.projects(sel).is_dir() and not any(self.hub.store.projects(sel).iterdir()),
+                        'the folder stays (a sandbox may have it mounted), empty')
+        self.assertEqual(self.request('POST', '/terminal/api/agent/resume', {'selector': sel})[1]['error'], 'no_conversation')
+        self.assertEqual(self.request('POST', '/terminal/api/agent/rename', {'selector': sel, 'name': 'x'})[1]['error'], 'no_agent')
+        self.request('POST', '/terminal/api/agent/forget', {'selector': sel, 'reset': True})
+
+    def test_cleanup_all_stops_agents_and_clears_conversations(self):
+        sel, other = fx.selector(), fx.selector(fx.SECOND)
+        for s in (sel, other):
+            self.request('POST', '/terminal/api/agent/forget', {'selector': s, 'reset': True})
+        self.assertEqual(self.start()[0], 200)
+        self.assertEqual(self.request('POST', '/terminal/api/agent/start', {'selector': other, 'task': {'kind': 'ask', 'text': 'x'}})[0], 200)
+        self.request('POST', '/terminal/api/agent/stop', {'selector': other})
+        self.fake_transcript(other)
+        self.assertEqual(self.request('POST', '/terminal/api/agents/cleanup', {'x': 1})[0], 400)
+        status, result = self.request('POST', '/terminal/api/agents/cleanup', {})
+        self.assertEqual((status, result['stopped'], result['cleared']), (200, 1, 2))
+        self.assertEqual(self.request('GET', '/terminal/api/agents/sandbox')[1]['agents'], [])
+        self.assertEqual(self.request('GET', '/terminal/api/agent/session?' + urlencode(sel))[1]['state'], 'none')
+        self.assertIsNotNone(self.server.manager.get(sel), 'sandboxes (and their shells) stay')
+
+    def test_conversation_is_mounted_and_linked_in_a_docker_sandbox(self):
+        hub = self.hub
+        session = type('S', (), {'id': 'abc123def456', 'sel': fx.selector(), 'agent': None, 'relay': None})()
+        args = hub.run_args_extra(session)
+        projects = hub.store.projects(fx.selector())
+        self.assertIn(f'type=bind,source={projects.absolute()},target=/opt/report-agent/conversation', args)
+        self.assertTrue(session.agent_mounts['conversation'])
+        files, links = cli.ClaudeAdapter().home_files(['s'], conversation=True)
+        self.assertEqual(links['.claude/projects'], '/opt/report-agent/conversation')
+        self.assertNotIn('.claude/projects', cli.ClaudeAdapter().home_files(['s'])[1])
+        hub.session_destroyed(session)
 
     def test_update_claude_runs_the_updater_once_and_reports_versions(self):
         status, result = self.request('POST', '/terminal/api/agent/update', {'cli': 'claude'})

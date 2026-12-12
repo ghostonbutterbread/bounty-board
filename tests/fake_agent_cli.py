@@ -64,6 +64,13 @@ def main():
         print('TASK-MISSING ' + str(error), flush=True)
     for name in ('.claude.json', '.claude/settings.json'):
         print(f'HOMEFILE {name} {os.path.exists(os.path.join(home, name))}', flush=True)
+    # Like Claude Code: a transcript in ~/.claude/projects/<cwd slug>/ (the saved conversation folder).
+    projects = os.path.join(home, '.claude/projects')
+    if os.path.isdir(projects):
+        os.makedirs(os.path.join(projects, '-report'), exist_ok=True)
+        with open(os.path.join(projects, '-report', f'fake-{os.getpid()}.jsonl'), 'a', encoding='utf-8') as stream:
+            stream.write(json.dumps({'argv': sys.argv[1:]}) + '\n')
+        print('TRANSCRIPT saved', flush=True)
     if os.environ.get('FAKE_CLI_NO_MODEL') != '1':
         try:
             reply = model_request()

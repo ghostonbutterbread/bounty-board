@@ -106,6 +106,121 @@ def policy_bytes(permissions):
 PERMISSION_RANK = {'ask': 0, 'auto': 1, 'bypass': 2}
 
 
+# -- saved conversations ----------------------------------------------------------
+
+NAME_MAX = 80
+
+
+class ConversationStore:
+    """``<state>/report-agent/conversations/<key>/``: one report's agent conversation, kept across sandbox
+    resets and service restarts (Ryu: "upon restart, save agents"). ``projects/`` is mounted read-write
+    into the report's sandbox and Claude Code's ``~/.claude/projects`` links to it, so ``claude --continue``
+    picks the conversation up again. ``meta.json`` stays on the host (never mounted): the report selector,
+    the settings, Ryu's name for it, the task (to render task.md on resume), and ``permissions_used``, the
+    loosest mode that ever ran in this conversation (a later stricter run must start over: a bypass run
+    could have planted memory files that a stricter run would load)."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+
+    def prepare(self):
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+
+    @staticmethod
+    def key(sel):
+        raw = json.dumps([sel['family'], sel['program'], sel['lane'], sel['path']]).encode()
+        return hashlib.sha256(raw).hexdigest()[:24]
+
+    def folder(self, sel):
+        return self.root / self.key(sel)
+
+    def projects(self, sel, create=False):
+        path = self.folder(sel) / 'projects'
+        if create:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(path.parent, 0o700)
+        return path
+
+    @staticmethod
+    def _read(path):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return None
+        try:
+            with os.fdopen(fd, 'rb') as stream:
+                data = json.loads(stream.read(256 * 1024).decode('utf-8'))
+        except (OSError, ValueError, UnicodeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def meta(self, sel):
+        return self._read(self.folder(sel) / 'meta.json')
+
+    def save(self, sel, **changes):
+        folder = self.folder(sel)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        now = int(time.time())
+        meta = {**(self.meta(sel) or {'selector': dict(sel), 'created': now}), **changes, 'updated': now}
+        tmp = folder / f'.meta.{secrets.token_hex(6)}.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(meta, stream)
+        os.replace(tmp, folder / 'meta.json')
+        return meta
+
+    def has_conversation(self, sel):
+        """True when Claude Code wrote a transcript (a .jsonl file) in the saved folder."""
+        base = self.projects(sel)
+        try:
+            for folder, _dirs, files in os.walk(base):
+                if any(name.endswith('.jsonl') for name in files):
+                    return True
+        except OSError:
+            pass
+        return False
+
+    def clear(self, sel):
+        """Forget the conversation. The projects folder itself stays (a sandbox may have it mounted: a removed
+        folder would leave the mount on a deleted directory); its contents and the metadata go."""
+        folder = self.folder(sel)
+        projects = folder / 'projects'
+        if projects.is_dir() and not projects.is_symlink():
+            for child in projects.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    try:
+                        child.unlink()
+                    except OSError:
+                        pass
+        try:
+            (folder / 'meta.json').unlink()
+        except OSError:
+            pass
+
+    def entries(self):
+        """[(meta)] for every saved conversation that has metadata."""
+        out = []
+        try:
+            children = sorted(self.root.iterdir())
+        except OSError:
+            return out
+        for child in children:
+            meta = self._read(child / 'meta.json') if child.is_dir() and not child.is_symlink() else None
+            sel = meta.get('selector') if meta else None
+            if isinstance(sel, dict) and all(isinstance(sel.get(k), str) for k in ('family', 'program', 'lane', 'path')):
+                out.append(meta)
+        return out
+
+
+def clean_name(value):
+    if not isinstance(value, str) or len(value) > NAME_MAX or UNSAFE.search(value):
+        raise AgentError(400, 'bad_name', f'A name is plain text of at most {NAME_MAX} characters.')
+    return value.strip()
+
+
 # -- task validation and prompt ---------------------------------------------------
 
 def _text(value, limit, what):
@@ -288,6 +403,9 @@ class DockerExec:
             return False
         return result.returncode == 0
 
+    def conversation(self, hub, session):
+        return getattr(session, 'agent_mounts', {}).get('conversation', False)
+
     def policy_seen(self, session, expected):
         """The sandbox reads exactly the policy the host just wrote (review: a policy folder replaced on the host
         after docker run would leave the bind mount on the old, deleted directory, and Claude Code would start
@@ -361,6 +479,10 @@ class LocalExec:
     def policy_seen(self, session, expected):
         return True  # the test-only local backend has no /etc/claude-code
 
+    def conversation(self, hub, session):
+        sel = getattr(session, 'sel', None)   # no mount here: HOME links straight to the saved folder
+        return str(hub.store.projects(sel, create=True)) if isinstance(sel, dict) else False
+
 
 # -- one agent ---------------------------------------------------------------------
 
@@ -403,6 +525,12 @@ class ReportAgent:
     def _exited(self, code):
         self.exit_code = code
         self.state = 'exited'
+        sel = getattr(self.session, 'sel', None)
+        if isinstance(sel, dict) and not self.restarting:
+            try:
+                self.hub.store.save(sel)   # last active
+            except OSError:
+                pass
 
 
 def none_info():
@@ -434,6 +562,7 @@ class ReportAgentHub:
         self.relay = None
         self.relay_paths = {}
         self.agent_root = Path(state_dir) / 'report-agent'
+        self.store = ConversationStore(self.agent_root / 'conversations')
         # One generated tree of stripped skill copies for every sandbox (skills_tree).
         self.tree = None          # (digest, path, names) of the current tree
         self.tree_refused = None  # digest of a source set over the total cap (not retried until it changes)
@@ -464,6 +593,8 @@ class ReportAgentHub:
         managed.mkdir(parents=True, exist_ok=True)
         for folder in (self.agent_root, managed):
             os.chmod(folder, 0o755)
+        # Saved conversations stay (they are what a restart keeps).
+        self.store.prepare()
         # Copies from an earlier run: their containers were reaped when the service started.
         shutil.rmtree(self.agent_root / 'skills', ignore_errors=True)
         for old in self.agent_root.glob('*skills-tree-*'):
@@ -787,7 +918,13 @@ class ReportAgentHub:
             tree, skills = None, []
         if tree is not None:
             args += ['--mount', f'type=bind,source={tree},target={cli.SKILLS_DIR},readonly']
-        session.agent_mounts = {'clis': mounted, 'skills': skills, 'skills_tree': tree}
+        conversation = False
+        sel = getattr(session, 'sel', None)
+        if isinstance(sel, dict):
+            projects = self.store.projects(sel, create=True)
+            args += ['--mount', f'type=bind,source={projects.absolute()},target={cli.CONVERSATION_DIR}']
+            conversation = True
+        session.agent_mounts = {'clis': mounted, 'skills': skills, 'skills_tree': tree, 'conversation': conversation}
         return args
 
     def open_relay(self, dir_fd, session):
@@ -840,7 +977,14 @@ class ReportAgentHub:
     def info(self, manager, sel):
         session = manager.get(sel)
         agent = session.agent if session is not None else None
-        return agent.info() if agent is not None else none_info()
+        meta = self.store.meta(sel) or {}
+        if agent is not None:
+            return {**agent.info(), 'name': meta.get('name') or ''}
+        out = none_info()
+        if isinstance(meta.get('task'), dict) and meta.get('cli') in cli.REGISTRY and self.store.has_conversation(sel):
+            out['stored'] = {key: meta.get(key) for key in ('cli', 'model', 'effort', 'permissions', 'updated')}
+            out['name'] = meta.get('name') or ''
+        return out
 
     def start(self, manager, body):
         if (not isinstance(body, dict) or not set(body) <= {'selector', 'task', 'cli', 'model', 'permissions', 'effort'}
@@ -868,6 +1012,25 @@ class ReportAgentHub:
         effort = body['effort'] if 'effort' in body else self.selected_effort(cli_id)
         if not spec.valid_effort(effort):
             raise AgentError(400, 'bad_request', 'Unknown reasoning effort for this CLI.')
+        return self._begin(manager, sel, task, cli_id, model, permissions, effort)
+
+    def _mode_check(self, session, sel, permissions):
+        """The loosest mode this report's sandbox (since its last Reset) or saved conversation ever ran in; a
+        stricter run is refused (a looser run can leave processes or files, such as planted memory files, that a
+        stricter run would pick up). Start over (forget with reset) clears both."""
+        used_box = getattr(session, 'permissions_used', cli.DEFAULT_PERMISSIONS) if session is not None else cli.DEFAULT_PERMISSIONS
+        saved = (self.store.meta(sel) or {}).get('permissions_used')
+        used = max(used_box, saved if saved in PERMISSION_RANK else cli.DEFAULT_PERMISSIONS, key=lambda m: PERMISSION_RANK.get(m, 0))
+        if PERMISSION_RANK[permissions] < PERMISSION_RANK.get(used, 0):
+            raise AgentError(409, 'start_over_needed', f'This report\'s agent already ran with '
+                             f'{"permission checks off" if used == "bypass" else "auto mode"}, which can leave processes or '
+                             'files behind in its sandbox or its saved conversation. Use Start over (it resets the sandbox '
+                             'and clears the saved conversation) to run one that asks more.', used=used)
+        return used
+
+    def _begin(self, manager, sel, task, cli_id, model, permissions, effort, *, resume=False, message=cli.INITIAL_PROMPT):
+        """Start the CLI for a report (a new task, or ``resume`` a saved conversation with --continue)."""
+        spec = cli.REGISTRY[cli_id]
         if not spec.sandbox_ready:
             raise AgentError(409, 'cli_not_sandbox_ready', f'{spec.label} needs a sandbox login on Hoster.', reason=spec.reason)
         real, problem = self.cli_available(cli_id)
@@ -878,6 +1041,7 @@ class ReportAgentHub:
             raise AgentError(409, 'login_missing', terminal_relay.TOKEN_REASONS.get(reason, 'No login.'), reason=reason)
         mount = sb.resolve_mount(self.root, sel)
         inner = self._report_inside(mount, sel)
+        self._mode_check(manager.get(sel), sel, permissions)   # before a sandbox is made for nothing
         session = manager.attach(sel, None)  # create or resume the sandbox (no shell viewer needed)
         with session.lock:
             if session.closed:
@@ -885,12 +1049,7 @@ class ReportAgentHub:
             current = session.agent
             if current is not None and current.live():
                 raise AgentError(409, 'agent_running', 'An agent is already running for this report.', agent=current.info())
-            used = getattr(session, 'permissions_used', cli.DEFAULT_PERMISSIONS)
-            if PERMISSION_RANK[permissions] < PERMISSION_RANK.get(used, 0):
-                raise AgentError(409, 'sandbox_reset_needed', f'This sandbox already ran an agent with '
-                                 f'{"permission checks off" if used == "bypass" else "auto mode"}, which can leave '
-                                 'processes or files behind. Reset the sandbox (Reset in the terminal drawer) to start one '
-                                 'that asks first.', used=used)
+            used = self._mode_check(session, sel, permissions)
             if session.paused:
                 manager._resume_locked(session)
             if current is not None:
@@ -908,7 +1067,9 @@ class ReportAgentHub:
             session.permissions_used = max(used, permissions, key=lambda mode: PERMISSION_RANK.get(mode, 0))
             session.left_at = manager.clock()  # removal counts from now, not from an old shell viewer
             try:
-                self._launch(manager, session, agent, spec, real, model, task, inner)
+                self._launch(manager, session, agent, spec, real, model, task, inner, resume=resume, message=message)
+                self.store.save(sel, task=task, cli=cli_id, model=model, effort=effort, permissions=permissions,
+                                permissions_used=session.permissions_used)
             except BaseException:
                 if session.agent is agent:
                     session.agent = None
@@ -954,12 +1115,7 @@ class ReportAgentHub:
         with session.lock:
             if session.closed or session.agent is not agent:
                 raise AgentError(409, 'sandbox_busy', 'The agent changed meanwhile. Try again.')
-            used = getattr(session, 'permissions_used', cli.DEFAULT_PERMISSIONS)
-            if PERMISSION_RANK[permissions] < PERMISSION_RANK.get(used, 0):
-                raise AgentError(409, 'sandbox_reset_needed', f'This sandbox already ran an agent with '
-                                 f'{"permission checks off" if used == "bypass" else "auto mode"}, which can leave '
-                                 'processes or files behind. Reset the sandbox (Reset in the terminal drawer) to switch '
-                                 'to a mode that asks more. A reset starts a new conversation.', used=used)
+            used = self._mode_check(session, sel, permissions)
             if session.paused:
                 manager._resume_locked(session)
             agent.restarting = True
@@ -977,6 +1133,7 @@ class ReportAgentHub:
                            'anything new: reply in one short line and wait for his next message.')
             try:
                 self._launch(manager, session, fresh, spec, real, model, fresh.task, inner, resume=True, message=message)
+                self.store.save(sel, model=model, effort=effort, permissions=permissions, permissions_used=session.permissions_used)
             except BaseException:
                 if session.agent is fresh:
                     session.agent = None
@@ -985,6 +1142,119 @@ class ReportAgentHub:
                 raise
         self.log(f'agent reconfigured: {agent.model}/{agent.effort}/{agent.permissions} -> {model}/{effort}/{permissions}')
         return fresh.info()
+
+    def resume(self, manager, body):
+        """POST /api/agent/resume {selector, model?, effort?, permissions?}: start this report's saved
+        conversation again (``claude --continue`` in its sandbox, a new one after a restart), with its saved
+        settings or the ones given."""
+        if (not isinstance(body, dict) or 'selector' not in body
+                or not set(body) <= {'selector', 'model', 'effort', 'permissions'}):
+            raise AgentError(400, 'bad_request', 'Send selector (model, effort and permissions are optional).')
+        sel = sb.clean_selector(body['selector'])
+        if not self.enabled:
+            raise AgentError(409, 'report_agent_disabled', 'The report agent is off (start the terminal service with --report-agent).')
+        meta = self.store.meta(sel) or {}
+        if meta.get('cli') not in cli.REGISTRY or not isinstance(meta.get('task'), dict) or not self.store.has_conversation(sel):
+            raise AgentError(409, 'no_conversation', 'This report has no saved agent conversation. Start a new agent.')
+        try:
+            task = validate_task(meta['task'])
+        except AgentError:
+            raise AgentError(409, 'no_conversation', 'The saved conversation cannot be resumed. Start a new agent.') from None
+        cli_id = meta['cli']
+        spec = cli.REGISTRY[cli_id]
+        model = body.get('model', meta.get('model'))
+        effort = body.get('effort', meta.get('effort'))
+        permissions = body.get('permissions', meta.get('permissions'))
+        if not spec.valid_model(model):
+            model = spec.default_model if 'model' not in body else None
+        if 'effort' not in body and not spec.valid_effort(effort):
+            effort = spec.default_effort
+        if not spec.valid_model(model):
+            raise AgentError(400, 'bad_request', 'Unknown model for this CLI.')
+        if not spec.valid_effort(effort):
+            raise AgentError(400, 'bad_request', 'Unknown reasoning effort for this CLI.')
+        if not spec.valid_permissions(permissions):
+            raise AgentError(400, 'bad_request', 'Unknown permission mode for this CLI.')
+        message = None
+        if permissions != meta.get('permissions'):
+            label = dict(cli.PERMISSION_MODES)[permissions]
+            message = (f'Ryu resumed this session with the permission mode "{label}". {PERMISSION_TEXT[permissions][0]} '
+                       f'{PERMISSION_TEXT[permissions][1]} The rules in {cli.TASK_FILE} are updated. Do not start anything '
+                       'new: reply in one short line and wait for his next message.')
+        info = self._begin(manager, sel, task, cli_id, model, permissions, effort, resume=True, message=message)
+        self.log('agent conversation resumed')
+        return info
+
+    def rename(self, manager, body):
+        """POST /api/agent/rename {selector, name}: Ryu's name for this report's agent ('' clears it)."""
+        if not isinstance(body, dict) or set(body) != {'selector', 'name'}:
+            raise AgentError(400, 'bad_request', 'Send selector and name.')
+        sel = sb.clean_selector(body['selector'])
+        name = clean_name(body['name'])
+        session = manager.get(sel)
+        if (session is None or session.agent is None) and self.store.meta(sel) is None:
+            raise AgentError(409, 'no_agent', 'This report has no agent to name.')
+        self.store.save(sel, name=name)
+        return {'name': name}
+
+    def forget(self, manager, body):
+        """POST /api/agent/forget {selector, reset?}: stop this report's agent and clear its saved conversation
+        ("Clean up"); with reset, also recreate the sandbox ("Start over": clears every trace of a looser run)."""
+        if not isinstance(body, dict) or not {'selector'} <= set(body) <= {'selector', 'reset'} or not isinstance(body.get('reset', False), bool):
+            raise AgentError(400, 'bad_request', 'Send selector (and optionally reset).')
+        sel = sb.clean_selector(body['selector'])
+        self.stop(manager, {'selector': sel})
+        self.store.clear(sel)
+        if body.get('reset') and manager.get(sel) is not None:
+            manager.reset(sel)
+        self.log('agent conversation cleared' + (' and sandbox reset' if body.get('reset') else ''))
+        return none_info()
+
+    def cleanup_all(self, manager, body):
+        """POST /api/agents/cleanup {}: stop every report agent and clear every saved conversation (Settings,
+        Agents page). Sandboxes and their shells stay."""
+        if body != {}:
+            raise AgentError(400, 'bad_request', 'Send an empty object.')
+        with manager.lock:
+            sessions = [s for s in manager.sessions.values() if not s.closed and s.agent is not None]
+        for session in sessions:
+            self.stop(manager, {'selector': session.sel})
+        metas = self.store.entries()
+        for meta in metas:
+            self.store.clear(meta['selector'])
+        self.log(f'agents cleaned up: {len(sessions)} stopped, {len(metas)} conversations cleared')
+        return {'stopped': len(sessions), 'cleared': len(metas)}
+
+    def sandbox_agents(self, manager):
+        """GET /api/agents/sandbox: every report agent of this service (running, waiting, exited) and every saved
+        conversation (``state: "stopped"``: e.g. after a restart), newest first."""
+        items = {}
+        with manager.lock:
+            sessions = [s for s in manager.sessions.values() if not s.closed]
+        for session in sessions:
+            agent = session.agent
+            if agent is None or not isinstance(getattr(session, 'sel', None), dict):
+                continue
+            items[self.store.key(session.sel)] = {'selector': dict(session.sel), **agent.info(),
+                                                  'sandbox': 'paused' if session.paused else 'running'}
+        for meta in self.store.entries():
+            sel = meta['selector']
+            key = self.store.key(sel)
+            saved = self.store.has_conversation(sel)
+            if key in items:
+                items[key].update(name=meta.get('name') or '', updated=meta.get('updated'), saved=saved)
+            elif isinstance(meta.get('task'), dict) and saved:
+                items[key] = {'selector': {k: sel[k] for k in ('family', 'program', 'lane', 'path')}, 'state': 'stopped',
+                              'cli': meta.get('cli'), 'model': meta.get('model'), 'effort': meta.get('effort'),
+                              'permissions': meta.get('permissions'), 'started': None, 'viewers': 0, 'exit_code': None,
+                              'name': meta.get('name') or '', 'updated': meta.get('updated'), 'saved': True,
+                              'sandbox': 'running' if manager.get(sel) is not None else 'none'}
+        rank = {'working': 0, 'starting': 0, 'waiting': 1, 'exited': 2, 'stopped': 3}
+        out = sorted(items.values(), key=lambda i: (rank.get(i['state'], 4), -(i.get('updated') or i.get('started') or 0)))
+        for item in out:
+            item.setdefault('name', '')
+            item.setdefault('saved', False)
+        return {'enabled': self.enabled, 'agents': out}
 
     @staticmethod
     def _report_inside(mount, sel):
@@ -1001,7 +1271,7 @@ class ReportAgentHub:
         executor.raise_memory(session)
         version = os.path.basename(real) if re.fullmatch(r'\d+\.\d+\.\d+', os.path.basename(real)) else None
         files, links = spec.adapter.home_files(getattr(session, 'agent_mounts', {}).get('skills', sorted(self.skills)),
-                                               version=version)
+                                               version=version, conversation=executor.conversation(self, session))
         prompt = render_prompt(self.template, inner, task, agent.permissions)
         executor.write_home(session, home_archive(files, links, prompt))
         if spec.id == 'claude':
@@ -1030,13 +1300,17 @@ class ReportAgentHub:
             return 200, self.config_payload()
         if path == '/api/agent/session':
             return 200, self.info(manager, selector())
+        if path == '/api/agents/sandbox':
+            return 200, self.sandbox_agents(manager)
         return None
 
     def handle_post(self, manager, path, body):
         routes = {'/api/agent/config': lambda: self.set_config(body), '/api/agent/start': lambda: self.start(manager, body),
                   '/api/agent/stop': lambda: self.stop(manager, body), '/api/agent/login': lambda: self.save_login(body),
                   '/api/agent/logout': lambda: self.remove_login(body), '/api/agent/update': lambda: self.update_cli(body),
-                  '/api/agent/reconfigure': lambda: self.reconfigure(manager, body)}
+                  '/api/agent/reconfigure': lambda: self.reconfigure(manager, body),
+                  '/api/agent/resume': lambda: self.resume(manager, body), '/api/agent/rename': lambda: self.rename(manager, body),
+                  '/api/agent/forget': lambda: self.forget(manager, body), '/api/agents/cleanup': lambda: self.cleanup_all(manager, body)}
         if path not in routes:
             return None
         try:

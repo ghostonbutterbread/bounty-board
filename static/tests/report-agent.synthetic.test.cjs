@@ -836,3 +836,98 @@ test('live settings: model, reasoning and mode chips restart the running agent w
     assert.deepEqual(page.errors,[]);
   });
 });
+
+// -- Agents page and saved conversations (Ryu, 2026-12-11) --------------------------------------------
+test('agents page: rename, stop, saved conversation, resume, open, clean up; Herdr names; popover resume; Settings clean up all',{timeout:300000},async()=>{
+  await withFixture('',async({base,newPage})=>{
+    const page=await newPage();
+    await openReport(page,base);
+    const button=agentButton(page);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    await barToTop(page);
+    await button.click();
+    const pop=popover(page);
+    await pop.locator('textarea[name="agent-ask"]').fill('Hi');
+    await pop.locator('[data-agent-action="start"]').click();
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
+    await waitTab(page,'agent',/TRANSCRIPT saved/,'the transcript in the saved folder');
+    // The Agents page from the sidebar.
+    await page.locator('a[data-view="agents"]').first().click();
+    const row=page.locator('[data-ag-sandbox] .ag-row').first();
+    await row.waitFor({timeout:15000});
+    assert.equal(await page.locator('#breadcrumb').textContent(),'Agents');
+    assert.match(await row.locator('.ag-sub').textContent(),/synthetic-term \/ web \/ D1-sqli-login\/example-com-sqli-D1\.md/);
+    assert.match(await row.locator('.ra-pill').textContent(),/Working|Waiting for you|Starting/);
+    assert.equal(await row.locator('select[name="ag-model"]').inputValue(),'claude-opus-5-5');
+    // Rename it.
+    await row.locator('[data-ag-rename]').click();
+    await row.locator('.ag-name-input').fill('SQLi helper');
+    await row.locator('.ag-name-input').press('Enter');
+    await page.waitForFunction(()=>document.querySelector('[data-ag-sandbox] .ag-title')?.textContent==='SQLi helper',null,{timeout:15000});
+    // Herdr agents: listed, named in the Board, never stopped from here.
+    const herdr=page.locator('[data-ag-herdr] .ag-row');
+    await herdr.first().waitFor({timeout:15000});
+    assert.equal(await herdr.count(),4);
+    assert.equal(await page.locator('[data-ag-herdr] [data-ag-clean], [data-ag-herdr] [data-ag-stop]').count(),0,'no stop or clean up for real Hoster sessions');
+    const recon=page.locator('[data-ag-herdr-row="term_a1"]');
+    await recon.locator('[data-ag-rename]').click();
+    await recon.locator('.ag-name-input').fill('Recon lead');
+    await recon.locator('[data-ag-name-save]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-ag-herdr-row="term_a1"] .ag-title')?.textContent==='Recon lead',null,{timeout:15000});
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(200);await dismissToasts(page);await shot(page,`agents-page-${t}`,page.locator('#agents-host'));}
+    await theme(page,'light');
+    // Stop: the conversation is kept ("Stopped" with Resume), as after a service restart.
+    await row.locator('[data-ag-stop]').click();
+    await page.locator('dialog[open]').getByRole('button',{name:'Stop agent'}).click();
+    await page.locator('[data-ag-sandbox] .ag-row[data-ag-state="stopped"]').waitFor({timeout:15000});
+    // Resume with another model from the page.
+    const stopped=page.locator('[data-ag-sandbox] .ag-row').first();
+    await stopped.locator('select[name="ag-model"]').selectOption('claude-opus-5');
+    await stopped.locator('[data-ag-resume]').click();
+    await page.locator('[data-ag-sandbox] .ag-row[data-ag-state="working"], [data-ag-sandbox] .ag-row[data-ag-state="waiting"]').waitFor({timeout:20000});
+    // Open: the report, on its Agent tab, named.
+    await page.locator('[data-ag-sandbox] [data-ag-open]').first().click();
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:20000});
+    assert.equal(await page.locator('[data-term-tab-select="agent"]').textContent(),'Agent · SQLi helper');
+    const text=await waitTab(page,'agent',/ARGV \["--continue", ?"--model", ?"claude-opus-5"/,'resumed with --continue');
+    assert.doesNotMatch(text,/"--", ?"Read/,'no new task message on resume');
+    // Popover: stop, then the saved conversation offers Resume.
+    await button.click();
+    await pop.locator('[data-agent-action="stop"]').click();
+    await page.locator('dialog[open]').getByRole('button',{name:'Stop agent'}).click();
+    await page.waitForFunction(()=>window.BoardReportAgent.session.stored,null,{timeout:20000});
+    if(await pop.count()===0)await button.click();
+    const saved=pop.locator('[data-agent-saved]');
+    await saved.waitFor({timeout:15000});
+    assert.match(await saved.locator('h3').textContent(),/Saved conversation: SQLi helper/);
+    assert.equal(await saved.locator('select[name="resume-model"]').inputValue(),'claude-opus-5');
+    await insideViewport(page,pop,'popover with a saved conversation');
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`saved-conversation-${t}`,pop);}
+    await theme(page,'light');
+    await saved.locator('[data-agent-action="resume"]').click();
+    await page.waitForFunction(()=>['working','waiting','starting'].includes(window.BoardReportAgent.session.state),null,{timeout:20000});
+    // Clean up from the Agents page: gone, and nothing to resume.
+    await page.locator('a[data-view="agents"]').first().click();
+    await page.locator('[data-ag-sandbox] [data-ag-clean]').first().waitFor({timeout:15000});
+    await page.locator('[data-ag-sandbox] [data-ag-clean]').first().click();
+    await page.locator('dialog[open]').getByRole('button',{name:'Clean up'}).click();
+    await page.locator('[data-ag-empty]').waitFor({timeout:20000});
+    // Settings: Clean up all (start one again first).
+    await openReport(page,base);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    await barToTop(page);
+    await button.click();
+    assert.equal(await pop.locator('[data-agent-saved]').count(),0,'nothing saved after Clean up');
+    await pop.locator('textarea[name="agent-ask"]').fill('Again');
+    await pop.locator('[data-agent-action="start"]').click();
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
+    await page.goto(`${base}/#/settings`);
+    const all=page.locator('[data-agent-cleanup-all]');
+    await all.waitFor({timeout:15000});
+    await dismissToasts(page);
+    await all.click();
+    await page.locator('dialog[open]').getByRole('button',{name:'Clean up all'}).click();
+    await page.locator('#toasts .toast').filter({hasText:/1 stopped, 1 saved conversations cleared/}).waitFor({timeout:15000});
+    assert.deepEqual(page.errors,[]);
+  });
+});

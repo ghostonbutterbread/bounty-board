@@ -118,7 +118,7 @@ class ConnectTests(unittest.TestCase):
                                  'w1:p7': 'lane', 'w1:p8': 'program', 'w1:p9': 'lane'})
         first = items[0]
         self.assertEqual(set(first), {'pane_id', 'terminal_id', 'session_ref', 'agent', 'status', 'cwd_relative', 'title',
-                                      'state_change_seq', 'match', 'author_match', 'unsafe_chars', 'connected'})
+                                      'state_change_seq', 'match', 'author_match', 'label', 'unsafe_chars', 'connected'})
         self.assertEqual(first['cwd_relative'], f'{fx.FAMILY}/{fx.PROGRAM}/{fx.LANE}')  # foreground_cwd wins over cwd
         self.assertEqual(items[3]['session_ref'], '/home/u/.omp/sessions/b.jsonl')
         evil = [i for i in items if i['pane_id'] == 'w1:p7'][0]
@@ -200,6 +200,27 @@ class ConnectTests(unittest.TestCase):
             self.assertIsNone(self.get(fx.selector(fx.NAVIGATION))[1]['author'])
         finally:
             ledger_path.write_text(original)
+
+    def test_herdr_agents_can_be_named_in_the_board(self):
+        labels = self.base / 'labels.json'
+        hub = tc.ConnectHub(enabled=True, root=self.root, herdr=self.hub.herdr, labels_path=labels)
+        self.assertEqual(hub.set_label({'terminal_id': 'term_a1', 'name': ' Recon lead '}), {'terminal_id': 'term_a1', 'name': 'Recon lead'})
+        self.assertEqual(oct(os.stat(labels).st_mode & 0o777), '0o600')
+        items = {i['terminal_id']: i for i in hub.items()}
+        self.assertEqual((items['term_a1']['label'], items['term_b2']['label']), ('Recon lead', ''))
+        again = tc.ConnectHub(enabled=True, root=self.root, herdr=self.hub.herdr, labels_path=labels)
+        self.assertEqual(again.labels, {'term_a1': 'Recon lead'}, 'kept across a restart')
+        self.assertEqual(again.set_label({'terminal_id': 'term_a1', 'name': ''})['name'], '')
+        self.assertEqual(again.labels, {})
+        for bad in ({'terminal_id': '../x', 'name': 'a'}, {'terminal_id': 'term_a1', 'name': 'x' * 81},
+                    {'terminal_id': 'term_a1', 'name': 'a\u202eb'}, {'terminal_id': 'term_a1'}):
+            with self.assertRaises(tc.ConnectError):
+                again.set_label(bad)
+        status, payload = again.handle_post('/api/agents/label', {'terminal_id': 'term_a1', 'name': 'x'})
+        self.assertEqual(status, 200)
+        self.assertIsNone(again.handle_post('/api/other', {}))
+        with self.assertRaises(tc.ConnectError):
+            tc.ConnectHub(enabled=True, root=self.root, herdr=self.hub.herdr).set_label({'terminal_id': 'term_a1', 'name': 'x'})
 
     def test_active_all_and_paths_outside_the_root(self):
         status, payload = self.get({'all': '1'})
