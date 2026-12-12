@@ -815,12 +815,13 @@ test('live settings: model, reasoning and mode chips restart the running agent w
     assert.equal(await page.locator('#term-drawer select[name="drawer-live-permissions"]').getAttribute('data-mode'),'bypass');
     // Back to a stricter mode needs a Reset: refused, chip back to the running mode.
     await page.locator('#term-drawer select[name="drawer-live-permissions"]').selectOption('ask');
-    await page.locator('#toasts .toast').filter({hasText:/Reset the sandbox/}).waitFor({timeout:15000});
+    await page.locator('#toasts .toast').filter({hasText:/Start over/}).waitFor({timeout:15000});
     assert.equal(await page.locator('#term-drawer select[name="drawer-live-permissions"]').inputValue(),'bypass');
-    // The popover shows the same chips.
+    // The popover shows the same chips, and Start over for a running agent.
     await button.click();
     await pop.locator('[data-agent-live-controls="pop"] select[name="pop-live-model"]').waitFor();
     assert.equal(await pop.locator('select[name="pop-live-model"]').inputValue(),'claude-opus-5');
+    assert.equal(await pop.locator('.ra-live [data-agent-action="start-over"]').count(),1);
     await page.keyboard.press('Escape');
     // Copy: Claude Code's full-screen view copies with OSC 52 after the user's selection; a write long after
     // the user's last action is ignored.

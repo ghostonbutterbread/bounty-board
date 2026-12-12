@@ -339,7 +339,7 @@
       h('div', {className: 'ra-live-row'}, liveControls('pop')),
       bits.length ? h('p', {className: 'ra-sub', text: bits.join(' · ')}) : null,
       live ? h('p', {className: 'hint ra-copy', dataset: {agentModeCopy: session.permissions || 'ask'}, text: PERM_COPY[session.permissions] || PERM_COPY.ask}) : null,
-      h('div', {className: 'ra-actions'}, stop, openTab));
+      h('div', {className: 'ra-actions'}, stop, startOverButton(() => closePopover()), openTab));
   }
 
   function startForm() {
