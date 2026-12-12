@@ -1,11 +1,12 @@
 """Disposable synthetic backend for the Recent actions / report N/A browser tests.
 
-Usage: recent_actions_fixture.py <base> [writer|readonly|nostate]
+Usage: recent_actions_fixture.py <base> [writer|readonly|nostate][-live]
 Creates synthetic programs in the current BBH packet shape
 (reports/<FID>-<slug>/EVIDENCE.md, the submission report, _meta/), one legacy
 report (reports/findings/<bucket>/<FID> - <title>.md), unmapped files and
 generated navigation, plus the fake BBH writer from test_ledger_actions unless
 readonly. nostate runs with the writer but without a Board state directory.
+A -live suffix turns on live editing (the report editor's live branch).
 Prints the port. Synthetic data only.
 """
 import json
@@ -19,6 +20,8 @@ from test_ledger_actions import FAKE_WRITER
 
 base = Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else 'writer'
+live = mode.endswith('-live')
+mode = mode.removesuffix('-live')
 root = base / 'data'
 NAV = '<!-- generated: bounty-core-report-navigation -->\n# Active\n'
 
@@ -90,6 +93,7 @@ if mode != 'readonly':
     os.environ['FAKE_HELP'] = ('--edit-finding --patch-file --root --family --lane --from-file --set-submission '
                                '--submission-state --submission-result --submission-report --delete-finding --actor')
 server = app.make_server(root, port=0, writer=writer, accept_uncoordinated_writes=writer is not None,
-                         state_dir=None if mode == 'nostate' else base / 'state', user_config=base / 'config' / 'user.conf')
+                         state_dir=None if mode == 'nostate' else base / 'state', user_config=base / 'config' / 'user.conf',
+                         live_edit_dir=base / 'live' if live else None)
 print(server.server_port, flush=True)
 server.serve_forever()

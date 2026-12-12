@@ -244,7 +244,7 @@ def reports(lane, warnings, findings=None, report_autosave=False):
     import os
     from report_publisher import generated_navigation
     from report_evidence import is_evidence, recorded_paths, reports_relative
-    from report_packets import counts_for_time, packet_folder, plan
+    from report_packets import counts_for_time, map_finding, packet_folder, plan, unique_fids
     base = lane / 'reports'
     if not base.exists():
         warnings.append('reports_missing')
@@ -296,6 +296,13 @@ def reports(lane, warnings, findings=None, report_autosave=False):
             return False
     packets = plan([(rel, modified) for rel, _, _, modified in found], findings, lane, other, evidence,
                    is_navigation=navigation_page)
+    # The finding each report belongs to (finding_fid, finding_match): the
+    # same rule as Recent and Submissions (report_packets.map_finding), so the
+    # report editor's finding bar acts on the finding those views show.
+    unique = unique_fids(findings) if findings is not None else {}
+    def packet_finding(main_rel):
+        found = packets.mains.get(main_rel, {}).get('finding') if findings is not None else None
+        return {'finding_fid': found[0], 'finding_match': found[1]} if found and found[0] else {'finding_fid': None, 'finding_match': None}
     for rel, name, file, modified in found:
         owned = ownership.get(rel, [])
         packet_file = packets.files.get(rel)
@@ -303,7 +310,7 @@ def reports(lane, warnings, findings=None, report_autosave=False):
             items.append({'path': rel, 'name': name, 'kind': 'packet_file', 'owner_fids': owned,
                           'modified': modified, 'packet': packet_file['packet'], 'packet_main': packet_file['main'],
                           'packet_group': packet_file['group'], 'editable': bool(report_autosave),
-                          'collaboration_editable': True})
+                          'collaboration_editable': True, **packet_finding(packet_file['main'])})
             continue
         try:
             text = read_file(lane, 'reports/' + rel).decode('utf-8')
@@ -331,6 +338,13 @@ def reports(lane, warnings, findings=None, report_autosave=False):
         item = {'path': rel, 'name': name, 'kind': kind, 'owner_fids': fids, 'modified': modified,
                 'editable': bool(report_autosave and text is not None and not navigation),
                 'collaboration_editable': bool(text is not None and not navigation)}
+        if navigation or findings is None:
+            item.update(finding_fid=None, finding_match=None)
+        elif main is not None:
+            item.update(packet_finding(rel))
+        else:
+            fid, match = map_finding(rel, owned, [], unique)
+            item.update(finding_fid=fid, finding_match=match)
         if main is not None and not navigation:
             item.update({'packet': main['packet'], 'packet_main': rel, 'modified': main['modified'],
                          'file_modified': modified, 'updated_file': main['updated_file'],

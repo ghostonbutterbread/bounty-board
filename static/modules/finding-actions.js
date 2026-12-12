@@ -248,6 +248,13 @@
     return runBulk(targets, `Class ${value}`, e => writeField(e, 'class', value), {undo: fieldUndo('class', value),
       success: (n, total) => `Class set to ${value} for ${n} of ${countLabel(total)}.`});
   }
+  // Status (the Findings table's Status column; the report finding bar).
+  // Archive is not offered here: Delete (archive) and Restore own it.
+  function changeStatus(entries, value) {
+    const targets = entries.filter(e => e.row.status !== value);
+    return runBulk(targets, `Status ${value}`, e => writeField(e, 'status', value), {undo: fieldUndo('status', value),
+      success: (n, total) => `Status set to ${value} for ${n} of ${countLabel(total)}.`});
+  }
   function changeSubmission(entries, value) {
     const targets = entries.filter(e => { const s = submission(e.row); return s.state !== value.state || (value.result && s.result !== value.result); });
     const label = STATES.find(([v]) => v === value.state)?.[1] || value.state;
@@ -374,6 +381,17 @@
       onPick: option => restore(entries, option.value || null, map)});
   }
 
+  const STATUS_PILL_TONES = {confirmed: 'success', complete: 'success', novel: 'accent', active: 'accent'};
+  function statusPills(trigger, entries, restoreFocus) {
+    const current = entries.every(e => e.row.status === entries[0]?.row.status) ? entries[0]?.row.status : null;
+    const statuses = (metaCap()?.options?.status || []).filter(v => !ARCHIVE_STATUSES.includes(v));
+    pills(trigger, restoreFocus, {label: entries.length > 1 ? `Status for ${countLabel(entries.length)}` : 'Change status', current,
+      groups: [{options: statuses.map(value => ({value, label: value, tone: STATUS_PILL_TONES[value] || 'outline'}))}],
+      note: 'To archive, use Delete in the actions menu.',
+      disabledHint: canEdit('status') ? '' : OFF_HINT,
+      onPick: option => changeStatus(entries, option.value)});
+  }
+
   // ------------------------------------------------------------ report info
   const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   function reportInfo(entry) {
@@ -391,12 +409,17 @@
   }
 
   // ----------------------------------------------------------- context menu
-  function menuItems(entries, origin) {
+  // opts.onReport: opened on the finding's own report (the report finding
+  // bar), so the report links are left out. opts.inline: severity, class and
+  // submission are already buttons beside the menu, so they are left out.
+  // opts.extra: more items after them. opts.refocus: where focus goes after a
+  // picker opened from the menu closes (default: the row).
+  function menuItems(entries, origin, opts = {}) {
     const single = entries.length === 1 ? entries[0] : null;
     const archived = entries.filter(e => isArchived(e.row)), live = entries.filter(e => !isArchived(e.row));
     const items = [];
     const at = () => { const r = origin.getBoundingClientRect(); return pointAnchor(menuPoint.x ?? r.left, menuPoint.y ?? r.bottom); };
-    const refocus = () => focusRow(entries[0]?.key);
+    const refocus = opts.refocus || (() => focusRow(entries[0]?.key));
     if (!writerOn()) items.push({heading: OFF_HINT});
     if (single) {
       const {program, lane, row} = single, info = reportInfo(single);
@@ -405,16 +428,17 @@
       const reportTarget = reportId ? {program: program.id, lane: lane.name, section: 'reports', report: reportId} : null;
       items.push({heading: `${row.id}`},
         {label: 'Open finding', icon: 'bug', onSelect: () => ctx.navigate(findingTarget)},
-        {label: 'Open finding in new tab', icon: 'external-link', onSelect: () => openTab(ctx.hrefFor(findingTarget))},
-        reportTarget ? {label: 'Go to report', icon: 'file-text-o', onSelect: () => ctx.navigate(reportTarget)} : {label: info?.possible ? 'No linked report (see Possible report)' : 'No linked report', icon: 'file-o', disabled: true},
-        {label: 'Open report in new tab', icon: 'external-link', disabled: !reportTarget, onSelect: () => openTab(ctx.hrefFor(reportTarget))},
-        {separator: true});
+        {label: 'Open finding in new tab', icon: 'external-link', onSelect: () => openTab(ctx.hrefFor(findingTarget))});
+      if (!opts.onReport) items.push(reportTarget ? {label: 'Go to report', icon: 'file-text-o', onSelect: () => ctx.navigate(reportTarget)} : {label: info?.possible ? 'No linked report (see Possible report)' : 'No linked report', icon: 'file-o', disabled: true},
+        {label: 'Open report in new tab', icon: 'external-link', disabled: !reportTarget, onSelect: () => openTab(ctx.hrefFor(reportTarget))});
+      items.push({separator: true});
     } else items.push({heading: `${countLabel(entries.length)} selected`});
-    if (live.length) {
+    if (live.length && !opts.inline) {
       items.push({label: 'Change severity…', icon: 'signal', disabled: !canEdit('severity'), onSelect: () => severityPills(at(), live, refocus)},
         {label: 'Change class…', icon: 'tag', disabled: !canEdit('class'), onSelect: () => classDialog(live)},
         {label: 'Submission…', icon: 'paper-plane-o', disabled: !canSubmit(), onSelect: () => submissionPills(at(), live, refocus)});
     }
+    if (live.length && opts.extra?.length) items.push(...opts.extra);
     if (single && !archived.length) {
       const reclassify = ledgerCaps().reclassify || {};
       items.push({label: 'Move to Gadgets…', icon: 'puzzle-piece', disabled: !reclassify.gadgets?.enabled, onSelect: () => LA().openMoveDialog(single, 'gadgets')},
@@ -444,6 +468,14 @@
     ctx.ui.openMenu(anchor, menuItems(entries, node), {label, reanchor: () => null, onClose: () => { anchor.remove(); focusRow(key); }});
     document.querySelector('.menu-popover')?.classList.add('context-menu');
     window.dispatchEvent(new Event('resize')); // re-place within the viewport after the class change
+  }
+
+  // The same menu from a button (the report finding bar's "More actions").
+  function actionsMenu(trigger, entry, {onReport = false, inline = false, extra = [], restoreFocus = null} = {}) {
+    if (!entry) return;
+    menuPoint.x = null; menuPoint.y = null;
+    const refocus = restoreFocus || (() => trigger.isConnected && trigger.focus());
+    ctx.ui.openMenu(trigger, menuItems([entry], trigger, {onReport, inline, extra, refocus}), {label: `Actions for ${entry.row.title || entry.row.id}`, align: 'end', onClose: refocus});
   }
 
   // ---------------------------------------------------------- selection bar
@@ -739,5 +771,5 @@
   // and copyIds are reused by recent-reports.js for mapped report rows.
   window.BoardFindingActions = {selected: () => [...selected], clearSelection, isPlaceholder, SEVERITIES,
     entry: (programId, lane, fid) => ctx ? resolve(keyOf(programId, lane, fid)) : null, keyOf,
-    severityPills, submissionPills, copyIds, submission, canEdit, canSubmit, OFF_HINT};
+    severityPills, submissionPills, statusPills, classDialog, actionsMenu, copyIds, submission, canEdit, canSubmit, isArchived, OFF_HINT};
 })();

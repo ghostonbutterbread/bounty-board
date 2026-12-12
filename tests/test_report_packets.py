@@ -381,6 +381,30 @@ class SearchIndexTests(Base):
     def recent(self, **kw):
         return self.index.recent(limit=200, **kw)
 
+    def test_lane_reports_map_findings_like_recent(self):
+        # The report editor's finding bar (finding_fid on each lane report) acts
+        # on the finding Recent and Submissions show for the same report.
+        warnings = []
+        items = {i['path']: i for i in app.reports(self.lane, warnings, app.ledger(self.lane, warnings))}
+        recent = {i['path']: i for i in self.recent(include_navigation=True)['items']}
+        listed = [p for p, i in items.items() if i['kind'] not in ('packet_file', 'generated_navigation')]
+        self.assertTrue(listed)
+        for path in listed:
+            if path not in recent:
+                continue  # _meta/ files are hidden from Recent
+            want = recent[path].get('finding') or {}
+            self.assertEqual((items[path]['finding_fid'], items[path]['finding_match']), (want.get('fid'), want.get('match')), path)
+        self.assertEqual((items['D15-ssrf/api-target-io-ssrf-D15.md']['finding_fid'], items['D15-ssrf/api-target-io-ssrf-D15.md']['finding_match']), ('D15', 'report_path'))
+        self.assertEqual(items['D19-xss/github-com-stored-xss-D19.md']['finding_fid'], 'D19')
+        self.assertEqual((items['findings/low/D20 - Two folders.md']['finding_fid'], items['findings/low/D20 - Two folders.md']['finding_match']), ('D20', 'legacy'))
+        self.assertIsNone(items['notes.md']['finding_fid'])
+        # A packet file belongs to its main report's finding.
+        for path, (main, _group) in PACKET_FILES.items():
+            self.assertEqual(items[path]['finding_fid'], items[main]['finding_fid'], path)
+        self.assertEqual(items['D15-ssrf/POC.md']['finding_fid'], 'D15')
+        # Without a ledger nothing maps.
+        self.assertTrue(all(i['finding_fid'] is None for i in app.reports(self.lane, [], None)))
+
     def test_recent_one_row_per_packet(self):
         body = self.recent()
         items = {i['path']: i for i in body['items']}
@@ -507,6 +531,8 @@ class ModuleTests(unittest.TestCase):
     def test_both_indexes_use_the_shared_helper(self):
         import search_index
         self.assertIs(search_index.packet_plan, report_packets.plan)
+        # One report -> finding rule for Recent and the lane report list.
+        self.assertIs(search_index.map_finding, report_packets.map_finding)
         self.assertIn('from report_packets import', Path(app.__file__).read_text())
 
 
