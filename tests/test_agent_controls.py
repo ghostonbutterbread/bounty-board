@@ -203,6 +203,46 @@ class ControlsServiceTests(unittest.TestCase):
         self.assertEqual(info['permissions'], 'ask')
         self.assertEqual(self.policy_now(), cli.ClaudeAdapter().managed_settings('ask'))
 
+    def test_reconfigure_restarts_the_running_agent_with_continue(self):
+        """Ryu: change a running agent's model, reasoning or mode in place. The CLI restarts with --continue (same
+        conversation); only a mode change sends a message (the new approval rules)."""
+        sel = fx.selector()
+        self.server.manager.reset(sel) if self.server.manager.get(sel) else None
+        self.assertEqual(self.start()[0], 200)
+        self.argv_of_run()
+        status, info = self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'model': 'claude-opus-5', 'effort': 'low'})
+        self.assertEqual(status, 200, info)
+        self.assertEqual((info['model'], info['effort'], info['permissions'], info['state'] in ('working', 'waiting', 'starting')),
+                         ('claude-opus-5', 'low', 'ask', True))
+        argv, _ = self.argv_of_run()
+        self.assertEqual(argv[:5], ['--continue', '--model', 'claude-opus-5', '--effort', 'low'])
+        self.assertEqual(argv[-1], '{"mcpServers":{}}', 'no new message for a model or reasoning change')
+        self.assertNotIn('--', argv)
+        # A mode change: policy rewritten, the message tells the agent what changed.
+        status, info = self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'permissions': 'auto'})
+        self.assertEqual((status, info['permissions'], info['model']), (200, 'auto', 'claude-opus-5'))
+        argv, out = self.argv_of_run()
+        self.assertEqual(argv[:7], ['--continue', '--model', 'claude-opus-5', '--effort', 'low', '--permission-mode', 'auto'])
+        self.assertIn('permission mode to "Auto mode"', argv[-1])
+        self.assertIn('That is not approval for a live run', argv[-1])
+        self.assertEqual(self.policy_now()['permissions']['defaultMode'], 'auto')
+        self.assertIn('runs in auto mode', ' '.join(out.split()), 'task.md is rendered for the new mode')
+        # Nothing changed: no restart.
+        before = self.server.manager.get(sel).agent
+        self.assertEqual(self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'permissions': 'auto'})[0], 200)
+        self.assertIs(self.server.manager.get(sel).agent, before)
+        # Stricter after auto: Reset first, and nothing is restarted.
+        status, payload = self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'permissions': 'ask'})
+        self.assertEqual((status, payload['error']), (409, 'sandbox_reset_needed'))
+        self.assertIs(self.server.manager.get(sel).agent, before)
+        for bad in ({'selector': sel}, {'selector': sel, 'model': 'Bad Model'}, {'selector': sel, 'effort': 'ultra'},
+                    {'selector': sel, 'permissions': 'yolo'}, {'selector': sel, 'cli': 'codex'}, {'selector': sel, 'model': 'default'}):
+            self.assertEqual(self.request('POST', '/terminal/api/agent/reconfigure', bad)[0], 400, bad)
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        status, payload = self.request('POST', '/terminal/api/agent/reconfigure', {'selector': sel, 'model': 'claude-opus-5-5'})
+        self.assertEqual((status, payload['error']), (409, 'no_agent'))
+        self.server.manager.reset(sel)
+
     def test_update_claude_runs_the_updater_once_and_reports_versions(self):
         status, result = self.request('POST', '/terminal/api/agent/update', {'cli': 'claude'})
         self.assertEqual(status, 200, result)

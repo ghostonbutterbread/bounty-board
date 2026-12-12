@@ -284,8 +284,13 @@
   // paste keys), copy on select, the paste guard on every insertion route, refit
   // on resize and theme changes. The shell tab and every registered tab use it,
   // so the typing filter has exactly one implementation (unsafeText).
+  const OSC52_MAX = 4 * 1024 * 1024;    // base64 characters
+  const OSC52_WINDOW_MS = 3000;          // a clipboard write must follow the user's own action this closely
   function makeTerm(screenEl, {onData, onResize, note: noteFn} = {}) {
+    // macOptionClickForcesSelection: on a Mac, Option+drag selects text even when the program uses the
+    // mouse (Shift+drag elsewhere, xterm's default), like a desktop terminal.
     const t = new window.Terminal({convertEol: false, cursorBlink: true, fontSize: 13, scrollback: 5000, theme: themeColors(),
+      macOptionClickForcesSelection: true,
       fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace'});
     const f = new window.FitAddon.FitAddon();
     t.loadAddon(f);
@@ -300,6 +305,25 @@
     // Copy on select: when a mouse selection (drag, double or triple click) ends.
     let selecting = false;
     screenEl.addEventListener('mousedown', event => { if (event.button === 0) selecting = true; }, {signal});
+    // OSC 52 clipboard writes. Programs that take the mouse (Claude Code's full-screen view) select text
+    // themselves and copy it with OSC 52; without a handler the copy silently went nowhere (Ryu: "copying
+    // from the agent terminal doesn't work"). Accepted only right after Ryu's own mouse or key action in
+    // this terminal, so output (an agent, a page it fetched) cannot set the clipboard by itself; a read
+    // request ("?") is never answered.
+    let userActedAt = -Infinity;
+    const acted = () => { userActedAt = performance.now(); };
+    for (const type of ['mousedown', 'mouseup', 'keydown']) screenEl.addEventListener(type, acted, {capture: true, signal});
+    const osc52 = t.parser?.registerOscHandler?.(52, data => {
+      const at = data.indexOf(';');
+      const payload = at < 0 ? '' : data.slice(at + 1);
+      if (!payload || payload === '?' || payload.length > OSC52_MAX) return true;
+      if (performance.now() - userActedAt > OSC52_WINDOW_MS) { say('A program tried to set the clipboard without your action; ignored.'); return true; }
+      let text = '';
+      try { text = new TextDecoder().decode(Uint8Array.from(atob(payload), c => c.charCodeAt(0))); } catch { return true; }
+      if (text) copyText(text).then(ok => flash(ok ? 'Copied' : 'Copy blocked by the browser', ok ? 'ok' : 'warn'));
+      return true;
+    });
+    if (osc52) signal.addEventListener('abort', () => osc52.dispose());
     const onUp = event => {
       if (!selecting || event.button !== 0) return;
       selecting = false;
@@ -538,7 +562,7 @@
           <span class="term-dock" role="group" aria-label="Terminal position" data-term-dock>${DOCK_BUTTONS.map(([dock, label, svg]) => `<button type="button" class="term-dock-btn" data-dock="${dock}" aria-pressed="false" aria-label="${label}" title="${label}">${svg}</button>`).join('')}<span class="term-dock-sep" aria-hidden="true"></span><button type="button" class="term-dock-btn" data-dock-max aria-pressed="false" aria-label="Maximize" title="Maximize">${MAX_ICON}</button></span>
         </div>
         <div class="term-row term-row-2">
-          <span class="term-sub" data-term-sub><span class="term-meta" data-term-meta></span><span class="term-steps" data-term-steps></span></span>
+          <span class="term-sub" data-term-sub><span class="term-tab-controls" data-term-tab-controls hidden></span><span class="term-meta" data-term-meta></span><span class="term-steps" data-term-steps></span></span>
           <span class="term-actions">
             <button type="button" class="button sm" data-term-reset title="Reset sandbox"><i class="fa fa-undo" aria-hidden="true"></i><span class="term-btn-label">Reset sandbox</span></button>
             <button type="button" class="button sm" data-term-evidence title="Save output as evidence"><i class="fa fa-floppy-o" aria-hidden="true"></i><span class="term-btn-label">Save output as evidence</span></button>
@@ -851,6 +875,10 @@
       if (info.folder) meta.push(`Folder ${info.folder}`);
     }
     drawer.querySelector('[data-term-meta]').textContent = meta.join(' · ');
+    const controls = drawer.querySelector('[data-term-tab-controls]');
+    const wanted = !shell && tab?.controls ? tab.controls : null;
+    if (wanted ? controls.firstChild !== wanted || controls.childNodes.length !== 1 : controls.childNodes.length) controls.replaceChildren(...(wanted ? [wanted] : []));
+    controls.hidden = !wanted;
     const stepsEl = drawer.querySelector('[data-term-steps]');
     stepsEl.hidden = !shell;
     const sub = drawer.querySelector('[data-term-sub]');
@@ -929,7 +957,7 @@
     if (tabs.has(spec.id)) removeTab(spec.id);
     const tab = {id: spec.id, label: String(spec.label || spec.id), title: spec.title ? String(spec.title) : '', heading: spec.heading ? String(spec.heading) : '', closable: !!spec.closable,
       connect: spec.connect, onClose: typeof spec.onClose === 'function' ? spec.onClose : null, handle: null, el: null,
-      status: {state: 'idle', label: 'Not connected', title: ''}, meta: ''};
+      status: {state: 'idle', label: 'Not connected', title: ''}, meta: '', controls: null};
     tabs.set(tab.id, tab);
     notes[tab.id] = '';
     paintTabs();
@@ -981,6 +1009,8 @@
       setStatus(state, label, title) { if (!live()) return; tab.status = {state: String(state), label: String(label ?? state), title: title ? String(title) : ''}; paintTabs(); if (activeTab === tab.id) paint(); },
       note(text) { if (live()) setNote(tab.id, text); },
       setMeta(text) { if (!live()) return; tab.meta = text ? String(text) : ''; if (activeTab === tab.id) paint(); },
+      // Interactive controls in the header next to the meta line while this tab shows (an Element, or null).
+      setControls(node) { if (!live()) return; tab.controls = node instanceof Element ? node : null; if (activeTab === tab.id) paint(); },
       flash,
     };
   }

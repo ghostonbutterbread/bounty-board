@@ -570,6 +570,70 @@ class ReportAgentDockerTests(unittest.TestCase):
             self.upstream.script = []
             self.hub.clis['claude'] = str(FAKE_CLI)
 
+    @unittest.skipUnless(CLAUDE_BIN, 'set BBTERM_CLAUDE_BIN to run the real Claude Code binary against the fake upstream')
+    def test_09_reconfigure_continues_the_conversation_with_the_new_settings(self):
+        """Ryu: change a running agent's model, reasoning or mode in place. The real binary restarts with
+        --continue: its next model request carries the earlier conversation and the new model."""
+        sel = fx.selector(fx.SECOND)
+        self.hub.clis['claude'] = os.path.expanduser(CLAUDE_BIN)
+        evidence = []
+        try:
+            if self.manager.get(sel) is not None:
+                self.manager.reset(sel)   # earlier tests may have used a weaker mode in this sandbox
+            first = len(self.upstream.requests)
+            self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'})
+            session, viewer = self.viewer(sel)
+            viewer.wait_for('FAKE-REPLY-OK', timeout=120)
+            session.agent.pty.detach(viewer)
+            info = self.hub.reconfigure(self.manager, {'selector': sel, 'model': 'claude-opus-5', 'effort': 'low'})
+            self.assertEqual((info['model'], info['effort']), ('claude-opus-5', 'low'))
+            session, viewer = self.viewer(sel)
+            # The continued conversation is on screen: the first turn's message and its reply.
+            self.wait_screen(viewer, r'Read/home/sandbox/\.report-agent/task\.mdandfollowit.*FAKE-REPLY-OK')
+            before = len(self.upstream.requests)
+            time.sleep(3)
+            session.agent.pty.write(b'Second turn MARKER-SECOND.')
+            time.sleep(0.5)
+            session.agent.pty.write(b'\r')
+            deadline = time.time() + 120
+            body = None
+            while time.time() < deadline and body is None:
+                for request in self.upstream.requests[before:]:
+                    if b'MARKER-SECOND' in request['body']:
+                        body = json.loads(request['body'])
+                time.sleep(0.3)
+            self.assertIsNotNone(body, 'no model request for the second turn')
+            self.assertEqual(body['model'], 'claude-opus-5')
+            self.assertIn('Read /home/sandbox/.report-agent/task.md and follow it.', json.dumps(body['messages']),
+                          'the earlier conversation was continued')
+            evidence.append(f'model claude-opus-5, history kept; effort fields in body: '
+                            f'{sorted(k for k in body if "effort" in k or k in ("thinking", "output_config"))}')
+            session.agent.pty.detach(viewer)
+            # Mode change: the policy and the message reach the continued session without a dialog.
+            before = len(self.upstream.requests)
+            info = self.hub.reconfigure(self.manager, {'selector': sel, 'permissions': 'auto'})
+            self.assertEqual(info['permissions'], 'auto')
+            session, viewer = self.viewer(sel)
+            deadline = time.time() + 120
+            while time.time() < deadline and not any(b'permission mode to' in r['body'] for r in self.upstream.requests[before:]):
+                time.sleep(0.3)
+            self.assertTrue(any(b'permission mode to' in r['body'] for r in self.upstream.requests[before:]), 'the mode message reached the model')
+            screen = self.wait_screen(viewer, r'FAKE-REPLY-OK')
+            for dialog in ('Enableautomode', 'Yes,Iaccept', 'trustthisfolder'):
+                self.assertNotIn(dialog, screen)
+            managed = json.loads(self.exec('cat', '/etc/claude-code/managed-settings.json', sel=sel).stdout)
+            self.assertEqual(managed['permissions']['defaultMode'], 'auto')
+            evidence.append('auto: policy rewritten, message reached the model, no dialog')
+            with self.assertRaises(ra.AgentError) as caught:
+                self.hub.reconfigure(self.manager, {'selector': sel, 'permissions': 'ask'})
+            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
+            session.agent.pty.detach(viewer)
+            self.hub.stop(self.manager, {'selector': sel})
+            self.manager.reset(sel)
+            print('RECONFIGURE EVIDENCE', evidence, file=sys.stderr)
+        finally:
+            self.hub.clis['claude'] = str(FAKE_CLI)
+
 
 if __name__ == '__main__':
     unittest.main()

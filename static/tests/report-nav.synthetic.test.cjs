@@ -94,6 +94,12 @@ test('the report bar sticks under the top bar with Terminal, Agent, History and 
       const bar=await rect(page,'#live-report-host .live-bar'), top=await rect(page,'.topbar');
       assert.ok(Math.abs(bar.top-top.bottom)<=1,`${theme}: bar ${JSON.stringify(bar)} sits under the top bar ${JSON.stringify(top)}`);
       assert.deepEqual(await reachable(page,controls),controls.map(()=>'ok'),theme);
+      // In line (Ryu): the view switch is as tall as Terminal, Agent and History and centred with them, and the
+      // formatting toolbar sits right under the bar instead of peeking out from below it.
+      const seg=await rect(page,'#live-report-host .live-views'), term=await rect(page,'#live-report-host [data-term-toggle]'), hist=await rect(page,'#live-report-host [data-live-history]');
+      assert.ok(Math.abs(seg.height-term.height)<=1&&Math.abs(seg.top-term.top)<=1&&Math.abs(hist.top-term.top)<=1,`${theme}: bar controls in line: ${JSON.stringify({seg,term,hist})}`);
+      const toolbar=await rect(page,'#live-report-host .editor-toolbar');
+      assert.ok(Math.abs(toolbar.top-bar.bottom)<=1,`${theme}: toolbar ${JSON.stringify(toolbar)} sticks under the bar ${JSON.stringify(bar)}`);
       assert.notEqual(await page.evaluate(()=>getComputedStyle(document.querySelector('#live-report-host .live-bar')).backgroundColor),'rgba(0, 0, 0, 0)',`${theme}: the bar is opaque`);
       if(theme!=='dusk')await shot(page,`bar-${theme}`);
     }

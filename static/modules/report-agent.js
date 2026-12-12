@@ -318,15 +318,15 @@
 
   function liveSection() {
     const live = running();
-    const bits = [cliLabel(session.cli), session.model ? modelLabel(session.model, session.cli) : null, session.effort ? `${effortLabel(session.effort)} reasoning` : null,
-      PERM_SHORT[session.permissions] || null, session.started ? `started ${ago(session.started)}` : null].filter(Boolean);
+    const bits = [session.started ? `Started ${ago(session.started)}` : null].filter(Boolean);
     if (session.state === 'exited') bits.push(`exit code ${session.exit_code ?? '?'}`);
     const stop = h('button', {type: 'button', className: 'button sm subtle', dataset: {agentAction: 'stop'}, text: live ? 'Stop' : 'Close session',
       title: live ? 'Stop the agent' : 'End the finished session and clear its output', onclick: () => stopAgent(live)});
     const openTab = h('button', {type: 'button', className: 'button sm primary', dataset: {agentAction: 'open'}, onclick: () => { ensureAgentTab(); BT()?.openTab?.('agent'); closePopover(); }},
       icon('terminal'), ' Open Agent tab');
     return h('div', {className: 'ra-live'},
-      h('p', {className: 'ra-sub', text: bits.join(' · ')}),
+      h('div', {className: 'ra-live-row'}, liveControls('pop')),
+      bits.length ? h('p', {className: 'ra-sub', text: bits.join(' · ')}) : null,
       live ? h('p', {className: 'hint ra-copy', dataset: {agentModeCopy: session.permissions || 'ask'}, text: PERM_COPY[session.permissions] || PERM_COPY.ask}) : null,
       h('div', {className: 'ra-actions'}, stop, openTab));
   }
@@ -529,9 +529,9 @@
     if (!T?.registerTab || !sel || T.tabs().includes('agent')) return;
     T.registerTab({id: 'agent', label: 'Agent', title: 'Report agent session (in the sandbox)', connect: connectAgent});
   }
+  // CLI, model, reasoning and mode are the chips (liveControls); the meta line keeps the rest.
   function agentMeta() {
-    const bits = [cliLabel(session.cli), session.model ? modelLabel(session.model, session.cli) : null,
-      session.effort ? `${effortLabel(session.effort)} reasoning` : null, PERM_SHORT[session.permissions] || null].filter(Boolean);
+    const bits = [];
     if (session.viewers > 1) bits.push(`${session.viewers} viewers`);
     if (session.state === 'exited') bits.push(`exit code ${session.exit_code ?? '?'}`);
     return bits.join(' · ');
@@ -541,6 +541,60 @@
     const state = session.state === 'none' ? 'exited' : session.state;
     agentTab.api.setStatus(state, STATE_LABEL[state] || state, state === 'waiting' ? 'The agent is quiet: it is probably waiting for your answer.' : '');
     agentTab.api.setMeta(agentMeta());
+    agentTab.api.setControls?.(hasSession() ? liveControls('drawer') : null);
+  }
+
+  // -- a running agent's model, reasoning and permission mode, changed in place ------------------
+  // Chips in the Agent tab header and the popover's live section (Ryu: "click on those and modify them
+  // right then and there"). A change restarts the CLI with --continue: same sandbox, files and
+  // conversation (POST /api/agent/reconfigure). Claude Code reads its permission policy once, so a mode
+  // can only change this way.
+  let applying = false;
+  function liveControls(where) {
+    const spec = cliOf(session.cli);
+    const wrap = h('span', {className: 'ra-live-controls', dataset: {agentLiveControls: where}},
+      h('span', {className: 'ra-chip-static', text: cliLabel(session.cli) || 'Agent'}));
+    if (!spec || !session.model) return wrap;
+    const locked = applying || !running();
+    const chip = (field, label, values, current, text) => h('select', {name: `${where}-live-${field}`, className: 'ra-chip-select', 'aria-label': label,
+      title: locked ? `${label}: ${text(current)}` : `${label}: pick another to restart the agent with it (it keeps the conversation)`,
+      disabled: locked, dataset: {liveField: field, mode: field === 'permissions' ? current : null},
+      onchange: event => applyLive(field, event.target.value)},
+    values.map(value => h('option', {value, selected: value === current}, text(value))));
+    const models = [...(spec.models || [])];
+    if (!models.includes(session.model)) models.push(session.model);
+    wrap.append(chip('model', 'Model', models, session.model, m => modelLabel(m, session.cli)));
+    if ((spec.efforts || []).length && session.effort) wrap.append(chip('effort', 'Reasoning', spec.efforts, session.effort, e => `${effortLabel(e)} reasoning`));
+    wrap.append(chip('permissions', 'Permissions', spec.permissions || ['ask'], session.permissions || 'ask', m => PERM_SHORT[m] || m));
+    if (applying) wrap.append(h('span', {className: 'hint ra-applying', dataset: {agentApplying: ''}, text: 'Restarting...'}));
+    return wrap;
+  }
+  function paintAgentControls() { paintAgentTab(); paintPopover(); }
+  async function applyLive(field, value) {
+    if (applying || !running()) return;
+    const key = selKey;
+    const label = field === 'model' ? modelLabel(value, session.cli) : field === 'effort' ? `${effortLabel(value)} reasoning` : PERM_SHORT[value] || value;
+    // Ask only when something is lost (a step in progress) or the change is the dangerous mode.
+    if (session.state === 'working' || value === 'bypass') {
+      const lines = ['It restarts and continues the same conversation (claude --continue). Files in the report folder stay.'];
+      if (session.state === 'working') lines.unshift('It is working right now: the current step stops.');
+      if (field === 'permissions') lines.push(PERM_HINT[value]);
+      const ok = await confirmDialog({title: `Switch the agent to ${label}?`, confirm: 'Restart with it', id: 'reconfigure', lines});
+      if (!ok || key !== selKey) { paintAgentControls(); return; }
+    }
+    applying = true; paintAgentControls();
+    try {
+      const info = await api('api/agent/reconfigure', {selector: sel, [field]: value});
+      if (key === selKey) {
+        setSession(info);
+        handles.get('agent')?.reconnect?.();   // attach to the new process (scrollback replays the conversation)
+        window.BoardUI?.toast?.(`Agent restarted: ${label}.`, 'success', {timeout: 3000});
+      }
+    } catch (error) {
+      if (key === selKey) window.BoardUI?.toast?.(`Not changed: ${error.message}`, 'warning', {timeout: 8000});
+    }
+    applying = false;
+    if (key === selKey) { paintAgentControls(); schedulePoll(1000); }
   }
   const wsUrl = q => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}ws?${q}`;
 
@@ -578,6 +632,8 @@
     open();
     const handle = {
       dispose() { closed = true; clearTimeout(timer); const old = ws; ws = null; try { old?.close(); } catch {} made.dispose(); if (handles.get(id) === handle) handles.delete(id); handlers.disposed?.(); },
+      // Attach again at once (the agent process was replaced by reconfigure).
+      reconnect() { if (closed) return; clearTimeout(timer); const old = ws; ws = null; try { old?.close(); } catch {} retry = 0; failed = false; open(); },
       focus() { made.term.focus(); },
       refit: made.refit,
       term: made.term,
@@ -595,7 +651,7 @@
       message(message) {
         if (message.type === 'hello') { mine.connected = true; if (message.agent && key === selKey) setSession(message.agent); paintAgentTab(); }
         else if (message.type === 'viewers') { if (key === selKey) setSession({...session, viewers: message.count}); }
-        else if (message.type === 'exit') { exited = true; if (key === selKey) setSession({...session, state: 'exited', exit_code: message.code}); paintAgentTab(); }
+        else if (message.type === 'exit') { if (applying) return; exited = true; if (key === selKey) setSession({...session, state: 'exited', exit_code: message.code}); paintAgentTab(); }
         else if (message.type === 'error' && message.code === 'no_agent') { tabApi.note('No agent is running for this report. Start one from the Agent button.'); }
       },
       // Output while the button says waiting: check the session soon instead of
