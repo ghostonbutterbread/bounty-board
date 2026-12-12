@@ -68,6 +68,7 @@
     if(target.view==='recon')return reconRoute(target.query);
     if(target.view==='primitives')return primitivesRoute(target.query);
     if(target.view==='settings')return '#/settings';
+    if(target.view==='agents')return '#/agents';
     const program=target.program==null ? state.program : String(target.program);
     if(!program)return '#/programs';
     const lane=target.lane!=null ? String(target.lane) : program===state.program ? state.lane : String((list(programs().find(p=>String(p.id)===program)?.lanes)||[])[0]?.name ?? '');
@@ -484,7 +485,7 @@
   // the Recent filters without a render, so they are also refreshed just before
   // the pointer or keyboard can use them (hover status, middle-click, menu).
   function syncNavLinks() {
-    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='primitives' ? primitivesRoute(state.primitivesQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : '#/dashboard'));
+    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='primitives' ? primitivesRoute(state.primitivesQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : b.dataset.view==='agents' ? '#/agents' : '#/dashboard'));
   }
   for(const type of ['pointerover','pointerdown','focusin','contextmenu'])document.querySelector('.sidebar .nav')?.addEventListener(type,syncNavLinks,true);
   document.querySelectorAll('[data-view]').forEach(link => link.addEventListener('click', event => {if(!plainClick(event))return;event.preventDefault();state.view=link.dataset.view;state.routeNotice='';routePush=true;render();}));
@@ -1940,7 +1941,7 @@
   function pageTitle() {
     if(state.loading)return 'Bounty Board';
     if(state.error)return 'Workspace unavailable · Bounty Board';
-    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Gadgets',settings:'Settings'};
+    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Gadgets',agents:'Agents',settings:'Settings'};
     if(views[state.view])return `${views[state.view]} · Bounty Board`;
     const program=currentProgram();if(!program)return 'Programs · Bounty Board';
     const report=state.section==='reports' && state.report ? reportById(state.report) : null;
@@ -1965,12 +1966,12 @@
     portfolioButton.disabled=!!state.data?._portfolioLoading;
     document.querySelectorAll('[data-view]').forEach(b=>{const active=b.dataset.view===state.view;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     syncNavLinks();
-    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='settings'?'Settings':'Programs';
+    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='agents'?'Agents':state.view==='settings'?'Settings':'Programs';
     const trail=document.querySelector('#breadcrumb-trail'), crumbProgram=state.view==='program' && !state.loading ? currentProgram() : null;
     if(trail)trail.innerHTML=crumbProgram ? [programLabel(crumbProgram),state.lane,(sections.find(([k])=>k===state.section)||[])[1]].filter(Boolean).map(part=>`<span class="sep" aria-hidden="true">/</span> <span class="crumb-current">${esc(part)}</span>`).join(' ') : '';
     if(state.loading) app.innerHTML=skeleton();
     else if(state.error) app.innerHTML=`<div class="panel empty error-state" role="alert">${icon('exclamation-circle')}<h2>Workspace unavailable</h2><p>${esc(state.error)}</p></div>`;
-    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='settings'?settingsView():workspace();
+    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='agents'?agentsView():state.view==='settings'?settingsView():workspace();
     document.title=pageTitle();
     for(const old of keptHosts){const fresh=app.querySelector(`#${old.id}`);if(fresh && ['family','program','lane','path','reportId'].every(k=>fresh.dataset[k]===old.dataset[k]))fresh.replaceWith(old);}
     const reportList=app.querySelector('.report-links');if(reportList && reportListScroll)reportList.scrollTop=reportListScroll;
@@ -2022,6 +2023,11 @@
   // Gadgets view (feat/board-primitives; internal name primitives): the page frame only; static/modules/primitives.js
   // fills #primitives-host from GET /api/primitives (gadget-tagged MapStore entries across
   // every program and lane) and owns the #/gadgets?<query> keys (#/primitives still opens it).
+  // Agents view (feat/board-agents-page): the page frame only; static/modules/agents.js fills #agents-host from the
+  // terminal service (report agents, saved conversations and Herdr agents).
+  function agentsView() {
+    return `${title('Agents','Every report agent the Board started (running or saved for later) and the agents running on Hoster. Name, resume, stop and clean them up here.')}<div class="stack"><div id="agents-host"><div class="panel state">Loading agents…</div></div></div>`;
+  }
   function primitivesView() {
     return `${title('Gadgets','Gadgets across every program and lane: what each grants, what it still needs, and what to push on next. Findings and reports hold what can be submitted now.')}<div class="stack">${rootWarning()}<div id="primitives-host"><div class="panel state">Loading primitives…</div></div></div>`;
   }
@@ -2082,6 +2088,7 @@
     if(state.view==='recon')return reconRoute(state.reconQuery);
     if(state.view==='primitives')return primitivesRoute(state.primitivesQuery);
     if(state.view==='settings')return '#/settings';
+    if(state.view==='agents')return '#/agents';
     if(state.view!=='program')return '#/dashboard';
     return programRoute();
   }
@@ -2096,6 +2103,7 @@
     const parts=path.split('/').map(part=>{try {return decodeURIComponent(part);} catch {return '';}});
     if(parts[0]==='dashboard')return {view:'dashboard'};
     if(parts[0]==='settings')return {view:'settings'};
+    if(parts[0]==='agents')return {view:'agents'};
     if(parts[0]==='programs'){
       const section=sections.some(([k])=>k===parts[3])?parts[3]:'findings', rest=parts.slice(4).join('/');
       return {view:'program',program:parts[1]||'',lane:parts[2]||'',section,report:section==='reports'?rest:'',...(section==='findings' && rest ? {highlight:rest} : {}),...(section==='scope' ? {scopeQuery:query} : {})};

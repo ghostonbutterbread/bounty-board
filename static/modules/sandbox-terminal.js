@@ -379,7 +379,12 @@
     const dispose = () => {
       ac.abort();
       resizeObserver.disconnect(); themeObserver.disconnect();
-      try { t.dispose(); } catch {}
+      // xterm can still have output queued (an agent printing when its tab closes); disposing at once let its
+      // scroll sync run on a disposed renderer ("reading 'dimensions'"). Dispose once the queue drained and a frame passed.
+      let done = false;
+      const finish = () => { if (done) return; done = true; try { t.dispose(); } catch {} };
+      try { t.write('', () => requestAnimationFrame(() => setTimeout(finish, 0))); } catch { finish(); }
+      setTimeout(finish, 2000);   // a hidden page has no animation frames
     };
     return {term: t, fit: f, refit: refitThis, dispose};
   }

@@ -25,6 +25,12 @@ Routes (after the optional prefix):
   POST /api/agent/config        {cli, model, permissions?, effort?}
   POST /api/agent/start         {selector, task, cli?, model?, permissions?, effort?}  (report agent in the sandbox)
   POST /api/agent/reconfigure   {selector, model?, effort?, permissions?}  (restart the agent with --continue)
+  POST /api/agent/resume        {selector, model?, effort?, permissions?}  (the saved conversation, --continue)
+  POST /api/agent/rename        {selector, name}
+  POST /api/agent/forget        {selector, reset?}  (stop, clear the saved conversation; reset: new sandbox too)
+  POST /api/agents/cleanup      {}  (every report agent stopped, every saved conversation cleared)
+  POST /api/agents/label        {terminal_id, name}  (a Board name for a Herdr agent)
+  GET  /api/agents/sandbox      every report agent and saved conversation
   POST /api/agent/update        {cli: "claude"}  (runs "claude update" on Hoster; new sandboxes use the new binary)
   POST /api/agent/stop          {selector}
   POST /api/agent/login         {cli: "claude", token}  (writes --report-agent-token-file; 4 KiB body cap)
@@ -455,7 +461,7 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
                 return self.reply(401, {'error': 'login_required', 'login_url': f'{PREFIX}/login'})
             if path == '/api/settings':
                 return self.post_settings(body)
-            handled = agent_hub.handle_post(manager, path, body)
+            handled = agent_hub.handle_post(manager, path, body) or connect_hub.handle_post(path, body)
             if handled:
                 return self.reply(*handled)
             try:
@@ -746,7 +752,7 @@ def build_agent_hubs(args):
             raise ValueError('--agent-connect needs --herdr-session NAME (letters, digits, _ . -)')
         agent_connect = terminal_connect.ConnectHub(enabled=True, root=args.root,
                                                     herdr=terminal_connect.Herdr(args.herdr_bin, args.herdr_session),
-                                                    pty_env=connect_env())
+                                                    pty_env=connect_env(), labels_path=Path(args.state_dir) / 'agent-labels.json')
     return report_agent, agent_connect
 
 

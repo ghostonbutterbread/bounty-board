@@ -20,6 +20,9 @@ import terminal_relay
 
 BIN_DIR = '/opt/report-agent'          # host binaries are mounted read-only here, one file per CLI id
 SKILLS_DIR = '/opt/report-agent/skills'  # skill directories, read-only; HOME links to them
+# The report's saved conversation (host <state>/report-agent/conversations/<key>/projects, read-write);
+# ~/.claude/projects links to it, so Claude Code's transcripts survive sandbox resets and service restarts.
+CONVERSATION_DIR = '/opt/report-agent/conversation'
 SANDBOX_HOME = '/home/sandbox'
 AGENT_DIR = SANDBOX_HOME + '/.report-agent'
 TASK_FILE = AGENT_DIR + '/task.md'
@@ -176,7 +179,7 @@ class ClaudeAdapter:
             'DISABLE_ERROR_REPORTING': '1',
         }
 
-    def home_files(self, skills, version=None):
+    def home_files(self, skills, version=None, conversation=False):
         """Files for the tmpfs HOME: {relative path: bytes} and {relative path: symlink target}.
 
         Keys discovered with Claude Code 2.1.331 against a fake upstream (see
@@ -208,6 +211,8 @@ class ClaudeAdapter:
         # HOME, and Claude Code must write ~/.claude, so the one skills tree is mounted
         # at SKILLS_DIR and ~/.claude/skills is a single link to it (Claude Code follows it).
         links = {'.claude/skills': SKILLS_DIR} if skills else {}
+        if conversation:   # True: the sandbox mount; a path: where the test-only local backend keeps it
+            links['.claude/projects'] = conversation if isinstance(conversation, str) else CONVERSATION_DIR
         return files, links
 
 

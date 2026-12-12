@@ -48,7 +48,7 @@ test('primitives view: sidebar item, cross-program rows, hidden by default, filt
     assert.equal(await nav.getAttribute('aria-label'), 'Gadgets across all programs');
     // The item sits after Submissions and before Recon intel in the Workspace navigation.
     assert.deepEqual(await page.locator('.sidebar .nav:not(.nav-foot) a[data-view]').evaluateAll(as => as.map(a => a.dataset.view)),
-      ['dashboard', 'recent', 'submissions', 'primitives', 'recon', 'program']);
+      ['dashboard', 'recent', 'submissions', 'primitives', 'recon', 'agents', 'program']);
     await nav.click();
     await page.waitForFunction(() => location.hash === '#/gadgets');
     const host = page.locator('#primitives-host');

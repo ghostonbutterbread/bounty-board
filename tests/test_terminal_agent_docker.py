@@ -163,7 +163,9 @@ class ReportAgentDockerTests(unittest.TestCase):
             ('/opt/report-agent/claude', str(FAKE_CLI), False),
             ('/opt/report-agent/skills', session.agent_mounts['skills_tree'], False),   # one tree for every skill
             ('/etc/claude-code', str(self.hub.policy_dir(session).absolute()), False),   # this sandbox's own policy
+            ('/opt/report-agent/conversation', str(self.hub.store.projects(self.sel).absolute()), True),   # saved conversation
         })
+        self.assertEqual(self.exec('readlink', '/home/sandbox/.claude/projects').stdout.strip(), '/opt/report-agent/conversation')
         managed = json.loads(self.exec('cat', '/etc/claude-code/managed-settings.json').stdout)
         self.assertEqual(managed['permissions']['ask'], ['Bash', 'WebFetch', 'WebSearch', 'mcp__*'])
         self.assertNotEqual(self.exec('touch', '/etc/claude-code/x').returncode, 0)  # read-only
@@ -533,8 +535,8 @@ class ReportAgentDockerTests(unittest.TestCase):
             # A stricter mode in the sandbox the bypass run used is refused until it is reset (review).
             with self.assertRaises(ra.AgentError) as caught:
                 self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'}, permissions='auto')
-            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
-            self.manager.reset(sel)
+            self.assertEqual(caught.exception.code, 'start_over_needed')
+            self.hub.forget(self.manager, {'selector': sel, 'reset': True})   # Start over
             # Auto mode: starts without its opt-in dialog and reaches the model.
             self.upstream.script = []
             info = self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'}, permissions='auto')
@@ -550,8 +552,8 @@ class ReportAgentDockerTests(unittest.TestCase):
             self.hub.stop(self.manager, {'selector': sel})
             with self.assertRaises(ra.AgentError) as caught:
                 self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'})
-            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
-            self.manager.reset(sel)
+            self.assertEqual(caught.exception.code, 'start_over_needed')
+            self.hub.forget(self.manager, {'selector': sel, 'reset': True})   # Start over
             # Back to ask in a new sandbox: the reviewed policy, and the container sees exactly it.
             self.upstream.script = [('Bash', {'command': 'touch /report/bypass-marker', 'description': 'marker'})]
             self.start(sel=sel, task={'kind': 'ask', 'text': 'Do the scripted steps.'})
@@ -562,7 +564,7 @@ class ReportAgentDockerTests(unittest.TestCase):
             session.agent.pty.write(b'\x1b')
             time.sleep(2)
             self.assertFalse(marker.exists())
-            evidence.append('stricter mode refused until Reset; ask after Reset: Bash asks')
+            evidence.append('stricter mode refused until Start over; ask after Start over: Bash asks')
             session.agent.pty.detach(viewer)
             self.hub.stop(self.manager, {'selector': sel})
             print('MODE EVIDENCE', evidence, file=sys.stderr)
@@ -578,8 +580,7 @@ class ReportAgentDockerTests(unittest.TestCase):
         self.hub.clis['claude'] = os.path.expanduser(CLAUDE_BIN)
         evidence = []
         try:
-            if self.manager.get(sel) is not None:
-                self.manager.reset(sel)   # earlier tests may have used a weaker mode in this sandbox
+            self.hub.forget(self.manager, {'selector': sel, 'reset': True})   # earlier tests ran looser modes here
             first = len(self.upstream.requests)
             self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'})
             session, viewer = self.viewer(sel)
@@ -626,12 +627,76 @@ class ReportAgentDockerTests(unittest.TestCase):
             evidence.append('auto: policy rewritten, message reached the model, no dialog')
             with self.assertRaises(ra.AgentError) as caught:
                 self.hub.reconfigure(self.manager, {'selector': sel, 'permissions': 'ask'})
-            self.assertEqual(caught.exception.code, 'sandbox_reset_needed')
+            self.assertEqual(caught.exception.code, 'start_over_needed')
             session.agent.pty.detach(viewer)
-            self.hub.stop(self.manager, {'selector': sel})
-            self.manager.reset(sel)
+            self.hub.forget(self.manager, {'selector': sel, 'reset': True})
             print('RECONFIGURE EVIDENCE', evidence, file=sys.stderr)
         finally:
+            self.hub.clis['claude'] = str(FAKE_CLI)
+
+    @unittest.skipUnless(CLAUDE_BIN, 'set BBTERM_CLAUDE_BIN to run the real Claude Code binary against the fake upstream')
+    def test_10_a_restarted_service_resumes_the_saved_conversation(self):
+        """Ryu: agents persist over a restart. A new service (new hub and manager, same state dirs) reaps the old
+        sandboxes; Resume starts the real binary with --continue in a new sandbox and the conversation is there."""
+        sel = fx.selector(fx.THIRD)
+        self.hub.clis['claude'] = os.path.expanduser(CLAUDE_BIN)
+        hub2 = manager2 = None
+        try:
+            self.hub.forget(self.manager, {'selector': sel, 'reset': True})
+            self.start(sel=sel, task={'kind': 'ask', 'text': 'Say hi.'}, model='claude-opus-5', effort='low')
+            session, viewer = self.viewer(sel)
+            viewer.wait_for('FAKE-REPLY-OK', timeout=120)
+            time.sleep(2)
+            session.agent.pty.detach(viewer)
+            self.hub.rename(self.manager, {'selector': sel, 'name': 'Restart survivor'})
+            self.assertTrue(self.hub.store.has_conversation(sel), 'Claude Code wrote its transcript into the saved folder')
+            # The restart: a new service on the same state dirs removes every old sandbox.
+            hub2 = ra.ReportAgentHub(enabled=True, root=self.root, state_dir=self.base / 'agent-state',
+                                     clis={'claude': os.path.expanduser(CLAUDE_BIN)}, skills={'poc-tooling-policy': str(self.skill)},
+                                     token_file=self.token, relay_upstream=('127.0.0.1', self.upstream.port),
+                                     relay_ssl_context=fu.client_context(self.cert), stop_grace=3.0)
+            backend2 = sb.DockerBackend(image=IMAGE, state_dir=self.base / 'state', proxy=self.proxy, prefix=PREFIX,
+                                        memory='256m', cpus='0.5', pids=128)
+            backend2.agent_hub = hub2
+            manager2 = sb.SessionManager(self.root, backend2, max_sessions=3, pause_after=30, remove_after=600,
+                                         min_free_memory=0, clock=lambda: self.now[0], reap_interval=0)
+            manager2.agent_hub = hub2
+            self.assertTrue(manager2.reaped_on_start, 'the old sandboxes were removed')
+            info = hub2.info(manager2, sel)
+            self.assertEqual((info['state'], info['stored']['model'], info['stored']['effort'], info['name']),
+                             ('none', 'claude-opus-5', 'low', 'Restart survivor'))
+            listing = hub2.sandbox_agents(manager2)['agents']
+            self.assertEqual([(i['state'], i['name']) for i in listing if i['selector'] == sel], [('stopped', 'Restart survivor')])
+            before = len(self.upstream.requests)
+            info = hub2.resume(manager2, {'selector': sel})
+            self.assertEqual((info['model'], info['effort']), ('claude-opus-5', 'low'))
+            session = manager2.get(sel)
+            viewer = FakeViewer()
+            session.agent.pty.attach(viewer, {'type': 'hello'})
+            self.wait_screen(viewer, r'Read/home/sandbox/\.report-agent/task\.mdandfollowit.*FAKE-REPLY-OK')
+            time.sleep(3)
+            session.agent.pty.write(b'After the restart MARKER-RESTART.')
+            time.sleep(0.5)
+            session.agent.pty.write(b'\r')
+            deadline, body = time.time() + 120, None
+            while time.time() < deadline and body is None:
+                for request in self.upstream.requests[before:]:
+                    if b'MARKER-RESTART' in request['body']:
+                        body = json.loads(request['body'])
+                time.sleep(0.3)
+            self.assertIsNotNone(body, 'no model request after the restart')
+            self.assertEqual(body['model'], 'claude-opus-5')
+            self.assertIn('Read /home/sandbox/.report-agent/task.md and follow it.', json.dumps(body['messages']),
+                          'the conversation from before the restart was continued')
+            session.agent.pty.detach(viewer)
+            hub2.forget(manager2, {'selector': sel})
+            self.assertFalse(hub2.store.has_conversation(sel))
+            print('RESTART EVIDENCE resumed after a new service: model claude-opus-5, history kept, name kept', file=sys.stderr)
+        finally:
+            if manager2 is not None:
+                manager2.close()
+            if hub2 is not None:
+                hub2.close()
             self.hub.clis['claude'] = str(FAKE_CLI)
 
 

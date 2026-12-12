@@ -363,7 +363,8 @@ class DockerExecTests(unittest.TestCase):
                 self.assertEqual(args, ['--mount', f'type=bind,source={real},target=/opt/report-agent/claude,readonly',
                                         '--mount', f'type=bind,source={policy.absolute()},target=/etc/claude-code,readonly',
                                         '--mount', f'type=bind,source={tree},target=/opt/report-agent/skills,readonly'])
-                self.assertEqual(session.agent_mounts, {'clis': {'claude': str(real)}, 'skills': ['poc-tooling-policy'], 'skills_tree': tree})
+                self.assertEqual(session.agent_mounts, {'clis': {'claude': str(real)}, 'skills': ['poc-tooling-policy'], 'skills_tree': tree,
+                                                        'conversation': False})   # no selector on this stand-in session
                 skill.rmdir()
                 skill.symlink_to(base)  # swapped for a symlink after start: refused at docker run
                 self.assertEqual(hub.run_args_extra(session)[4:], [])

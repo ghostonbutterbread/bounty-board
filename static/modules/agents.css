@@ -1,0 +1,22 @@
+/* Agents page (tokens only). Rows: name and report on the left, status and chips in the middle, actions right. */
+.ag-panel .blockhead{align-items:flex-start}
+.ag-tools{display:inline-flex;align-items:center;gap:var(--space-2);flex:none}
+.ag-list{list-style:none;margin:var(--space-2) 0 0;padding:0}
+.ag-row{display:grid;grid-template-columns:minmax(200px,1.2fr) minmax(260px,2fr) auto;align-items:center;gap:var(--space-2) var(--space-4);padding:var(--space-2) 0;border-top:1px solid var(--border)}
+.ag-row:first-child{border-top:0}
+.ag-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ag-name{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.ag-title{font-weight:650;font-size:var(--text-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag-title.unnamed{font-weight:550;color:var(--text-2)}
+.ag-rename{opacity:.55}
+.ag-row:hover .ag-rename,.ag-rename:focus-visible{opacity:1}
+.ag-name.editing{gap:var(--space-1)}
+.ag-name-input{width:220px;max-width:100%;font-size:var(--text-sm)}
+.ag-sub{font-family:var(--font-mono);font-size:var(--text-xs);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+a.ag-sub:hover{color:var(--accent-text)}
+.ag-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.ag-when{font-size:var(--text-xs)}
+.ag-actions{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--space-1);white-space:nowrap}
+.ag-actions a.button{text-decoration:none}
+.ag-row[data-ag-state="stopped"] .ag-title,.ag-row[data-ag-state="exited"] .ag-title{color:var(--text-2)}
+@media (max-width:900px){.ag-row{grid-template-columns:1fr}.ag-actions{justify-content:flex-start}}

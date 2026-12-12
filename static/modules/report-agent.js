@@ -46,6 +46,8 @@
   const form = {format: null, text: '', cli: null, model: null, custom: '', effort: null, permissions: null, busy: false, error: '', saved: ''};
   const agentsView = {all: false, loading: false, enabled: null, items: [], error: '', author: null, key: ''};
   const update = {busy: false, message: '', tone: ''};   // Update Claude (shared by Settings and the popover)
+  const resumeForm = {model: null, effort: null, permissions: null, busy: false, error: '', key: ''};   // saved conversation
+  const OPEN_AGENT = 'bounty-board-open-agent:v1';   // one-shot: the Agents page asks to open this report's Agent tab
   let agentTab = null;        // tab api of the Agent tab while attached
   const handles = new Map();  // tab id -> terminal handle (tests and diagnostics)
   const BT = () => window.BoardTerminal;
@@ -154,6 +156,12 @@
   async function firstPoll(key) {
     await pollSession();
     if (key === selKey && !hasSession() && BT()?.rememberedTab?.() === 'agent') BT()?.settleRestore?.();
+    let wanted = null;
+    try { wanted = sessionStorage.getItem(OPEN_AGENT); } catch {}
+    if (wanted && wanted === key) {
+      try { sessionStorage.removeItem(OPEN_AGENT); } catch {}
+      if (hasSession()) { ensureAgentTab(); BT()?.openTab?.('agent'); }
+    }
   }
   let soonPoll = false;
   async function pollSession() {
@@ -168,11 +176,12 @@
   }
   function setSession(next) {
     next = next && typeof next === 'object' ? next : {state: 'none'};
-    const sig = JSON.stringify([next.state, next.cli, next.model, next.permissions, next.effort, next.started, next.exit_code, next.viewers]);
+    const sig = JSON.stringify([next.state, next.cli, next.model, next.permissions, next.effort, next.started, next.exit_code, next.viewers,
+      next.name, next.stored]);
     if (sig === sessionSig) return;
     const wasLive = hasSession();
     session = next; sessionSig = sig;
-    if (hasSession()) ensureAgentTab();
+    if (hasSession()) { ensureAgentTab(); BT()?.updateTab?.('agent', {label: session.name ? `Agent · ${session.name}` : 'Agent'}); }
     else if (wasLive) BT()?.removeTab?.('agent');
     paintAgentTab();
     paintButton(); paintPopover(); BT()?.refreshBlocks?.();
@@ -302,9 +311,11 @@
     // Without a usable report agent (outside a finding folder, no login, feature off) the
     // popover offers only the running agents, with one muted line saying why.
     const startReason = unavailable();
+    if (!live && !startReason && session.stored) parts.push(savedSection());
     if (!live) parts.push(startReason ? h('p', {className: 'hint ra-start-off', dataset: {agentStartOff: ''}, text: startReason}) : startForm());
     parts.push(connectSection());
     if (config?.enabled && !configError) parts.push(updateLine());
+    parts.push(h('a', {className: 'ra-manage hint', href: '#/agents', dataset: {agentManage: ''}, onclick: () => closePopover()}, icon('magic'), ' Manage all agents'));
     pop.replaceChildren(...parts);
     paintConnect();
     const again = focusedKey ? pop.querySelector(focusedKey) : null;
@@ -328,7 +339,7 @@
       h('div', {className: 'ra-live-row'}, liveControls('pop')),
       bits.length ? h('p', {className: 'ra-sub', text: bits.join(' · ')}) : null,
       live ? h('p', {className: 'hint ra-copy', dataset: {agentModeCopy: session.permissions || 'ask'}, text: PERM_COPY[session.permissions] || PERM_COPY.ask}) : null,
-      h('div', {className: 'ra-actions'}, stop, openTab));
+      h('div', {className: 'ra-actions'}, stop, startOverButton(() => closePopover()), openTab));
   }
 
   function startForm() {
@@ -357,6 +368,7 @@
     const savedNote = form.saved ? h('span', {className: 'hint ra-saved', dataset: {agentSaved: ''}, text: form.saved}) : null;
     const permNote = form.permissions && form.permissions !== 'ask' ? h('p', {className: 'hint ra-perm-note', dataset: {agentPermNote: form.permissions}, text: PERM_HINT[form.permissions]}) : null;
     const hint = h('p', {className: 'hint ra-hint', dataset: {agentHint: ''}, role: 'status', 'aria-live': 'polite'});
+    const startOver = form.errorCode === 'start_over_needed' ? startOverButton(() => { form.error = ''; form.errorCode = ''; }) : null;
     const start = h('button', {type: 'button', className: 'button primary sm', dataset: {agentAction: 'start'}, onclick: () => startFromForm()}, icon('play'), ' Start');
     const wrap = h('div', {className: 'ra-form'},
       h('div', {className: 'ra-label', text: 'Change PoC format'}), chips,
@@ -364,7 +376,7 @@
       h('div', {className: 'ra-models'}, fields),
       permNote,
       (differs || savedNote) ? h('div', {className: 'ra-default-row'}, savedNote, differs && effectiveModel(form) !== null ? makeDefault : null) : null,
-      hint,
+      hint, startOver,
       h('div', {className: 'ra-actions'}, h('span', {className: 'ra-where hint', text: 'Runs in this report\'s sandbox.'}), start));
     function paintHint() {
       const problem = formProblem();
@@ -439,6 +451,87 @@
     return out;
   }
 
+  // -- saved conversation (kept across sandbox resets and service restarts) -----------------------
+  // "Start over": stop, clear the saved conversation and reset the sandbox (every trace of a looser run).
+  function startOverButton(after) {
+    return h('button', {type: 'button', className: 'button sm subtle ra-start-over', dataset: {agentAction: 'start-over'},
+      title: 'Stop the agent, clear its saved conversation and reset the sandbox (the Terminal shell restarts too)',
+      onclick: async () => {
+        const ok = await confirmDialog({title: 'Start over?', confirm: 'Start over', id: 'start-over',
+          lines: ['The agent stops, its saved conversation is cleared and the sandbox is reset (the Terminal shell restarts).', 'Files in the report folder stay.']});
+        if (!ok) return;
+        const key = selKey;
+        try { await api('api/agent/forget', {selector: sel, reset: true}); }
+        catch (error) { window.BoardUI?.toast?.(`Not done: ${error.message}`, 'warning', {timeout: 8000}); return; }
+        if (key !== selKey) return;
+        after?.();
+        setSession({state: 'none'});
+        window.BoardUI?.toast?.('Started over: a new sandbox and no saved conversation.', 'success', {timeout: 4000});
+        paintPopover();
+      }}, icon('refresh'), ' Start over');
+  }
+  function savedSection() {
+    const stored = session.stored || {};
+    if (resumeForm.key !== selKey) Object.assign(resumeForm, {model: stored.model, effort: stored.effort, permissions: stored.permissions || 'ask', busy: false, error: '', key: selKey, code: ''});
+    const spec = cliOf(stored.cli);
+    const chip = (field, label, values, text) => h('select', {name: `resume-${field}`, className: 'ra-chip-select', 'aria-label': label, title: `${label} for the resumed agent`,
+      disabled: resumeForm.busy, dataset: {mode: field === 'permissions' ? resumeForm[field] : null},
+      onchange: event => { resumeForm[field] = event.target.value; resumeForm.error = ''; paintPopover(); }},
+    values.map(value => h('option', {value, selected: value === resumeForm[field]}, text(value))));
+    const chips = h('span', {className: 'ra-live-controls'}, h('span', {className: 'ra-chip-static', text: cliLabel(stored.cli) || 'Agent'}));
+    if (spec) {
+      const models = [...(spec.models || [])];
+      if (resumeForm.model && !models.includes(resumeForm.model)) models.push(resumeForm.model);
+      chips.append(chip('model', 'Model', models, m => modelLabel(m, stored.cli)));
+      if ((spec.efforts || []).length && resumeForm.effort) chips.append(chip('effort', 'Reasoning', spec.efforts, e => `${effortLabel(e)} reasoning`));
+      chips.append(chip('permissions', 'Permissions', spec.permissions || ['ask'], m => PERM_SHORT[m] || m));
+    }
+    const resume = h('button', {type: 'button', className: 'button primary sm', dataset: {agentAction: 'resume'}, disabled: resumeForm.busy,
+      onclick: () => resumeSaved()}, icon('play'), resumeForm.busy ? ' Resuming' : ' Resume');
+    const clean = h('button', {type: 'button', className: 'button sm subtle', dataset: {agentAction: 'forget'}, disabled: resumeForm.busy,
+      title: 'Clear the saved conversation', onclick: () => forgetSaved()}, 'Clean up');
+    return h('section', {className: 'ra-saved-conv', dataset: {agentSaved: ''}},
+      h('div', {className: 'ra-saved-head'}, h('h3', {text: session.name ? `Saved conversation: ${session.name}` : 'Saved conversation'}),
+        stored.updated ? h('span', {className: 'hint', text: `Last active ${ago(stored.updated)}`}) : null),
+      h('p', {className: 'hint ra-copy', text: 'The agent stopped (a restart, Stop or its own exit). Resume continues the same conversation; a new task below starts a fresh one.'}),
+      h('div', {className: 'ra-live-row'}, chips),
+      resumeForm.error ? h('p', {className: 'hint ra-error', role: 'status', text: resumeForm.error}) : null,
+      resumeForm.code === 'start_over_needed' ? startOverButton(() => { resumeForm.key = ''; }) : null,
+      h('div', {className: 'ra-actions'}, clean, resume));
+  }
+  async function resumeSaved() {
+    const key = selKey, stored = session.stored || {};
+    const body = {selector: sel};
+    for (const field of ['model', 'effort', 'permissions']) if (resumeForm[field] && resumeForm[field] !== stored[field]) body[field] = resumeForm[field];
+    resumeForm.busy = true; resumeForm.error = ''; resumeForm.code = ''; paintPopover();
+    try {
+      const info = await api('api/agent/resume', body);
+      if (key !== selKey) return;
+      resumeForm.busy = false; resumeForm.key = '';
+      setSession(info);
+      ensureAgentTab();
+      BT()?.openTab?.('agent');
+      closePopover();
+      schedulePoll(1500);
+    } catch (error) {
+      if (key !== selKey) return;
+      resumeForm.busy = false; resumeForm.error = error.message || 'The agent could not resume.'; resumeForm.code = error.code || '';
+      paintPopover();
+    }
+  }
+  async function forgetSaved() {
+    const ok = await confirmDialog({title: 'Clean up this agent?', confirm: 'Clean up', id: 'forget',
+      lines: ['Its saved conversation is cleared; it cannot be resumed.', 'Files in the report folder stay.']});
+    if (!ok) return;
+    const key = selKey;
+    try { await api('api/agent/forget', {selector: sel}); }
+    catch (error) { window.BoardUI?.toast?.(`Not cleaned up: ${error.message}`, 'warning', {timeout: 8000}); return; }
+    if (key !== selKey) return;
+    resumeForm.key = '';
+    setSession({state: 'none'});
+    paintPopover();
+  }
+
   // -- start and stop ----------------------------------------------------------------
   // Every start says exactly what the user sees (review: a start that left the mode to the server's
   // current default could run in bypass while this tab still showed "Ask", after a change elsewhere).
@@ -472,13 +565,16 @@
     form.busy = true; form.error = ''; paintPopover();
     const error = await start(task, runChoice(form.cli, effectiveModel(form), form.permissions, form.effort));
     form.busy = false;
-    if (error) { form.error = error; paintPopover(); return; }
+    if (error) { form.error = error; form.errorCode = lastErrorCode; paintPopover(); return; }
+    form.errorCode = '';
     form.text = ''; form.format = null; form.cli = null;   // the next start begins from the saved default again
     closePopover();
   }
-  // Returns '' on success, else the message to show.
+  // Returns '' on success, else the message to show (its code in lastErrorCode).
+  let lastErrorCode = '';
   async function start(task, extra = {}) {
     const key = selKey;
+    lastErrorCode = '';
     try {
       const info = await api('api/agent/start', {selector: sel, task, ...extra});
       if (key !== selKey) return '';
@@ -487,6 +583,7 @@
       if (key !== selKey) return '';
       if (error.code === 'agent_running' && error.data?.agent) { setSession(error.data.agent); ensureAgentTab(); BT()?.openTab?.('agent'); return 'An agent is already running for this report. Opened it.'; }
       if (error.code === 'login_missing' || error.code === 'report_agent_disabled' || error.code === 'cli_not_sandbox_ready') loadConfig(true);
+      lastErrorCode = error.code || '';
       return error.message || 'The agent could not start.';
     }
     ensureAgentTab();
@@ -527,7 +624,7 @@
   function ensureAgentTab() {
     const T = BT();
     if (!T?.registerTab || !sel || T.tabs().includes('agent')) return;
-    T.registerTab({id: 'agent', label: 'Agent', title: 'Report agent session (in the sandbox)', connect: connectAgent});
+    T.registerTab({id: 'agent', label: session.name ? `Agent · ${session.name}` : 'Agent', title: 'Report agent session (in the sandbox)', connect: connectAgent});
   }
   // CLI, model, reasoning and mode are the chips (liveControls); the meta line keeps the rest.
   function agentMeta() {
@@ -967,6 +1064,12 @@
         parts.push(h('p', {className: `hint ra-set-msg${state.tone ? ` ${state.tone}` : ''}`, dataset: {agentSettingsMsg: ''}, role: 'status', 'aria-live': 'polite',
           text: state.message || (model === null ? 'Custom model ids use lowercase letters, digits, dots and dashes.' : '')}));
         parts.push(...loginRow());
+        parts.push(h('div', {className: 'set-row ra-cleanup-row'},
+          h('div', {className: 'set-text'}, h('span', {className: 'set-label', text: 'Report agents'}),
+            h('p', {className: 'hint', text: 'Stop every report agent and clear every saved conversation.'})),
+          h('div', {className: 'set-controls'},
+            h('a', {className: 'button sm subtle', href: '#/agents', text: 'Open Agents'}),
+            h('button', {type: 'button', className: 'button sm danger-button', dataset: {agentCleanupAll: ''}, onclick: () => cleanupAll()}, 'Clean up all'))));
         const upd = updateLine(true);
         if (upd) parts.push(h('div', {className: 'set-row ra-update-row'},
           h('div', {className: 'set-text'}, h('span', {className: 'set-label', text: 'Claude Code on Hoster'}),
@@ -1094,6 +1197,17 @@
     Promise.resolve().then(() => loadConfig(true)).then(paint);
     return () => { alive = false; updateListeners.delete(paint); };
   }
+  async function cleanupAll() {
+    const ok = await confirmDialog({title: 'Clean up all report agents?', confirm: 'Clean up all', id: 'cleanup-all',
+      lines: ['Every report agent stops and every saved conversation is cleared.', 'Sandboxes, their shells and the report folders stay. Agents on Hoster (Herdr) are not touched.']});
+    if (!ok) return false;
+    try {
+      const result = await api('api/agents/cleanup', {});
+      window.BoardUI?.toast?.(`Cleaned up: ${result.stopped} stopped, ${result.cleared} saved conversations cleared.`, 'success', {timeout: 5000});
+      if (sel) { setSession({state: 'none'}); schedulePoll(500); }
+      return true;
+    } catch (error) { window.BoardUI?.toast?.(`Not cleaned up: ${error.message}`, 'warning', {timeout: 8000}); return false; }
+  }
   window.BoardSettings?.register?.({id: 'agent', group: 'terminal', title: 'Agent', order: 20, render: renderSettings});
 
   // -- module hook ---------------------------------------------------------------------
@@ -1132,5 +1246,6 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden && sel) schedulePoll(0); });
 
   // For synthetic browser tests and diagnostics only.
-  window.BoardReportAgent = {get session() { return {...session}; }, get config() { return config; }, tabTerm: id => handles.get(id)?.term || null, unavailable};
+  window.BoardReportAgent = {get session() { return {...session}; }, get config() { return config; }, tabTerm: id => handles.get(id)?.term || null, unavailable,
+    cleanupAll, confirm: confirmDialog, openAgentKey: OPEN_AGENT, keyOf};
 })();

@@ -97,7 +97,7 @@ def main():
             env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'FAKE_HERDR_STATE': str(herdr_state),
                    'FAKE_HERDR_LOG': str(herdr_log), 'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
             connect = tc.ConnectHub(enabled=True, root=root, herdr=tc.Herdr(FAKE_HERDR, 'test-session', env=env),
-                                    max_sessions=4, grace=0.5, pty_env=env)
+                                    max_sessions=4, grace=0.5, pty_env=env, labels_path=target / 'term-state' / 'agent-labels.json')
         server = ts.make_service(root, port=term_port, allowed_origins=[f'http://127.0.0.1:{front}'],
                                  allowed_users=['ryu@example.test'], state_dir=target / 'term-state',
                                  backend=sb.LocalBackend(target / 'local'), min_free_memory=0, reap_interval=1,
