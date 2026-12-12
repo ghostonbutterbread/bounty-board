@@ -24,6 +24,7 @@ Routes (after the optional prefix):
   GET  /api/agent/config        report agent CLI and model choice, login state
   POST /api/agent/config        {cli, model, permissions?, effort?}
   POST /api/agent/start         {selector, task, cli?, model?, permissions?, effort?}  (report agent in the sandbox)
+  POST /api/agent/reconfigure   {selector, model?, effort?, permissions?}  (restart the agent with --continue)
   POST /api/agent/update        {cli: "claude"}  (runs "claude update" on Hoster; new sandboxes use the new binary)
   POST /api/agent/stop          {selector}
   POST /api/agent/login         {cli: "claude", token}  (writes --report-agent-token-file; 4 KiB body cap)

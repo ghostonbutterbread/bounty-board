@@ -147,3 +147,7 @@
 .term-pill[data-state="waiting"]{color:var(--warning);background:var(--warning-soft)}
 .term-pill[data-state="exited"]{color:var(--text-2);background:var(--surface-3)}
 @media (max-width:700px){.term-tabs{margin:0 var(--space-2) 6px}}
+
+/* A tab's interactive controls (the Agent tab's model, reasoning and permission chips) before the meta line. */
+.term-tab-controls{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;cursor:auto}
+.term-tab-controls[hidden]{display:none}

@@ -686,9 +686,13 @@ test('agent controls: reasoning and permissions in Settings and the popover, Mak
     await page.waitForFunction(()=>window.BoardReportAgent.session.permissions==='auto',null,{timeout:15000});
     await button.click();
     await pop.locator('.ra-live').waitFor();
-    assert.match(await pop.locator('.ra-live .ra-sub').textContent(),/Claude Code · Opus 5\.5 · Extra high reasoning · Auto mode/);
+    // The live section shows the run's settings as chips (they can be changed in place: "live settings" test).
+    const chips=pop.locator('[data-agent-live-controls="pop"]');
+    assert.equal(await chips.locator('.ra-chip-static').textContent(),'Claude Code');
+    assert.deepEqual([await chips.locator('select[name="pop-live-model"]').inputValue(),await chips.locator('select[name="pop-live-effort"]').inputValue(),await chips.locator('select[name="pop-live-permissions"]').inputValue()],['claude-opus-5-5','xhigh','auto']);
+    assert.match(await chips.locator('select[name="pop-live-effort"] option:checked').textContent(),/Extra high reasoning/);
     assert.equal(await pop.locator('[data-agent-mode-copy]').getAttribute('data-agent-mode-copy'),'auto');
-    assert.match(await page.locator('#term-drawer').textContent(),/Opus 5\.5 · Extra high reasoning · Auto mode/,'the Agent tab meta');
+    assert.equal(await page.locator('#term-drawer select[name="drawer-live-permissions"]').inputValue(),'auto','the Agent tab header chips');
     assert.deepEqual(page.errors,[]);
   });
 });
@@ -757,6 +761,78 @@ test('writer and layout: the agent that wrote the report comes first; drawer tab
     await page.waitForFunction(()=>window.BoardTerminal.selector()?.path==='D1-sqli-login/example-com-sqli-D1.md',null,{timeout:15000});
     await page.waitForTimeout(1500);
     assert.equal(await page.evaluate(()=>window.BoardTerminal.activeTab()),'terminal');
+    assert.deepEqual(page.errors,[]);
+  });
+});
+
+// -- a running agent's settings changed in place; copying from the Agent tab (Ryu, 2026-12-11) -------------
+test('live settings: model, reasoning and mode chips restart the running agent with --continue; OSC 52 copies need the user',{timeout:240000},async()=>{
+  await withFixture('',async({base,newPage})=>{
+    const page=await newPage();
+    await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:base});
+    const reconfigures=[];page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/api/agent/reconfigure'))reconfigures.push(JSON.parse(r.postData()));});
+    await openReport(page,base);
+    const button=agentButton(page);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    await barToTop(page);
+    await button.click();
+    const pop=popover(page);
+    await pop.locator('textarea[name="agent-ask"]').fill('Hi');
+    await pop.locator('[data-agent-action="start"]').click();
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});
+    await waitTab(page,'agent',/READY/,'start');
+    // The Agent tab header: CLI, model, reasoning, mode as chips.
+    const head=page.locator('#term-drawer [data-agent-live-controls="drawer"]');
+    await head.locator('select[name="drawer-live-model"]').waitFor({timeout:15000});
+    assert.equal(await head.locator('.ra-chip-static').textContent(),'Claude Code');
+    assert.equal(await head.locator('select[name="drawer-live-model"]').inputValue(),'claude-opus-5-5');
+    assert.equal(await head.locator('select[name="drawer-live-effort"]').inputValue(),'high');
+    assert.equal(await head.locator('select[name="drawer-live-permissions"]').inputValue(),'ask');
+    assert.doesNotMatch(await page.locator('#term-drawer [data-term-meta]').textContent(),/Opus|reasoning/,'the chips replace the text');
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`live-chips-${t}`,page.locator('#term-drawer .term-head'));}
+    await theme(page,'light');
+    // Model and reasoning: waiting agent, no question; restarted with --continue, no new message.
+    await page.waitForFunction(()=>window.BoardReportAgent.session.state==='waiting',null,{timeout:20000});
+    await head.locator('select[name="drawer-live-model"]').selectOption('claude-opus-5');
+    await page.waitForFunction(()=>window.BoardReportAgent.session.model==='claude-opus-5',null,{timeout:15000});
+    assert.deepEqual(reconfigures[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},model:'claude-opus-5'});
+    let text=await waitTab(page,'agent',/ARGV \["--continue", ?"--model", ?"claude-opus-5"/,'restart with the new model');
+    assert.equal(await page.locator('dialog').count(),0,'no question while the agent waits');
+    await head.locator('select[name="drawer-live-effort"]').waitFor();
+    await page.locator('#term-drawer select[name="drawer-live-effort"]').selectOption('max');
+    await page.waitForFunction(()=>window.BoardReportAgent.session.effort==='max',null,{timeout:15000});
+    await waitTab(page,'agent',/"--effort", ?"max"/,'restart with max reasoning');
+    // Dangerous mode asks first; the agent is told about the change.
+    await page.waitForFunction(()=>window.BoardReportAgent.session.state==='waiting',null,{timeout:20000});
+    await page.locator('#term-drawer select[name="drawer-live-permissions"]').selectOption('bypass');
+    const dialog=page.locator('dialog[open]');
+    await dialog.waitFor();
+    assert.match(await dialog.textContent(),/without asking/);
+    await dialog.getByRole('button',{name:'Restart with it'}).click();
+    await page.waitForFunction(()=>window.BoardReportAgent.session.permissions==='bypass',null,{timeout:15000});
+    text=await waitTab(page,'agent',/--dangerously-skip-permissions/,'restart in bypass');
+    assert.match(text.replace(/\s+/g,' '),/permission mode to/,'the message about the change reached the agent');
+    assert.equal(await page.locator('#term-drawer select[name="drawer-live-permissions"]').getAttribute('data-mode'),'bypass');
+    // Back to a stricter mode needs a Reset: refused, chip back to the running mode.
+    await page.locator('#term-drawer select[name="drawer-live-permissions"]').selectOption('ask');
+    await page.locator('#toasts .toast').filter({hasText:/Reset the sandbox/}).waitFor({timeout:15000});
+    assert.equal(await page.locator('#term-drawer select[name="drawer-live-permissions"]').inputValue(),'bypass');
+    // The popover shows the same chips.
+    await button.click();
+    await pop.locator('[data-agent-live-controls="pop"] select[name="pop-live-model"]').waitFor();
+    assert.equal(await pop.locator('select[name="pop-live-model"]').inputValue(),'claude-opus-5');
+    await page.keyboard.press('Escape');
+    // Copy: Claude Code's full-screen view copies with OSC 52 after the user's selection; a write long after
+    // the user's last action is ignored.
+    await page.evaluate(()=>navigator.clipboard.writeText('BEFORE'));
+    await typeInTab(page,'agent','osc52\n');
+    await waitTab(page,'agent',/OSC52-SENT osc52$/m,'osc52');
+    await page.waitForFunction(async()=>(await navigator.clipboard.readText())==='COPIED-FROM-AGENT',null,{timeout:5000});
+    await typeInTab(page,'agent','osc52late\n');
+    await waitTab(page,'agent',/OSC52-SENT osc52late/,'late osc52');
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'COPIED-FROM-AGENT','a write without a recent user action is ignored');
+    assert.match(await page.locator('#term-drawer').textContent(),/tried to set the clipboard without your action/);
     assert.deepEqual(page.errors,[]);
   });
 });

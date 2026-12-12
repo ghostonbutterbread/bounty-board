@@ -90,6 +90,14 @@ def main():
             child = subprocess.Popen(['sleep', '300'])
             print(f'CHILD {child.pid}', flush=True)
             continue
+        if line in ('osc52', 'osc52late'):  # copy like Claude Code's full-screen view (OSC 52); "late": 4 s after the key press
+            import base64
+            if line == 'osc52late':
+                time.sleep(4)
+            text = 'COPIED-FROM-AGENT' if line == 'osc52' else 'LATE-CLIPBOARD-WRITE'
+            sys.stdout.write('\x1b]52;c;' + base64.b64encode(text.encode()).decode() + '\x07')
+            print('OSC52-SENT ' + line, flush=True)
+            continue
         if line == 'spam':
             for i in range(15):
                 print(f'spam-{i}', flush=True)

@@ -11,6 +11,13 @@
 .live-bar{position:sticky;top:var(--report-bar-top);z-index:6;display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;min-height:32px;padding:4px 6px;border:1px solid transparent;border-radius:var(--radius);background:var(--surface);transition:box-shadow var(--dur) var(--ease),border-color var(--dur) var(--ease)}
 .live-bar-actions{margin-left:auto;display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .live-views button{display:inline-flex;align-items:center;gap:6px}
+/* Same 32 px as the Terminal, Agent and History buttons next to it (Ryu: "make it in line"). */
+.live-bar .live-views{box-sizing:border-box;height:32px;align-items:stretch}
+.live-bar .live-views button{min-height:0;padding-top:0;padding-bottom:0}
+.live-bar .live-pill{align-self:center}
+/* The formatting toolbar sticks right under the bar, so a scrolled editor never shows a strip of it
+   peeking out below the bar. Not in EasyMDE's full screen (it fixes the toolbar itself). */
+.live-editor .editor-toolbar:not(.fullscreen){position:sticky;top:calc(var(--report-bar-top) + var(--live-bar-h,46px));z-index:5;background:var(--surface)}
 .live-views .fa{font-size:12px}
 @media (max-width:760px){.live-views button span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}}
 /* Split and Preview: fixed-height panes that scroll on their own (synced by line in Split). */

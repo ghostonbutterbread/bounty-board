@@ -370,6 +370,8 @@ class ReportAgent:
         self.session = session
         self.cli_id, self.model, self.task_kind = cli_id, model, task_kind
         self.permissions, self.effort = permissions, effort
+        self.task = None          # the validated task, kept so new settings can be applied (reconfigure)
+        self.restarting = False   # set while reconfigure replaces this process
         self.started = time.time()
         self.state = 'starting'
         self.pty = None
@@ -901,6 +903,7 @@ class ReportAgentHub:
                                  'Reset the sandbox to pick it up.')
             manager._check_memory()
             agent = ReportAgent(self, session, cli_id, model, task['kind'], permissions, effort)
+            agent.task = task
             session.agent = agent
             session.permissions_used = max(used, permissions, key=lambda mode: PERMISSION_RANK.get(mode, 0))
             session.left_at = manager.clock()  # removal counts from now, not from an old shell viewer
@@ -914,6 +917,75 @@ class ReportAgentHub:
                 raise
         return agent.info()
 
+    def reconfigure(self, manager, body):
+        """POST /api/agent/reconfigure {selector, model?, effort?, permissions?}: apply new settings to this
+        report's agent by restarting its CLI with ``--continue`` (same sandbox, files and conversation). A
+        stricter permission mode after auto or bypass still needs a Reset (see start). Only a mode change
+        sends a message (the new approval rules); otherwise the agent waits for Ryu."""
+        if (not isinstance(body, dict) or 'selector' not in body
+                or not set(body) <= {'selector', 'model', 'effort', 'permissions'} or len(body) < 2):
+            raise AgentError(400, 'bad_request', 'Send selector and at least one of model, effort, permissions.')
+        sel = sb.clean_selector(body['selector'])
+        if not self.enabled:
+            raise AgentError(409, 'report_agent_disabled', 'The report agent is off (start the terminal service with --report-agent).')
+        session = manager.get(sel)
+        agent = session.agent if session is not None else None
+        if agent is None or agent.task is None:
+            raise AgentError(409, 'no_agent', 'No agent is running for this report. Start one from the Agent button.')
+        spec = cli.REGISTRY[agent.cli_id]
+        model = body.get('model', agent.model)
+        effort = body.get('effort', agent.effort)
+        permissions = body.get('permissions', agent.permissions)
+        if not spec.valid_model(model):
+            raise AgentError(400, 'bad_request', 'Unknown model for this CLI.')
+        if not spec.valid_effort(effort):
+            raise AgentError(400, 'bad_request', 'Unknown reasoning effort for this CLI.')
+        if not spec.valid_permissions(permissions):
+            raise AgentError(400, 'bad_request', 'Unknown permission mode for this CLI.')
+        if (model, effort, permissions) == (agent.model, agent.effort, agent.permissions) and agent.live():
+            return agent.info()
+        real, problem = self.cli_available(agent.cli_id)
+        if real is None:
+            raise AgentError(409, 'cli_unavailable', f'{spec.label} is not available on Hoster ({problem}).')
+        ready, reason = self.token.status()
+        if not ready:
+            raise AgentError(409, 'login_missing', terminal_relay.TOKEN_REASONS.get(reason, 'No login.'), reason=reason)
+        inner = self._report_inside(sb.resolve_mount(self.root, sel), sel)
+        with session.lock:
+            if session.closed or session.agent is not agent:
+                raise AgentError(409, 'sandbox_busy', 'The agent changed meanwhile. Try again.')
+            used = getattr(session, 'permissions_used', cli.DEFAULT_PERMISSIONS)
+            if PERMISSION_RANK[permissions] < PERMISSION_RANK.get(used, 0):
+                raise AgentError(409, 'sandbox_reset_needed', f'This sandbox already ran an agent with '
+                                 f'{"permission checks off" if used == "bypass" else "auto mode"}, which can leave '
+                                 'processes or files behind. Reset the sandbox (Reset in the terminal drawer) to switch '
+                                 'to a mode that asks more. A reset starts a new conversation.', used=used)
+            if session.paused:
+                manager._resume_locked(session)
+            agent.restarting = True
+            self._end_agent_process(manager, session, agent)
+            fresh = ReportAgent(self, session, agent.cli_id, model, agent.task_kind, permissions, effort)
+            fresh.task = agent.task
+            session.agent = fresh
+            session.permissions_used = max(used, permissions, key=lambda mode: PERMISSION_RANK.get(mode, 0))
+            session.left_at = manager.clock()
+            message = None
+            if permissions != agent.permissions:
+                label = dict(cli.PERMISSION_MODES)[permissions]
+                message = (f'Ryu changed this session\'s permission mode to "{label}". {PERMISSION_TEXT[permissions][0]} '
+                           f'{PERMISSION_TEXT[permissions][1]} The rules in {cli.TASK_FILE} are updated. Do not start '
+                           'anything new: reply in one short line and wait for his next message.')
+            try:
+                self._launch(manager, session, fresh, spec, real, model, fresh.task, inner, resume=True, message=message)
+            except BaseException:
+                if session.agent is fresh:
+                    session.agent = None
+                if fresh.pty is not None:
+                    fresh.pty.stop(grace=0.5)
+                raise
+        self.log(f'agent reconfigured: {agent.model}/{agent.effort}/{agent.permissions} -> {model}/{effort}/{permissions}')
+        return fresh.info()
+
     @staticmethod
     def _report_inside(mount, sel):
         """Path of the report inside /report, or refuse (a legacy report outside its packet folder)."""
@@ -924,7 +996,7 @@ class ReportAgentHub:
                              'agent could not edit it. Move it into the folder first.')
         return report_rel[len(prefix):]
 
-    def _launch(self, manager, session, agent, spec, real, model, task, inner):
+    def _launch(self, manager, session, agent, spec, real, model, task, inner, resume=False, message=cli.INITIAL_PROMPT):
         executor = self.executor(manager)
         executor.raise_memory(session)
         version = os.path.basename(real) if re.fullmatch(r'\d+\.\d+\.\d+', os.path.basename(real)) else None
@@ -939,12 +1011,14 @@ class ReportAgentHub:
                                  'sandbox and try again.')
         env = spec.adapter.env()
         target = executor.binary_target(spec.id, real)
-        argv = executor.argv(session, target, spec.adapter.argv(target, model, agent.permissions, agent.effort)[1:], env)
+        argv = executor.argv(session, target, spec.adapter.argv(target, model, agent.permissions, agent.effort, resume=resume,
+                                                               prompt=message)[1:], env)
         pty_env = executor.pty_env(session, env)
         agent.pty = terminal_pty.PtyFanout(
             argv, env=pty_env, cwd=executor.pty_cwd(session), size=session.size, clock=self.clock,
             on_exit=agent._exited, name=f'bbterm-agent-{session.id}',
-            exit_note=lambda code: f'\r\n[The agent exited ({code}). Start it again from the report.]\r\n'.encode())
+            exit_note=lambda code: (b'\r\n[Restarting the agent with the new settings...]\r\n' if agent.restarting else
+                                    f'\r\n[The agent exited ({code}). Start it again from the report.]\r\n'.encode()))
         agent.pty.start()
         agent.state = 'running'
         agent.container_pid = executor.read_pid(session, agent)
@@ -961,7 +1035,8 @@ class ReportAgentHub:
     def handle_post(self, manager, path, body):
         routes = {'/api/agent/config': lambda: self.set_config(body), '/api/agent/start': lambda: self.start(manager, body),
                   '/api/agent/stop': lambda: self.stop(manager, body), '/api/agent/login': lambda: self.save_login(body),
-                  '/api/agent/logout': lambda: self.remove_login(body), '/api/agent/update': lambda: self.update_cli(body)}
+                  '/api/agent/logout': lambda: self.remove_login(body), '/api/agent/update': lambda: self.update_cli(body),
+                  '/api/agent/reconfigure': lambda: self.reconfigure(manager, body)}
         if path not in routes:
             return None
         try:
