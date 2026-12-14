@@ -18,8 +18,7 @@ from pathlib import Path
 
 from report_evidence import is_evidence, recorded_paths, reports_relative
 import finding_facets
-from report_packets import LEGACY_NAME as _LEGACY_NAME, PACKET_DIR as _PACKET_DIR, counts_for_time, \
-    is_meta, packet_folder, plan as packet_plan
+from report_packets import counts_for_time, is_meta, map_finding, packet_folder, plan as packet_plan, unique_fids
 
 SEVERITY_RANK = {'EXCEPTIONAL': 6, 'CRITICAL': 5, 'HIGH': 4, 'MEDIUM': 3, 'LOW': 2, 'INFO': 1}
 KINDS = ('program', 'finding', 'report')
@@ -318,7 +317,7 @@ class SearchIndex:
             fields = {'fid': plain(str(fid)), 'title': title, 'class': plain(str(f.get('class_name') or '')),
                       'severity': plain(str(f.get('severity') or '')), 'status': plain(str(f.get('status') or ''))}
             findings.append({**fields, 'low': {k: fold(v) for k, v in fields.items()}, 'link': link})
-        unique = self._unique_fids(raw_findings)
+        unique = unique_fids(raw_findings)
         for rel, entry in reports.items():
             # A file an evidence_path names is evidence (never in `reports`),
             # so ownership here comes from report_path only.
@@ -334,7 +333,7 @@ class SearchIndex:
             elif main is not None:
                 entry['finding_fid'], entry['finding_match'] = main['finding']
             else:
-                entry['finding_fid'], entry['finding_match'] = self._map_finding(rel, registered, [], unique)
+                entry['finding_fid'], entry['finding_match'] = map_finding(rel, registered, [], unique)
         fid_counts = Counter(f.get('fid') for f in raw_findings)
         by_fid = {f['fid']: f for f in raw_findings if isinstance(f.get('fid'), str) and fid_counts[f['fid']] == 1}
         return {'family': family, 'program': program, 'lane': name, 'ledger_sig': ledger_sig,
@@ -409,41 +408,6 @@ class SearchIndex:
         if not isinstance(value, dict):
             return None
         return {k: value.get(k) if isinstance(value.get(k), str) else None for k in ('state', 'result')}
-
-    @staticmethod
-    def _unique_fids(raw_findings):
-        """{FID folded to upper case: ledger FID} for string FIDs occurring exactly once."""
-        seen = {}
-        for f in raw_findings:
-            fid = f.get('fid')
-            if isinstance(fid, str) and fid:
-                seen.setdefault(fid.upper(), []).append(fid)
-        return {key: fids[0] for key, fids in seen.items() if len(fids) == 1}
-
-    @staticmethod
-    def _map_finding(rel, registered, evidence, unique):
-        """(fid, match) for one non-navigation report, or (None, None).
-
-        Priority: report_path owner, evidence_path owner, packet folder (first
-        path segment "<FID>" or "<FID>-..."), legacy "<FID> - Title.md" file
-        name. Only FIDs occurring exactly once in the ledger map; a tier with
-        several distinct owners is ambiguous and maps to nothing."""
-        for owners, match in ((registered, 'report_path'), (evidence, 'evidence_path')):
-            distinct = {str(fid) for fid in owners}
-            if len(distinct) > 1:
-                return None, None
-            if distinct:
-                fid = distinct.pop()
-                return (fid, match) if unique.get(fid.upper()) == fid else (None, None)
-        segments = rel.split('/')
-        if len(segments) > 1:
-            found = _PACKET_DIR.match(segments[0])
-            if found and found.group(1).upper() in unique:
-                return unique[found.group(1).upper()], 'packet'
-        found = _LEGACY_NAME.match(segments[-1])
-        if found and found.group(1).upper() in unique:
-            return unique[found.group(1).upper()], 'legacy'
-        return None, None
 
     def _ownership(self, lane, raw_findings):
         owners = {'report_path': {}, 'evidence_path': {}}

@@ -240,6 +240,44 @@ def plan(md_files, findings, lane, other_files=(), evidence_files=(), is_navigat
     return result
 
 
+def unique_fids(findings):
+    """{FID folded to upper case: ledger FID} for string FIDs occurring exactly once."""
+    seen = {}
+    for f in findings or []:
+        fid = f.get('fid') if isinstance(f, dict) else None
+        if isinstance(fid, str) and fid:
+            seen.setdefault(fid.upper(), []).append(fid)
+    return {key: fids[0] for key, fids in seen.items() if len(fids) == 1}
+
+
+def map_finding(rel, registered, evidence, unique):
+    """(fid, match) for one non-navigation report outside a packet, or (None, None).
+
+    The one report -> finding rule, shared by the search index (Recent,
+    Submissions) and the lane report list (the report editor's finding bar).
+    Priority: report_path owner, evidence_path owner, packet folder (first
+    path segment "<FID>" or "<FID>-..."), legacy "<FID> - Title.md" file
+    name. Only FIDs occurring exactly once in the ledger map; a tier with
+    several distinct owners is ambiguous and maps to nothing. A packet's main
+    report uses its plan entry's ``finding`` instead (_packet_finding)."""
+    for owners, match in ((registered, 'report_path'), (evidence, 'evidence_path')):
+        distinct = {str(fid) for fid in owners}
+        if len(distinct) > 1:
+            return None, None
+        if distinct:
+            fid = distinct.pop()
+            return (fid, match) if unique.get(fid.upper()) == fid else (None, None)
+    segments = rel.split('/')
+    if len(segments) > 1:
+        found = PACKET_DIR.match(segments[0])
+        if found and found.group(1).upper() in unique:
+            return unique[found.group(1).upper()], 'packet'
+    found = LEGACY_NAME.match(segments[-1])
+    if found and found.group(1).upper() in unique:
+        return unique[found.group(1).upper()], 'legacy'
+    return None, None
+
+
 def _packet_finding(main, in_packet, unique, fid):
     """(fid, match) for a packet's Recent row: the finding whose report_path lies
     in the packet (the main's own owner when several do), else the packet FID."""

@@ -486,5 +486,5 @@
   // Shared with finding-actions.js (bulk/context-menu actions): the dialog
   // shell, class combobox, error text and the move dialog for one finding.
   window.BoardLedgerActions = {severityKey, severityRank, SEVERITY_ORDER, openAddDialog, openClassReview,
-    openMoveDialog, dialog, classPicker, failure, post, el, statusBox: status, showStatus: show, closeButton, CLASS_PATTERN};
+    openMoveDialog, openSubmissionDialog, dialog, classPicker, failure, post, el, statusBox: status, showStatus: show, closeButton, CLASS_PATTERN};
 })();

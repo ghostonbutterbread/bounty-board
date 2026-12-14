@@ -371,6 +371,9 @@
     return box;
   }
   // Report artifacts module host for the non-live report views (feat/board-report-artifacts).
+  // The open report's finding bar (static/modules/report-finding.js): submission,
+  // severity, class, status, N/A and the finding menu, above the editor.
+  const findingHost = report => {const program=currentProgram();return program && report?.id!=null ? `<div id="report-finding-host" class="report-finding-host" data-program-id="${esc(program.id)}" data-lane="${esc(state.lane)}" data-report-id="${esc(report.id)}" hidden></div>` : '';};
   const artifactsHost = report => {const program=currentProgram();return program && report?.path ? `<div id="report-artifacts-host" data-family="${esc(program.family)}" data-program="${esc(program.name)}" data-lane="${esc(state.lane)}" data-path="${esc(report.path)}" data-report-id="${esc(report.id)}"></div>` : '';};
   const reportReadOnly = draft => !!state.data?.capabilities?.collaboration && (typeof draft.source?.collaboration_editable==='boolean' ? !draft.source.collaboration_editable : draft.source?.editable===false);
   let unidentifiedSequence=0;
@@ -1437,7 +1440,7 @@
       const host=`data-family="${esc(program.family)}" data-program="${esc(program.name)}" data-lane="${esc(state.lane)}" data-path="${esc(report.path)}" data-report-id="${esc(report.id)}"`;
       // Editor and artifacts sit side by side when the panel is wide (container
       // query in style.css), otherwise the artifacts follow the editor.
-      return `<section class="panel panel-pad report-panel"><h2>Reports</h2>${picker}<div class="report-workspace"><div class="report-main"><div id="live-report-host" ${host}><div class="state">Opening editor…</div></div></div><aside class="report-side" aria-label="Report artifacts"><div id="report-artifacts-host" ${host}></div></aside></div></section>`;
+      return `<section class="panel panel-pad report-panel"><h2>Reports</h2>${picker}${findingHost(report)}<div class="report-workspace"><div class="report-main"><div id="live-report-host" ${host}><div class="state">Opening editor…</div></div></div><aside class="report-side" aria-label="Report artifacts"><div id="report-artifacts-host" ${host}></div></aside></div></section>`;
     }
     if(report.content == null && report.path){
       if(!report.loadState) {
@@ -1471,7 +1474,7 @@
     if(state.data?.capabilities?.collaboration && !draft.collabStarted) startCollaboration(draft, currentProgram(), report.path);
     const status=reportStatus(draft)+(draft.historyGaps?.length ? ' History is incomplete; fetching missing pages.' : '')+(draft.undoNotice ? ` ${draft.undoNotice}` : '');
     const unavailableSource=report.loadState==='error' ? '<div class="message warning">Report could not be loaded. Source is unavailable; your draft is shown below. Refresh the workspace to retry.</div>' : '';
-    return `<section class="panel panel-pad">${REPORT_BAR}<p class="hint">Markdown source and safe preview. Reports remain in their owning source. Double-click the preview to edit that line.</p>${picker}${unavailableSource}<div id="report-status" class="message report-status" role="status">${esc(status)}</div><p class="hint">${state.data?.capabilities?.report_autosave ? 'Autosave is experimental. Shared draft and Markdown publication are separate; external writers can change the file after confirmation. Browser drafts and pending requests may be lost if browser data is cleared.' : 'Drafts are stored in this browser and can be lost if browser data is cleared. They are not saved to the report.'} Older unscoped drafts are retained but not automatically imported.</p>${state.data?.capabilities?.report_autosave ? '' : '<button class="button" disabled title="Report writing is disabled to protect source files">Save to report unavailable</button>'}${state.data?.capabilities?.collaboration ? '<div id="orphan-drafts"><button type="button" class="button" data-find-drafts>Find saved drafts</button><div data-draft-candidates></div></div><div id="collaboration-history"></div>' : ''}<div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
+    return `<section class="panel panel-pad">${REPORT_BAR}<p class="hint">Markdown source and safe preview. Reports remain in their owning source. Double-click the preview to edit that line.</p>${picker}${findingHost(report)}${unavailableSource}<div id="report-status" class="message report-status" role="status">${esc(status)}</div><p class="hint">${state.data?.capabilities?.report_autosave ? 'Autosave is experimental. Shared draft and Markdown publication are separate; external writers can change the file after confirmation. Browser drafts and pending requests may be lost if browser data is cleared.' : 'Drafts are stored in this browser and can be lost if browser data is cleared. They are not saved to the report.'} Older unscoped drafts are retained but not automatically imported.</p>${state.data?.capabilities?.report_autosave ? '' : '<button class="button" disabled title="Report writing is disabled to protect source files">Save to report unavailable</button>'}${state.data?.capabilities?.collaboration ? '<div id="orphan-drafts"><button type="button" class="button" data-find-drafts>Find saved drafts</button><div data-draft-candidates></div></div><div id="collaboration-history"></div>' : ''}<div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
   }
   function findSavedDrafts(draft, box=app.querySelector('[data-draft-candidates]'), includeCurrent=false) {
     if(!box || !rootIdentity())return;
@@ -1953,13 +1956,13 @@
   }
   function render() {
     const oldPath=app.querySelector('#saved-shared-path'), focus=oldPath && document.activeElement===oldPath ? {key:oldPath.dataset.recoveryKey,start:oldPath.selectionStart,end:oldPath.selectionEnd,direction:oldPath.selectionDirection} : null;
-    const active=document.activeElement, focusKey=active && app.contains(active) ? ['data-sort','data-sort-menu','data-breakdown','data-dash-work','data-class-group','data-section'].map(attr=>active.hasAttribute(attr)?[attr,active.getAttribute(attr),!!active.closest('.tabs')]:null).find(Boolean) : null;
+    const active=document.activeElement, focusKey=active && app.contains(active) ? ['data-sort','data-sort-menu','data-breakdown','data-dash-work','data-class-group','data-section','data-fbar'].map(attr=>active.hasAttribute(attr)?[attr,active.getAttribute(attr),!!active.closest('.tabs')]:null).find(Boolean) : null;
     ++renderGeneration;
     if(editor){editor.toTextArea();editor=null;}
     hideTip();
     // Module hosts survive re-renders when they still describe the same report,
     // so a live editor session is not torn down by unrelated updates.
-    const keptHosts=['live-report-host','report-artifacts-host'].map(id=>app.querySelector(`#${id}`)).filter(Boolean);
+    const keptHosts=['live-report-host','report-artifacts-host','report-finding-host'].map(id=>app.querySelector(`#${id}`)).filter(Boolean);
     const reportListScroll=app.querySelector('.report-links')?.scrollTop || 0;
     document.querySelector('#refresh').disabled=state.metadataPending || state.loading;
     portfolioAction.hidden=!state.data?.portfolio_unloaded;
