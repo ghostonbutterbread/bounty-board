@@ -67,6 +67,7 @@
     if(target.view==='submissions')return submissionsRoute(target.query);
     if(target.view==='recon')return reconRoute(target.query);
     if(target.view==='primitives')return primitivesRoute(target.query);
+    if(target.view==='hunt')return huntRoute(target.query);
     if(target.view==='settings')return '#/settings';
     if(target.view==='agents')return '#/agents';
     const program=target.program==null ? state.program : String(target.program);
@@ -488,7 +489,7 @@
   // the Recent filters without a render, so they are also refreshed just before
   // the pointer or keyboard can use them (hover status, middle-click, menu).
   function syncNavLinks() {
-    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='primitives' ? primitivesRoute(state.primitivesQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : b.dataset.view==='agents' ? '#/agents' : '#/dashboard'));
+    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='primitives' ? primitivesRoute(state.primitivesQuery) : b.dataset.view==='hunt' ? huntRoute(state.huntQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : b.dataset.view==='agents' ? '#/agents' : '#/dashboard'));
   }
   for(const type of ['pointerover','pointerdown','focusin','contextmenu'])document.querySelector('.sidebar .nav')?.addEventListener(type,syncNavLinks,true);
   document.querySelectorAll('[data-view]').forEach(link => link.addEventListener('click', event => {if(!plainClick(event))return;event.preventDefault();state.view=link.dataset.view;state.routeNotice='';routePush=true;render();}));
@@ -1944,7 +1945,7 @@
   function pageTitle() {
     if(state.loading)return 'Bounty Board';
     if(state.error)return 'Workspace unavailable · Bounty Board';
-    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Gadgets',agents:'Agents',settings:'Settings'};
+    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Gadgets',hunt:'Hunt',agents:'Agents',settings:'Settings'};
     if(views[state.view])return `${views[state.view]} · Bounty Board`;
     const program=currentProgram();if(!program)return 'Programs · Bounty Board';
     const report=state.section==='reports' && state.report ? reportById(state.report) : null;
@@ -1969,12 +1970,12 @@
     portfolioButton.disabled=!!state.data?._portfolioLoading;
     document.querySelectorAll('[data-view]').forEach(b=>{const active=b.dataset.view===state.view;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     syncNavLinks();
-    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='agents'?'Agents':state.view==='settings'?'Settings':'Programs';
+    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='hunt'?'Hunt':state.view==='agents'?'Agents':state.view==='settings'?'Settings':'Programs';
     const trail=document.querySelector('#breadcrumb-trail'), crumbProgram=state.view==='program' && !state.loading ? currentProgram() : null;
     if(trail)trail.innerHTML=crumbProgram ? [programLabel(crumbProgram),state.lane,(sections.find(([k])=>k===state.section)||[])[1]].filter(Boolean).map(part=>`<span class="sep" aria-hidden="true">/</span> <span class="crumb-current">${esc(part)}</span>`).join(' ') : '';
     if(state.loading) app.innerHTML=skeleton();
     else if(state.error) app.innerHTML=`<div class="panel empty error-state" role="alert">${icon('exclamation-circle')}<h2>Workspace unavailable</h2><p>${esc(state.error)}</p></div>`;
-    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='agents'?agentsView():state.view==='settings'?settingsView():workspace();
+    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='hunt'?huntView():state.view==='agents'?agentsView():state.view==='settings'?settingsView():workspace();
     document.title=pageTitle();
     for(const old of keptHosts){const fresh=app.querySelector(`#${old.id}`);if(fresh && ['family','program','lane','path','reportId'].every(k=>fresh.dataset[k]===old.dataset[k]))fresh.replaceWith(old);}
     const reportList=app.querySelector('.report-links');if(reportList && reportListScroll)reportList.scrollTop=reportListScroll;
@@ -2031,6 +2032,11 @@
   function agentsView() {
     return `${title('Agents','Every report agent the Board started (running or saved for later) and the agents running on Hoster. Name, resume, stop and clean them up here.')}<div class="stack"><div id="agents-host"><div class="panel state">Loading agents…</div></div></div>`;
   }
+  // Hunt view (feat/board-hunt-map): the page frame only; static/modules/hunt.js fills #hunt-host from
+  // GET /api/hunt (hunt_map.py) and owns the #/hunt?<query> keys.
+  function huntView() {
+    return `${title('Hunt','The programs you are hunting, by class: what was tried, how, what is stopping it and what is closest to a bug.')}<div class="stack">${rootWarning()}<div id="hunt-host"><div class="panel state">Loading the hunt map…</div></div></div>`;
+  }
   function primitivesView() {
     return `${title('Gadgets','Gadgets across every program and lane: what each grants, what it still needs, and what to push on next. Findings and reports hold what can be submitted now.')}<div class="stack">${rootWarning()}<div id="primitives-host"><div class="panel state">Loading primitives…</div></div></div>`;
   }
@@ -2081,6 +2087,7 @@
   function reconRoute(query) { return `#/recon${query ? '?'+String(query) : ''}`; }
   function submissionsRoute(query) { return `#/submissions${query ? '?'+String(query) : ''}`; }
   function primitivesRoute(query) { return `#/gadgets${query ? '?'+String(query) : ''}`; }
+  function huntRoute(query) { return `#/hunt${query ? '?'+String(query) : ''}`; }
   function programRoute() {
     if(!state.program)return '#/programs';
     return `#/programs/${encodeURIComponent(state.program)}/${encodeURIComponent(state.lane)}/${state.section}${state.section==='reports' && state.report ? '/'+encodeURIComponent(state.report) : state.section==='scope' && state.scopeQuery ? '?'+String(state.scopeQuery) : ''}`;
@@ -2090,6 +2097,7 @@
     if(state.view==='submissions')return submissionsRoute(state.submissionsQuery);
     if(state.view==='recon')return reconRoute(state.reconQuery);
     if(state.view==='primitives')return primitivesRoute(state.primitivesQuery);
+    if(state.view==='hunt')return huntRoute(state.huntQuery);
     if(state.view==='settings')return '#/settings';
     if(state.view==='agents')return '#/agents';
     if(state.view!=='program')return '#/dashboard';
@@ -2101,6 +2109,7 @@
     if((mark<0 ? raw : raw.slice(0,mark))==='recon')return {view:'recon',reconQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='submissions')return {view:'submissions',submissionsQuery:mark<0 ? '' : raw.slice(mark+1)};
     if(['gadgets','primitives'].includes(mark<0 ? raw : raw.slice(0,mark)))return {view:'primitives',primitivesQuery:mark<0 ? '' : raw.slice(mark+1)};
+    if((mark<0 ? raw : raw.slice(0,mark))==='hunt')return {view:'hunt',huntQuery:mark<0 ? '' : raw.slice(mark+1)};
     // Program routes encode every path part, so a raw "?" starts the Scope section's query.
     const path=raw.startsWith('programs/') && mark>=0 ? raw.slice(0,mark) : raw, query=path===raw ? '' : raw.slice(mark+1);
     const parts=path.split('/').map(part=>{try {return decodeURIComponent(part);} catch {return '';}});
@@ -2126,6 +2135,7 @@
     if(next.view==='recon' && typeof next.reconQuery==='string')state.reconQuery=next.reconQuery;
     if(next.view==='submissions' && typeof next.submissionsQuery==='string')state.submissionsQuery=next.submissionsQuery;
     if(next.view==='primitives' && typeof next.primitivesQuery==='string')state.primitivesQuery=next.primitivesQuery;
+    if(next.view==='hunt' && typeof next.huntQuery==='string')state.huntQuery=next.huntQuery;
     if(typeof next.scopeQuery==='string')state.scopeQuery=next.scopeQuery;
     if(next.program!==undefined && next.program!==state.program){
       ++laneGeneration;state.program=next.program;state.lane=next.lane||'';state.report='';state.filters=emptyFilters();normalizeSelection();
@@ -2318,6 +2328,7 @@
     if(initialRoute.view==='recon')state.reconQuery=initialRoute.reconQuery;
     if(initialRoute.view==='submissions')state.submissionsQuery=initialRoute.submissionsQuery;
     if(initialRoute.view==='primitives')state.primitivesQuery=initialRoute.primitivesQuery;
+    if(initialRoute.view==='hunt')state.huntQuery=initialRoute.huntQuery;
     if(initialRoute.view==='program' && initialRoute.program){state.program=initialRoute.program;state.lane=initialRoute.lane;state.section=initialRoute.section;state.report=initialRoute.report;state.linkedReport=initialRoute.report;state.highlight=initialRoute.highlight||'';state.scopeQuery=initialRoute.scopeQuery||'';state.scrollToHighlight=!!initialRoute.highlight;state.programOrigin='route';}
   }
   // Public UI helpers for feature modules (see style.css header for tokens).
