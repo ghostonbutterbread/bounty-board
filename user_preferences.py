@@ -13,7 +13,7 @@ KEYS = frozenset({
     'bounty-board-finding-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
     'bounty-board-report-list-hide-na', 'bounty-board-report-list-open',
     'bounty-board-recent-programs', 'bounty-board-last-program',
-    'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links',
+    'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links', 'bounty-board-hunt-set',
     'terminal.copyOnSelect', 'terminal.ctrlCCopy', 'terminal.ctrlVPaste',
     'terminal.shortcut', 'terminal.dock',
 }) | frozenset(f'list.{name}.{field}' for name in ('recent', 'submissions') for field in
@@ -53,6 +53,12 @@ def validate(values):
                         or len(v) > 500 or any(ch.isspace() or ord(ch) < 0x20 or ch in '<>"\'`' for ch in v)
                         for k, v in links.items())):
                 raise ValueError('invalid engagement links')
+        if key == 'bounty-board-hunt-set':
+            # The Hunt view's programs, in the user's order: ["web_bounty/canva", ...].
+            programs = json.loads(value)
+            if (not isinstance(programs, list) or len(programs) > 24 or len(set(map(str, programs))) != len(programs) or
+                    any(not isinstance(item, str) or not 0 < len(item) <= 300 for item in programs)):
+                raise ValueError('invalid hunt set')
         if key in ('bounty-board-recent-programs', 'bounty-board-last-program'):
             parsed = json.loads(value)
             programs = parsed if key == 'bounty-board-recent-programs' else [parsed]

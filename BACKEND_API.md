@@ -85,6 +85,32 @@ Response: `{root_instance, items, total, returned, truncated, lanes_scanned, war
 
 Archived and superseded entries are included; the view hides those with status `archive`/`archived`/`superseded` or a `superseded_by` value unless "Show archived and superseded" is on. Free-form fields are displayed as inert text and are not interpreted: a primitive is chain material, not a confirmed vulnerability. A row's body opens through `GET /api/map-observation` (unchanged; a path listed twice in an index still returns 404 there).
 
+## `GET /api/hunt`, `GET /api/hunt/class`, `GET /api/hunt/target` (Hunt view, feat/board-hunt-map)
+
+Read-only. What was hunted on a program, grouped by vulnerability class, for the sidebar Hunt view (`#/hunt`). The code is `hunt_map.py`. Same Host, Origin and Fetch Metadata checks as every GET; writes on these paths fall through to the existing refusal. At most three requests run at once; a fourth gets `503 {"error":"hunt_busy"}` with `Retry-After: 1`.
+
+Programs are `web_bounty/<name>` ids (as in `/api/data`); the name must be a plain directory under `web_bounty` (no symlink, no underscore prefix, no path parts). Its `web` and `api` lanes are read into an in-memory index that is reused for **60 s** (`refresh=1` rebuilds it):
+
+- attempts: every `<lane>/attempts/_runs/<run>/attempts.jsonl` (BBH `agents/attempts.py` streams), 5 MB per file through the safe reader; invalid lines are skipped;
+- goal runs: `goal-state.json` under `<lane>/_runs/<run>/`, `working/_runs/<run>/` and `attempts/_runs/<run>/`;
+- coverage: `ledgers/surface_coverage.sqlite` through the same reader as `/api/data` `coverage`;
+- MapStore: `recon/maps/map.jsonl` through the same reader as `/api/data` `map`, with `needs`, `gives`, `headline`, `superseded_by` and `run_id`;
+- controls: `recon/maps/_behaviors/<id>/control.json` and the last 300 rows of `control_rows.jsonl` (observe, family and revision rows as recorded);
+- blockers: `blockers/events.jsonl`, the latest event per `blocker_id` (else `blocker_key`) wins, so a `resolved` event closes it;
+- findings: `ledgers/ledger.json` through the same reader as `/api/data`.
+
+Classes are the taxonomy categories of `taxonomy.py` (`xss`, `ssrf`, `broken_access_control`, ..., `unclassified` when no rule matches): attempts by `vuln_class`, coverage by `class_name`, controls by `vuln_class`/`class`, blockers by the part of `test_scope` before `:`, goal runs by `vulnerability_class`, findings by `class_name`; a MapStore entry by its `surface`, else its class-like tags, plus the word of each `gives` term (`xss@host`), so one entry can count for several classes. Raw values stay as recorded next to the category. Timestamps that are not ISO-8601 (placeholders) are ignored.
+
+**Bypass board.** When the Board runs with `--bbh` and its root is BBH's own default (`$HOME/Shared`), a program that has control cards also gets BBH's ranking: `bbh agents/controls.py board --program <name> --json --include-closed` (read-only, 30 s timeout, run from `/`). Each control then carries `board`: `{state (gem|candidate|knowledge|...), tier, chance, difficulty, difficulty_note, next, needs, then, reach, payoff, severity, walked, worked, open_families, chain: [{gadget, title, headline, needs}], not_target, no_payoff, order}`, and the board's suggested pick is marked. Otherwise `bypass` is `{available: false, reason}` with reason `bbh_disabled`, `root_mismatch`, `no_controls`, `bbh_failed` or `bbh_invalid`, and cards are shown as recorded.
+
+`GET /api/hunt?program=<id>&program=<id>...` (at most 24, no repeats; none returns an empty list): `{root_instance, cache_seconds, programs: [...]}`. A program that is not readable is `{program, missing: true}`; otherwise `{program, lanes, built_at, warnings, totals: {attempts, runs, assessments, surfaces, unassessed, map, controls, findings, last}, bypass, classes, top}`. `classes` maps each class with a live record to `{attempts, runs, last, coverage: {status: n}, surfaces, targets, findings: {confirmed, other}, gadgets (live), close (live close-to-bug), leads (open), negatives, controls: {open, bypassed}, bypass: {state: n} for open controls, blockers (open), verdict}`. `verdict` is the first that applies: `found` (a confirmed finding, grouped like `static/finding-groups.js`), `close` (a close-to-bug gadget or a gem), `blocked` (an open control, an open blocker or a blocked surface), `working` (a surface in progress), `bounded` (a bounded review), `touched` (anything else recorded). `top` lists up to 8 gem/candidate controls in board order (not `not_target`, not `no_payoff`) and up to 8 live close-to-bug gadgets, newest first.
+
+`GET /api/hunt/class?program=<id>&class=<category>` (`class` must match `[a-z_]{1,60}`): `{program, cls, built_at, signals (the class entry above), bypass, controls (open first, in board order, each with rows, rows_total, board, suggested, attempts naming it), blockers (open first), blocked_reasons: [{reason, count, surfaces (up to 5), reopen_when}] (coverage rows with status blocked, grouped by reason text ignoring case and spacing), gadgets (live; those the bypass board chains past this class's controls first with chains_past, then close-to-bug, newest first), leads (open), findings (not archived), runs, runs_total, coverage, coverage_total, targets, targets_total, raw_classes, unclassified_attempts}`. `runs` group this class's attempts by `run_id` (`method` from the id prefix: Bunny, /goal, Hunt, ...; first and last time, attempt and URL counts, top models, agents, transports and raw classes, the three latest distinct outcomes) joined with the run's goal state (`objective, mode, skills, pressure, decision, goal_outcome, next_step, remaining, checkpoints`), newest first. `targets` group attempts by URL without query or fragment. Lists are capped at 400; the `*_total` fields count all.
+
+`GET /api/hunt/target?program=<id>&class=<category>&target=<url>`: `{program, cls, target, attempts (newest first, at most 400, every recorded field clipped), attempts_total, coverage (same host, surface key containing the path), map (MapStore entries on the same URL)}`.
+
+Errors: `400 {"error":"invalid_hunt_request"}` (too many or repeated programs, bad class, missing program or target), `404 {"error":"program_not_found"}`. Free text is clipped (400 characters by default, 600 for payloads) and displayed as inert text.
+
 ## `PATCH /api/finding`
 
 Enabled only with both a functioning, explicitly selected `--bbh` executable and `--accept-uncoordinated-writes`. Example body:
