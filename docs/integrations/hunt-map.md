@@ -72,3 +72,9 @@ Without `PLAYWRIGHT_BROWSERS_PATH`, about 50 browser tests that launch Playwrigh
 
 Only `app.py`, new Python and static files change: merge into `board-v1.1` and restart `bounty-board.service` alone
 (the terminal service and its agents keep running). Ryu's OK required.
+
+## Decision
+
+- 2026-12-14: Ryu: "merge and restart pls". Merged into `board-v1.1` with `bounty-board.service` restarted (terminal
+  service untouched). Deferred: the record-quality gaps above (attempt classes, control cards, run records) are
+  skill/policy work, offered as a skill seed; nothing Board-side is pending.
