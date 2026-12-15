@@ -8,7 +8,7 @@
     'bounty-board-finding-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
     'bounty-board-report-list-hide-na', 'bounty-board-report-list-open', 'bounty-board-recent-programs',
     'bounty-board-last-program',
-    'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links', 'bounty-board-hunt-set',
+    'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links', 'bounty-board-hunt-set', 'bounty-board-hunt-recent',
   ];
   const fields = ['copyOnSelect', 'ctrlCCopy', 'ctrlVPaste', 'shortcut', 'dock'];
   const listFields = ['window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'classes'];

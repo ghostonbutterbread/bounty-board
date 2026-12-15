@@ -30,12 +30,13 @@ async function newPage(browser, origin) {
   return {page, errors, outside, writes};
 }
 const chips = page => page.locator('.hunt-chip a').allInnerTexts();
-const savedSet = writes => {
-  const sets = writes.map(w => JSON.parse(w.body)).filter(b => b.set && Object.hasOwn(b.set, 'bounty-board-hunt-set')).map(b => JSON.parse(b.set['bounty-board-hunt-set']));
-  return sets.at(-1);
-};
+const saved = (writes, key) => writes.map(w => JSON.parse(w.body)).filter(b => b.set && Object.hasOwn(b.set, key)).map(b => b.set[key]).at(-1);
+const savedSet = writes => JSON.parse(saved(writes, 'bounty-board-hunt-set') ?? 'null');
+// [program, state] for each chip, in order.
+const chipStates = page => page.locator('.hunt-chip').evaluateAll(cs => cs.map(c => [c.dataset.program, c.dataset.state]));
+const waitChips = (page, want) => page.waitForFunction(w => JSON.stringify([...document.querySelectorAll('.hunt-chip')].map(c => c.dataset.program)) === JSON.stringify(w), want, {timeout: 20000});
 
-test('hunt view: hunting set, matrix, class panel, URL attempts, full screen, read-only', async () => {
+test('hunt view: set from agents, window, pins, matrix, class panel, URL attempts, full screen, read-only', async () => {
   const {child, browser, origin} = await start();
   try {
     const {page, errors, outside, writes} = await newPage(browser, origin);
@@ -49,18 +50,48 @@ test('hunt view: hunting set, matrix, class panel, URL attempts, full screen, re
     await nav.click();
     await page.waitForFunction(() => location.hash === '#/hunt');
     assert.equal(await page.locator('#breadcrumb').innerText(), 'Hunt');
-    await page.locator('#hunt-host', {hasText: 'Add the programs you are hunting'}).waitFor({timeout: 20000});
 
-    // Add two programs through the Board's program picker.
-    for (const name of ['acme-demo', 'globex-demo']) {
-      await page.locator('.hunt-setbar button', {hasText: 'Add program'}).click();
-      await page.locator('.popover input[role="combobox"]').fill(name);
-      await page.keyboard.press('Enter');
-      await page.locator('.hunt-chip a', {hasText: name}).waitFor({timeout: 20000});
-    }
-    assert.deepEqual(await chips(page), ['acme-demo', 'globex-demo']);
-    assert.deepEqual(savedSet(writes), ['web_bounty/acme-demo', 'web_bounty/globex-demo']);
+    // The set comes from the agents: acme-demo's agent wrote just now (no terminal here, so that counts as active),
+    // globex-demo's two days ago (recent within the default 3 days); initech-demo's ten days ago is left out.
+    await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo']);
+    assert.deepEqual(await chipStates(page), [['web_bounty/acme-demo', 'working'], ['web_bounty/globex-demo', 'recent']]);
+    assert.equal(await page.locator('.hunt-chip[data-program="web_bounty/globex-demo"] .hunt-chip-age').innerText(), '2 d');
     await page.locator('.hunt-matrix').waitFor({timeout: 20000});
+    assert.deepEqual(await page.locator('.hunt-prog-name').allInnerTexts(), ['acme-demo', 'globex-demo']);
+    assert.match(await page.locator('tr:has(a.hunt-prog-name:text-is("globex-demo")) .hunt-prog').innerText(), /Agent 2 d ago/);
+
+    // A wider window brings initech-demo back, last; "active only" keeps acme-demo alone. Both choices are saved.
+    await page.selectOption('.hunt-window', '14');
+    await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo', 'web_bounty/initech-demo']);
+    assert.equal(saved(writes, 'bounty-board-hunt-recent'), '14');
+    await page.locator('tr:has(a.hunt-prog-name:text-is("initech-demo"))').waitFor({timeout: 20000});
+    await page.selectOption('.hunt-window', 'active');
+    await waitChips(page, ['web_bounty/acme-demo']);
+
+    // Pins keep a program whatever the window: Add program pins, the chip's pin toggles, pinned chips drag.
+    await page.locator('.hunt-setbar button', {hasText: 'Add program'}).click();
+    await page.locator('.popover input[role="combobox"]').fill('globex-demo');
+    await page.keyboard.press('Enter');
+    await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo']);
+    assert.deepEqual(savedSet(writes), ['web_bounty/globex-demo']);
+    await page.selectOption('.hunt-window', '14');
+    await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo', 'web_bounty/initech-demo']);
+    await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"] .hunt-chip-pin').click();
+    assert.deepEqual(savedSet(writes), ['web_bounty/globex-demo', 'web_bounty/initech-demo']);
+    assert.equal(await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"] .hunt-chip-pin').getAttribute('aria-pressed'), 'true');
+    await page.selectOption('.hunt-window', 'off');
+    await waitChips(page, ['web_bounty/globex-demo', 'web_bounty/initech-demo']);
+    await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"]').dragTo(page.locator('.hunt-chip[data-program="web_bounty/globex-demo"]'));
+    await waitChips(page, ['web_bounty/initech-demo', 'web_bounty/globex-demo']);
+    assert.deepEqual(savedSet(writes), ['web_bounty/initech-demo', 'web_bounty/globex-demo']);
+    await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"] .hunt-chip-pin').click();
+    await waitChips(page, ['web_bounty/globex-demo']);
+    assert.deepEqual(savedSet(writes), ['web_bounty/globex-demo']);
+    await page.selectOption('.hunt-window', '3');
+    await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo']);
+    assert.deepEqual(await chipStates(page), [['web_bounty/acme-demo', 'working'], ['web_bounty/globex-demo', 'recent']]);
+    assert.equal(await page.locator('.hunt-chip[data-program="web_bounty/globex-demo"]').getAttribute('data-pinned'), '1');
+    await page.locator('tr:has(a.hunt-prog-name:text-is("acme-demo"))').waitFor({timeout: 20000});
 
     // Matrix: a row per program, a column per class with records; verdicts from the fixture.
     const cell = (program, cls) => page.locator(`tr:has(a.hunt-prog-name:text-is("${program}")) td.hunt-cell[data-verdict]`).filter({has: page.locator(`a[href*="c=${cls}"]`)});
@@ -113,18 +144,10 @@ test('hunt view: hunting set, matrix, class panel, URL attempts, full screen, re
     await page.waitForFunction(() => !document.querySelector('.hunt-detail-full'));
     assert.doesNotMatch(page.url(), /full=1/);
 
-    // Reorder by dragging, then remove; both are saved.
-    await page.locator('.hunt-chip', {hasText: 'globex-demo'}).dragTo(page.locator('.hunt-chip', {hasText: 'acme-demo'}));
-    await page.waitForFunction(() => document.querySelector('.hunt-chip a')?.textContent === 'globex-demo');
-    assert.deepEqual(savedSet(writes), ['web_bounty/globex-demo', 'web_bounty/acme-demo']);
-    await page.locator('.hunt-chip-x[aria-label="Remove globex-demo from the hunting set"]').click();
-    await page.waitForFunction(() => document.querySelectorAll('.hunt-chip').length === 1);
-    assert.deepEqual(savedSet(writes), ['web_bounty/acme-demo']);
-
-    // A shared link shows its own set without saving it.
+    // A shared link shows its own fixed set without saving it.
     const before = writes.length;
     await page.goto(origin + '/#/hunt?set=web_bounty/globex-demo');
-    await page.locator('.hunt-set-note', {hasText: 'Save as my hunting set'}).waitFor({timeout: 20000});
+    await page.locator('.hunt-set-note', {hasText: 'Fixed set from the link'}).waitFor({timeout: 20000});
     assert.deepEqual(await chips(page), ['globex-demo']);
     assert.equal(writes.length, before);
 

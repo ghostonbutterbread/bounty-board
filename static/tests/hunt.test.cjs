@@ -57,3 +57,27 @@ test('age and run outcome', () => {
   assert.equal(hunt.runOutcome({goal: {goal_outcome: 'paused_bounded', decision: 'bounded-stop'}, recent_outcomes: ['x']}), 'paused_bounded · bounded-stop');
   assert.equal(hunt.runOutcome({goal: null, recent_outcomes: ['no reflection']}), 'no reflection');
 });
+
+test('hunting set from agents: live first (working, then idle), then recent within the window, then pins', () => {
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const ago = h => new Date(now - h * 3600000).toISOString();
+  const activity = [
+    {program: 'web_bounty/a', last: ago(0.01)}, {program: 'web_bounty/b', last: ago(1)}, {program: 'web_bounty/c', last: ago(30)},
+    {program: 'web_bounty/d', last: ago(60)}, {program: 'web_bounty/e', last: ago(300)}];
+  const agents = [{cwd_relative: 'web_bounty/b/web', status: 'idle'}, {cwd_relative: 'web_bounty/c/web/notes', status: 'working'},
+    {cwd_relative: 'web_bounty', status: 'working'}, {cwd_relative: 'binaries/x/apk', status: 'working'}];
+  const order = rows => rows.map(r => `${r.program.slice(11)}:${r.why}${r.pinned ? '+pin' : ''}`);
+  // Live: c (working) before b (idle); a has activity but no Herdr agent, so it is recent; d at 60 h is in, e at 300 h is not.
+  assert.deepEqual(order(hunt.huntRows({pinned: ['web_bounty/z', 'web_bounty/c'], activity, agents, recent: '3', now})),
+    ['c:active+pin', 'b:active', 'a:recent', 'd:recent', 'z:pinned+pin']);
+  assert.equal(hunt.huntRows({activity, agents, recent: '3', now})[0].live.working, 1);
+  assert.deepEqual(order(hunt.huntRows({pinned: ['web_bounty/z'], activity, agents, recent: '14', now})).slice(-2), ['e:recent', 'z:pinned+pin']);
+  assert.deepEqual(order(hunt.huntRows({pinned: ['web_bounty/z'], activity, agents, recent: 'active', now})), ['c:active', 'b:active', 'z:pinned+pin']);
+  assert.deepEqual(order(hunt.huntRows({pinned: ['web_bounty/z', 'web_bounty/c'], activity, agents, recent: 'off', now})), ['z:pinned+pin', 'c:pinned+pin']);
+  // No Herdr list: a transcript write in the last 10 minutes counts as active.
+  assert.deepEqual(order(hunt.huntRows({activity, agents: null, recent: 'active', now})), ['a:active']);
+  assert.equal(hunt.huntRows({activity: Array.from({length: 40}, (_, i) => ({program: `web_bounty/p${i}`, last: ago(i)})), recent: '14', now}).length, 24);
+  assert.equal(hunt.programOf('web_bounty/acme/web'), 'web_bounty/acme');
+  assert.equal(hunt.programOf('web_bounty'), '');
+  assert.equal(hunt.programOf(null), '');
+});

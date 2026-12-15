@@ -7,7 +7,7 @@ import app
 from tests.hunt_fixture import make_root
 
 root = Path(sys.argv[1])
-make_root(root)
+make_root(root, home=Path.home())   # the test's isolated HOME
 server = app.make_server(root, port=0)
 print(server.server_port, flush=True)
 server.serve_forever()

@@ -109,6 +109,8 @@ Classes are the taxonomy categories of `taxonomy.py` (`xss`, `ssrf`, `broken_acc
 
 `GET /api/hunt/target?program=<id>&class=<category>&target=<url>`: `{program, cls, target, attempts (newest first, at most 400, every recorded field clipped), attempts_total, coverage (same host, surface key containing the path), map (MapStore entries on the same URL)}`.
 
+`GET /api/hunt/activity[?refresh=1]`: when an agent last worked in each program's folder, for the Hunt view's agent-driven set: `{root_instance, programs: [{program, last, by: {omp, claude}}] (newest first, only programs with activity), sources: [{name, available}], computed_at, cache_seconds: 30}`. It reads only names and modification times of the agent session folders (never contents): omp `~/.omp/agent/sessions/<slug>` with the working directory under home, `/` as `-`, led by `-` (`-Shared-web_bounty-canva-web`); Claude Code `~/.claude/projects/<slug>` with every non-alphanumeric character as `-` (`-home-<user>-Shared-web-bounty-canva-web`). A folder belongs to the program whose folder slug it equals or extends with `-` (a lane or deeper directory); the longest slug wins, so `canva-mbb` is not `canva`; a symlinked alias inside `web_bounty` counts for its target; underscore folders and `web_bounty` itself match nothing. A folder's time is the newest of its top-level files and subfolders (at most 5,000 entries). Any other parameter is `400`.
+
 Errors: `400 {"error":"invalid_hunt_request"}` (too many or repeated programs, bad class, missing program or target), `404 {"error":"program_not_found"}`. Free text is clipped (400 characters by default, 600 for payloads) and displayed as inert text.
 
 ## `PATCH /api/finding`

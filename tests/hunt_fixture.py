@@ -15,6 +15,8 @@
     ledger    F1 confirmed SSRF; F2 archived XSS
   web_bounty/globex-demo/web   2 xss attempts only
   web_bounty/acme-alias        symlink to acme-demo: never read
+  web_bounty/initech-demo/web  an empty ledger only
+With home, agent session folders (agent_sessions): acme-demo now, globex-demo 2 days ago, initech-demo 10 days ago.
 BOARD is what the fake BBH bypass board prints for acme-demo.
 """
 import json
@@ -58,7 +60,7 @@ def attempt(run, n, cls, target, outcome, ts, **extra):
     return row
 
 
-def make_root(root):
+def make_root(root, home=None):
     root = Path(root)
     lane = root / 'web_bounty' / 'acme-demo' / 'web'
     bunny, goal = 'bunny-acme-xss-20261201T000000Z', 'goal-acme-ssrf-20261202T000000Z'
@@ -140,4 +142,23 @@ def make_root(root):
         attempt('hunt-globex-20261205T000000Z', 1, 'xss', 'https://globex.example.test/', 'no reflection', '2026-12-05T00:00:00Z'),
         attempt('hunt-globex-20261205T000000Z', 2, 'dom-xss', 'https://globex.example.test/#x', 'hash ignored', '2026-12-05T00:01:00Z')])
     (root / 'web_bounty' / 'acme-alias').symlink_to(root / 'web_bounty' / 'acme-demo', target_is_directory=True)
+    write(root / 'web_bounty' / 'initech-demo' / 'web' / 'ledgers' / 'ledger.json', json.dumps({'findings': []}))
+    if home is not None:
+        agent_sessions(root, Path(home))
     return root
+
+
+def agent_sessions(root, home, now=None):
+    """Agent session folders under home, as omp and Claude Code name them: acme-demo active now (omp, web lane),
+    globex-demo two days ago (Claude, program folder), initech-demo ten days ago (omp, a deeper folder)."""
+    import os
+    import time
+    from hunt_map import claude_slug, omp_slug
+    now = time.time() if now is None else now
+    programs = root / 'web_bounty'
+    for folder, slug, base, age in ((programs / 'acme-demo' / 'web', omp_slug, home / '.omp' / 'agent' / 'sessions', 0),
+                                    (programs / 'globex-demo', claude_slug, home / '.claude' / 'projects', 2 * 86400),
+                                    (programs / 'initech-demo' / 'web' / 'notes', omp_slug, home / '.omp' / 'agent' / 'sessions', 10 * 86400)):
+        path = write(base / slug(folder, home) / 'session.jsonl', '{}\n')
+        os.utime(path, (now - age, now - age))
+        os.utime(path.parent, (now - age, now - age))

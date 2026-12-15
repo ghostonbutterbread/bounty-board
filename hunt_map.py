@@ -14,6 +14,11 @@ grouped by the Board's class taxonomy (taxonomy.py categories: xss, ssrf, ...):
                   own ranking of each control (gem/candidate/knowledge, chance, next test) and the stored
                   gadgets that chain past it. Without it the cards are shown as recorded.
 
+Agent activity (GET /api/hunt/activity): when an agent last worked in each program's folder, from the
+modification times of the agent session folders that omp (``~/.omp/agent/sessions/-Shared-web_bounty-<program>-...``)
+and Claude Code (``~/.claude/projects/-home-<user>-Shared-web-bounty-<program>-...``) keep per working directory.
+Only names and times are read (top-level files and subfolders), never a transcript's contents.
+
 Read-only. Nothing is written, cached on disk or executed except the BBH board command, which
 only reads. Indexes are kept in memory for CACHE_SECONDS (``refresh=1`` rebuilds). Free-text
 fields are clipped; lists are capped and say so (``truncated``). Raw class values stay as
@@ -638,10 +643,111 @@ def target_detail(index, cls, target):
             'coverage': coverage[:100], 'map': entries[:100]}
 
 
+# ---- agent activity ----------------------------------------------------------------------------
+
+ACTIVITY_SECONDS = 30
+MAX_SESSION_ENTRIES = 5000     # entries looked at per session folder
+
+
+def omp_slug(path, home):
+    """omp's session folder name for a working directory: the path under home with '/' as '-', led by '-'."""
+    path, home = str(path), str(home).rstrip('/')
+    rel = path[len(home):] if path == home or path.startswith(home + '/') else path
+    return '-' + rel.strip('/').replace('/', '-')
+
+
+def claude_slug(path, home=None):
+    """Claude Code's project folder name for a working directory: every non-alphanumeric character as '-'."""
+    return re.sub(r'[^A-Za-z0-9]', '-', str(path))
+
+
+def _newest(directory):
+    """Newest modification time among a folder's top-level files and subfolders (subagent folders), or None."""
+    newest, seen = None, 0
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                seen += 1
+                if seen > MAX_SESSION_ENTRIES:
+                    break
+                try:
+                    if entry.is_symlink():
+                        continue
+                    mtime = entry.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                newest = mtime if newest is None or mtime > newest else newest
+    except OSError:
+        return None
+    return newest
+
+
+def program_folders(root):
+    """{program id: real program folder} for web_bounty programs, plus symlinked aliases pointing inside web_bounty
+    (an agent working in nord-security/ counts for nord-security-mbb)."""
+    base = Path(root) / 'web_bounty'
+    out = {}
+    try:
+        with os.scandir(base) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError:
+        return {}
+    real = {}
+    for entry in entries:
+        if entry.name.startswith(('_', '.')) or not NAME.fullmatch(entry.name):
+            continue
+        if entry.is_dir(follow_symlinks=False):
+            real[entry.name] = base / entry.name
+            out[base / entry.name] = f'web_bounty/{entry.name}'
+    for entry in entries:
+        if entry.is_symlink() and NAME.fullmatch(entry.name) and not entry.name.startswith(('_', '.')):
+            try:
+                target = Path(os.path.realpath(base / entry.name))
+            except OSError:
+                continue
+            if target.parent == Path(os.path.realpath(base)) and target.name in real:
+                out[base / entry.name] = f'web_bounty/{target.name}'
+    return out
+
+
+def agent_activity(root, home, sources):
+    """[{program, last, by: {source: iso}}] newest first, for programs an agent worked in.
+
+    sources: [(name, folder, slug function)]. A session folder belongs to the program whose folder slug it equals or
+    extends with '-' (a lane or deeper directory); the longest matching slug wins, so canva-mbb is not canva.
+    """
+    folders = program_folders(root)
+    found = {}
+    available = []
+    for name, folder, slug in sources:
+        try:
+            with os.scandir(folder) as it:
+                names = [e.name for e in it if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            available.append({'name': name, 'available': False})
+            continue
+        available.append({'name': name, 'available': True})
+        slugs = sorted(((slug(path, home), program) for path, program in folders.items()), key=lambda pair: -len(pair[0]))
+        for entry in names:
+            program = next((p for s, p in slugs if entry == s or entry.startswith(s + '-')), None)
+            if program is None:
+                continue
+            newest = _newest(Path(folder) / entry)
+            if newest is None:
+                continue
+            record = found.setdefault(program, {'program': program, 'last': 0, 'by': {}})
+            record['last'] = max(record['last'], newest)
+            record['by'][name] = max(record['by'].get(name, 0), newest)
+    iso_of = lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
+    out = sorted(found.values(), key=lambda r: -r['last'])
+    return [{'program': r['program'], 'last': iso_of(r['last']), 'by': {k: iso_of(v) for k, v in r['by'].items()}} for r in out], available
+
+
 # ---- service -----------------------------------------------------------------------------------
 
 class HuntMap:
-    def __init__(self, root_snapshot, read_file, ledger, coverage, map_entries, bbh=None, home=None, runner=subprocess.run):
+    def __init__(self, root_snapshot, read_file, ledger, coverage, map_entries, bbh=None, home=None, runner=subprocess.run,
+                 session_sources=None):
         self.root_snapshot = root_snapshot
         self.read_file, self.ledger, self.coverage, self.map_entries = read_file, ledger, coverage, map_entries
         self.bbh = Path(bbh) if bbh else None
@@ -651,6 +757,22 @@ class HuntMap:
         self.lock = threading.Lock()
         self.building = {}
         self.slots = threading.BoundedSemaphore(3)
+        # Agent session folders (stat only); tests pass their own.
+        self.session_sources = session_sources if session_sources is not None else [
+            ('omp', self.home / '.omp' / 'agent' / 'sessions', omp_slug),
+            ('claude', self.home / '.claude' / 'projects', claude_slug)]
+        self.activity_cache = None
+
+    def activity(self, root, refresh=False):
+        with self.lock:
+            cached = self.activity_cache
+            if cached and cached[0] == str(root) and not refresh and time.time() - cached[1] < ACTIVITY_SECONDS:
+                return cached[2]
+        programs, sources = agent_activity(root, self.home, self.session_sources)
+        result = {'programs': programs, 'sources': sources, 'computed_at': time.time(), 'cache_seconds': ACTIVITY_SECONDS}
+        with self.lock:
+            self.activity_cache = (str(root), time.time(), result)
+        return result
 
     def _program_dir(self, root, program):
         family, _, name = program.partition('/')
@@ -720,6 +842,10 @@ class HuntMap:
         if not self.slots.acquire(blocking=False):
             return handler.reply(503, {'error': 'hunt_busy'}, {'Retry-After': '1'})
         try:
+            if url.path == '/api/hunt/activity':
+                if set(params) - {'refresh'}:
+                    return handler.reply(400, {'error': 'invalid_hunt_request'})
+                return handler.reply(200, {'root_instance': snapshot[2], **self.activity(root, refresh)})
             if url.path == '/api/hunt':
                 programs = [p for p in params.get('program', []) if p]
                 if len(programs) > MAX_PROGRAMS or len(set(programs)) != len(programs):

@@ -1,18 +1,29 @@
 /* Hunt view (#/hunt; static/modules/hunt.js). Theme tokens only. */
 #hunt-host{min-width:0}
 .hunt-body{gap:var(--space-4)}
-.hunt-setbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);padding:var(--space-3) var(--space-4);margin-bottom:var(--space-4)}
+.hunt-setbar{display:grid;grid-template-columns:1fr auto;align-items:center;gap:var(--space-2) var(--space-3);padding:var(--space-3) var(--space-4);margin-bottom:var(--space-4)}
+.hunt-setbar .hunt-chips{grid-column:1 / -1;grid-row:2}
 .hunt-set-label{display:flex;flex-direction:column;gap:2px;font-size:var(--text-sm)}
 .hunt-set-note{color:var(--text-2)}
 .hunt-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:1 1 auto;min-width:0}
-.hunt-chip{display:inline-flex;align-items:center;gap:4px;padding:3px 4px 3px 10px;border:1px solid var(--border-strong);border-radius:var(--radius-pill);background:var(--surface-2);font-size:var(--text-sm);cursor:grab;user-select:none}
+.hunt-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 4px 3px 9px;border:1px solid var(--border-strong);border-radius:var(--radius-pill);background:var(--surface-2);font-size:var(--text-sm);user-select:none;opacity:var(--hunt-fade,1)}
+.hunt-chip[data-pinned="1"]{cursor:grab;border-color:var(--accent)}
 .hunt-chip a{color:var(--text);text-decoration:none;font-weight:600}
 .hunt-chip a:hover{color:var(--accent-text);text-decoration:underline}
 .hunt-chip.dragging{opacity:.45}
-.hunt-chip.drop{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
-.hunt-chip-x{display:inline-grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:none;color:var(--text-3);cursor:pointer}
-.hunt-chip-x:hover{background:var(--surface-3);color:var(--danger)}
-.hunt-set-tools{display:flex;align-items:center;gap:var(--space-2);margin-left:auto;font-size:var(--text-sm)}
+.hunt-chip.drop{box-shadow:inset 3px 0 0 var(--accent)}
+.hunt-chip-dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--text-3)}
+.hunt-chip[data-state="working"] .hunt-chip-dot{background:var(--success);box-shadow:0 0 0 3px var(--success-soft);animation:hunt-pulse 1.6s ease-in-out infinite}
+.hunt-chip[data-state="idle"] .hunt-chip-dot{background:transparent;box-shadow:inset 0 0 0 2px var(--success)}
+.hunt-chip[data-state="pinned"] .hunt-chip-dot{display:none}
+.hunt-chip-n{padding:0 5px;border-radius:var(--radius-pill);background:var(--success-soft);color:var(--success);font-size:var(--text-xs);font-weight:700}
+.hunt-chip-age{color:var(--text-3);font-size:var(--text-xs);white-space:nowrap}
+.hunt-chip-pin{display:inline-grid;place-items:center;width:20px;height:20px;padding:0;border:0;border-radius:50%;background:none;color:var(--text-3);cursor:pointer;transform:rotate(45deg)}
+.hunt-chip-pin:hover{background:var(--surface-3);color:var(--accent-text)}
+.hunt-chip-pin[aria-pressed="true"]{color:var(--accent);transform:none}
+.hunt-window{min-height:28px;font-size:var(--text-sm);padding:2px 26px 2px 8px}
+@media (prefers-reduced-motion:reduce){.hunt-chip[data-state="working"] .hunt-chip-dot{animation:none}}
+.hunt-set-tools{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--space-2);font-size:var(--text-sm)}
 .hunt-note{font-size:var(--text-sm)}
 
 /* Closest to a bug */
