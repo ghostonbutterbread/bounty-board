@@ -48,7 +48,11 @@
 | `static/tests/hunt.synthetic.test.cjs` (new, in `npm test`) | pass: sidebar, picker adds two programs (saved), matrix verdicts, closest, class panel sections and control rows, URL attempts (payload inert), Back, coverage tab, full screen and Esc, drag reorder and remove (saved), shared link not saved, no outside requests, preference writes only |
 | Real data (read-only preview on :9101, six programs) | index 0.1-0.7 s per program including BBH; class answer under 50 ms, 190-660 KB |
 
-Full-suite receipts: see the commit that follows this dossier's first version (updated below once the runs finish).
+| `tests/safe_suite.py` | 996 run, 5 failures, none in hunt code: `test_config` acknowledgement and retention cached count (fail the same alone on base `bd92607`), terminal `slow_request_heads` (load flake: passes alone on branch and base) |
+| Full `npm test` (with `PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright`, `--test-timeout=180000`) | 359 tests, 347 pass, 12 fail, all on the known base list: artifact-uploads, drafts, report-links-recent x2, report-nav reread, packet switcher, sandbox-ports, sandbox-terminal settings, workspace-latency-root x3, workspace-latency. Alone, branch vs base: report-links-recent 1 vs 3 failures, sandbox-terminal 1 vs 1, workspace-latency-root 3 vs 3, workspace-latency 1 vs 1 |
+
+Without `PLAYWRIGHT_BROWSERS_PATH`, about 50 browser tests that launch Playwright's bundled Chromium fail on base and branch alike
+("Executable doesn't exist" under the isolated test HOME), and the live-editor file then hangs with no per-test timeout.
 
 ## Known gaps
 
