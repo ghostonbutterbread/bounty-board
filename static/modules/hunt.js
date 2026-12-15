@@ -3,9 +3,12 @@
  * for depth (URLs, JS files) and, when the terminal service runs with --agent-connect, its
  * Herdr agent list for what is running now.
  *
- *   Hunting set   chips at the top; "Add program" opens the Board's program picker; drag a chip to
- *                 reorder; x removes. Stored in the bounty-board-hunt-set preference. A link may carry
- *                 set=<id>,<id> to show another set without changing the saved one.
+ *   Hunting set   built from the agents: programs with a live Herdr agent first (working, then idle), then
+ *                 programs an agent worked in within the chosen window (GET /api/hunt/activity: agent session
+ *                 folder times), newest first, so they sink as they go quiet; then pinned programs. "Add
+ *                 program" pins one (Board program picker); the pin on a chip toggles it; pinned chips drag
+ *                 to reorder. Pins: bounty-board-hunt-set; window: bounty-board-hunt-recent. A link may carry
+ *                 set=<id>,<id> to show a fixed set instead.
  *   Closest       per program: the bypass board's gem/candidate controls and close-to-bug gadgets.
  *   Matrix        rows are programs, columns are class categories that have any record. A cell says
  *                 found / close / blocked / working / bounded / touched, with tries, runs and flags.
@@ -18,7 +21,13 @@
  */
 (function (root) {
   'use strict';
-  const PREF = 'bounty-board-hunt-set';
+  const PREF = 'bounty-board-hunt-set';               // pinned programs, in the user's order
+  const RECENT_PREF = 'bounty-board-hunt-recent';      // how long a program stays after its agents stop
+  const RECENT_CHOICES = [['active', 'Active agents only'], ['1', 'Agents in the last day'], ['3', 'Agents in the last 3 days'],
+    ['7', 'Agents in the last 7 days'], ['14', 'Agents in the last 14 days'], ['off', 'Pinned only']];
+  const RECENT_DEFAULT = '3';
+  const MAX_ROWS = 24;                                 // /api/hunt takes at most 24 programs
+  const ACTIVE_PROXY_MS = 10 * 60 * 1000;              // without Herdr, this recent a transcript write counts as active
   const VERDICTS = {
     found: ['Found', 'A confirmed finding in this class'],
     close: ['Close', 'A close-to-bug gadget or a gem on the bypass board'],
@@ -71,6 +80,46 @@
     const prefix = str(programId) + '/';
     return (agents || []).filter(a => str(a.cwd_relative) === str(programId) || str(a.cwd_relative).startsWith(prefix));
   }
+  // The program of a Herdr agent from its folder relative to the data root (web_bounty/<name>/...).
+  function programOf(cwdRelative) {
+    const parts = str(cwdRelative).split('/');
+    return parts[0] === 'web_bounty' && parts[1] ? `web_bounty/${parts[1]}` : '';
+  }
+  // The hunting set: live Herdr agents first (working before idle, newest activity first), then programs an agent
+  // worked in within the window (newest first), then pinned ones in the user's order; at most MAX_ROWS.
+  // agents null means the Herdr list is unavailable: a transcript write within ACTIVE_PROXY_MS counts as active.
+  function huntRows({pinned = [], activity = [], agents = null, recent = RECENT_DEFAULT, now = Date.now()} = {}) {
+    const live = new Map();
+    for (const agent of agents || []) {
+      const program = programOf(agent.cwd_relative);
+      if (!program) continue;
+      const entry = live.get(program) || {working: 0, idle: 0, agents: []};
+      if (agent.status === 'working') entry.working++; else entry.idle++;
+      entry.agents.push(agent);
+      live.set(program, entry);
+    }
+    const last = new Map();
+    for (const a of activity || []) { const t = Date.parse(str(a.last)); if (a.program && Number.isFinite(t)) last.set(a.program, t); }
+    const days = Number(recent);
+    const windowMs = Number.isFinite(days) && days > 0 ? days * 86400000 : 0;
+    const rows = new Map();
+    const add = (program, why) => {
+      if (rows.has(program)) return;
+      const t = last.get(program);
+      rows.set(program, {program, why, pinned: pinned.includes(program), live: live.get(program) || null,
+        last: t == null ? null : new Date(t).toISOString()});
+    };
+    if (recent !== 'off') {
+      for (const program of live.keys()) add(program, 'active');
+      if (agents == null) for (const [program, t] of last) if (now - t < ACTIVE_PROXY_MS) add(program, 'active');
+      for (const [program, t] of last) if (windowMs && now - t < windowMs) add(program, 'recent');
+    }
+    for (const program of pinned) add(program, 'pinned');
+    const rank = r => r.why === 'active' ? (r.live && !r.live.working ? 1 : 0) : r.why === 'recent' ? 2 : 3;
+    const when = r => r.last ? Date.parse(r.last) : 0;
+    return [...rows.values()].sort((a, b) => rank(a) - rank(b) ||
+      (rank(a) < 3 ? when(b) - when(a) : pinned.indexOf(a.program) - pinned.indexOf(b.program))).slice(0, MAX_ROWS);
+  }
   // Recon depth for a program: the web and api lanes of the recon overview, added up.
   function depthFor(recon, programId) {
     const rows = (recon?.programs || []).filter(r => r.id === programId);
@@ -116,7 +165,7 @@
   };
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = {parseQuery, buildQuery, readSet, columns, agentsFor, depthFor, compact, age, runOutcome, closestPick};
+    module.exports = {parseQuery, buildQuery, readSet, columns, agentsFor, depthFor, compact, age, runOutcome, closestPick, huntRows, programOf};
     return;
   }
 
@@ -140,10 +189,13 @@
 
   let ctx = null, alive = false, timer = null;
   const view = {query: parseQuery(''), data: null, error: '', loading: false, loadedKey: '', recon: null, agents: null, agentsNote: '',
+    activity: [], sourcesLoaded: false,
     detail: null, detailKey: '', detailError: '', target: null, targetKey: '', dragging: null, expanded: new Set()};
 
   const savedSet = () => readSet(window.BoardPreferences?.get(PREF));
-  const currentSet = () => view.query.set || savedSet();
+  const recentChoice = () => { const v = window.BoardPreferences?.get(RECENT_PREF); return RECENT_CHOICES.some(([k]) => k === v) ? v : RECENT_DEFAULT; };
+  const rows = () => huntRows({pinned: savedSet(), activity: view.activity, agents: view.agents, recent: recentChoice()});
+  const currentSet = () => view.query.set || rows().map(r => r.program);
   function go(changes) {
     const next = {...view.query, ...changes};
     const query = buildQuery(next);
@@ -152,8 +204,9 @@
   }
   function saveSet(set) {
     window.BoardPreferences?.set(PREF, JSON.stringify(set));
-    if (view.query.set) go({set: null}); else { view.loadedKey = ''; load(); }
+    if (view.query.set) go({set: null}); else load();
   }
+  const togglePin = id => { const pinned = savedSet(); saveSet(pinned.includes(id) ? pinned.filter(x => x !== id) : [...pinned, id]); };
 
   async function getJSON(url) {
     const response = await fetch(url, {credentials: 'same-origin', cache: 'no-store', headers: {'X-Requested-With': 'Bounty-Board'}});
@@ -167,19 +220,32 @@
     const key = JSON.stringify(set);
     if (!set.length) { view.data = {programs: []}; view.loadedKey = key; paint(); return; }
     if (!refresh && key === view.loadedKey && view.data) { paint(); return; }
+    view.loadedKey = key;
     view.loading = true; view.error = ''; paint();
     try {
       const params = new URLSearchParams(); set.forEach(p => params.append('program', p)); if (refresh) params.set('refresh', '1');
-      view.data = await getJSON(`/api/hunt?${params}`);
-      view.loadedKey = key;
-    } catch (error) { view.error = error.message || 'The hunt map did not load.'; }
+      const data = await getJSON(`/api/hunt?${params}`);
+      if (view.loadedKey !== key) return;   // the set changed meanwhile; its own load paints
+      view.data = data;
+    } catch (error) { view.error = error.message || 'The hunt map did not load.'; if (view.loadedKey === key) view.loadedKey = ''; }
     view.loading = false;
     paint();
     loadDetail(refresh);
-    loadSide();
+    loadRecon();
   }
-  async function loadSide() {
+  async function loadRecon() {
     try { view.recon = await getJSON('/api/recon/overview'); } catch { view.recon = null; }
+    paint();
+  }
+  // Activity and live agents decide the set: reload the matrix when the set changed, else repaint.
+  async function loadSources(refresh = false) {
+    const [activity] = await Promise.all([getJSON(`/api/hunt/activity${refresh ? '?refresh=1' : ''}`).catch(() => null), loadAgents()]);
+    view.activity = activity?.programs || [];
+    view.sourcesLoaded = true;
+    if (!alive) return;
+    if (JSON.stringify(currentSet()) !== view.loadedKey) load(); else paint();
+  }
+  async function loadAgents() {
     const base = ctx?.state?.data?.capabilities?.terminal_url;
     if (!base) { view.agents = null; view.agentsNote = 'Live agents need the sandbox terminal (--terminal-url) with --agent-connect.'; }
     else {
@@ -189,7 +255,6 @@
         else { const r = await getJSON(base + 'api/agents/active?all=1'); view.agents = r.agents || []; view.agentsNote = ''; }
       } catch (error) { view.agents = null; view.agentsNote = error.status === 401 ? 'Sign in to the terminal to see running agents.' : 'Herdr agents are unavailable.'; }
     }
-    paint();
   }
   async function loadDetail(refresh = false) {
     const {p, c, t} = view.query;
@@ -226,47 +291,74 @@
     }
   }
 
+  function chipFor(row, pinned) {
+    const id = row.program, live = row.live;
+    const state = live ? (live.working ? 'working' : 'idle') : row.why === 'active' ? 'working' : row.why === 'recent' ? 'recent' : 'pinned';
+    const ageText = state === 'working' ? 'now' : row.last ? age(row.last).replace(' ago', '') : '';
+    const tip = [live ? live.agents.map(a => `${a.status}: ${a.label || a.title || a.agent}`).join('\n') : '',
+      row.last ? `Last agent activity ${row.last}` : 'No agent activity recorded', row.pinned ? 'Pinned' : ''].filter(Boolean).join('\n');
+    // Recent chips fade as they age through the window.
+    const days = Number(recentChoice());
+    const fade = state === 'recent' && row.last && days > 0 ? Math.min(1, (Date.now() - Date.parse(row.last)) / (days * 86400000)) : 0;
+    const chip = h('span', {className: 'hunt-chip', role: 'listitem', draggable: row.pinned ? 'true' : null, title: tip,
+      dataset: {state, program: id, pinned: row.pinned ? '1' : null}, style: fade ? `--hunt-fade:${(1 - fade * 0.45).toFixed(2)}` : null},
+      h('span', {className: 'hunt-chip-dot', 'aria-hidden': 'true'}),
+      h('a', {href: `#/programs/${encodeURIComponent(id)}/web/findings`}, programName(id)),
+      live && live.agents.length > 1 ? h('span', {className: 'hunt-chip-n', title: `${live.agents.length} agents`}, live.agents.length) : null,
+      ageText ? h('span', {className: 'hunt-chip-age'}, ageText) : null,
+      h('button', {type: 'button', className: 'hunt-chip-pin', 'aria-pressed': String(row.pinned),
+        'aria-label': row.pinned ? `Unpin ${programName(id)}` : `Pin ${programName(id)} so it stays in the list`,
+        title: row.pinned ? 'Unpin' : 'Pin: keep it in the list after its agents go quiet', onclick: () => togglePin(id)}, icon('thumb-tack')));
+    if (row.pinned) {
+      chip.addEventListener('dragstart', e => { view.dragging = id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); chip.classList.add('dragging'); });
+      chip.addEventListener('dragend', () => { view.dragging = null; chip.classList.remove('dragging'); });
+      chip.addEventListener('dragover', e => { if (view.dragging && view.dragging !== id) { e.preventDefault(); chip.classList.add('drop'); } });
+      chip.addEventListener('dragleave', () => chip.classList.remove('drop'));
+      chip.addEventListener('drop', e => {
+        e.preventDefault(); chip.classList.remove('drop');
+        const from = pinned.indexOf(view.dragging), to = pinned.indexOf(id);
+        if (from < 0 || to < 0 || from === to) return;
+        const next = pinned.slice(); const [moved] = next.splice(from, 1); next.splice(to, 0, moved); saveSet(next);
+      });
+    }
+    return chip;
+  }
+
   function setBar() {
-    const set = currentSet();
     const temporary = !!view.query.set;
-    const chips = set.map((id, index) => {
-      const chip = h('span', {className: 'hunt-chip', draggable: temporary ? null : 'true', dataset: {index: String(index)}, title: temporary ? id : `${id} (drag to reorder)`},
-        h('a', {href: `#/programs/${encodeURIComponent(id)}/web/findings`}, programName(id)),
-        temporary ? null : h('button', {type: 'button', className: 'hunt-chip-x', 'aria-label': `Remove ${programName(id)} from the hunting set`,
-          onclick: () => saveSet(set.filter(x => x !== id))}, icon('times')));
-      if (!temporary) {
-        chip.addEventListener('dragstart', e => { view.dragging = index; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id); chip.classList.add('dragging'); });
-        chip.addEventListener('dragend', () => { view.dragging = null; chip.classList.remove('dragging'); });
-        chip.addEventListener('dragover', e => { if (view.dragging != null) { e.preventDefault(); chip.classList.add('drop'); } });
-        chip.addEventListener('dragleave', () => chip.classList.remove('drop'));
-        chip.addEventListener('drop', e => {
-          e.preventDefault(); chip.classList.remove('drop');
-          const from = view.dragging; if (from == null || from === index) return;
-          const next = set.slice(); const [moved] = next.splice(from, 1); next.splice(index, 0, moved); saveSet(next);
-        });
-      }
-      return chip;
-    });
-    const add = h('button', {type: 'button', className: 'button sm', onclick: event => {
+    const pinned = savedSet();
+    const add = h('button', {type: 'button', className: 'button sm', title: 'Pin a program so it is always listed', onclick: event => {
       window.BoardUI?.openProgramPicker(event.currentTarget, id => {
         if (!id.startsWith('web_bounty/')) { window.BoardUI?.toast?.('The hunt map reads web programs only.', 'warning'); return; }
-        if (!set.includes(id)) saveSet([...savedSet().filter(x => x !== id), id]);
+        if (!savedSet().includes(id)) saveSet([...savedSet(), id]);
       }, {align: 'start'});
     }}, icon('plus'), ' Add program');
+    const windowSelect = h('select', {'aria-label': 'Which programs come from agents', className: 'hunt-window', onchange: event => {
+      window.BoardPreferences?.set(RECENT_PREF, event.target.value); load();
+    }}, RECENT_CHOICES.map(([value, label]) => h('option', {value, selected: value === recentChoice() ? 'true' : null}, label)));
     const tools = h('div', {className: 'hunt-set-tools'},
+      temporary ? null : windowSelect,
       view.data?.programs?.length ? h('span', {className: 'muted'}, 'Read ', age(new Date(Math.min(...view.data.programs.map(p => (p.built_at || Date.now() / 1000) * 1000))).toISOString())) : null,
-      h('button', {type: 'button', className: 'button sm ghost', onclick: () => load(true), disabled: view.loading ? 'true' : null}, icon('refresh'), ' Refresh'));
-    const note = temporary ? h('span', {className: 'hunt-set-note'}, 'Shared set from the link. ',
-      h('button', {type: 'button', className: 'link-button', onclick: () => saveSet(set)}, 'Save as my hunting set'), ' · ',
-      h('button', {type: 'button', className: 'link-button', onclick: () => go({set: null})}, 'Show my set')) : null;
+      h('button', {type: 'button', className: 'button sm ghost', onclick: () => { loadSources(true); load(true); }, disabled: view.loading ? 'true' : null}, icon('refresh'), ' Refresh'));
+    let chips;
+    if (temporary) chips = view.query.set.map(id => h('span', {className: 'hunt-chip', role: 'listitem', dataset: {state: 'pinned'}, title: id},
+      h('a', {href: `#/programs/${encodeURIComponent(id)}/web/findings`}, programName(id))));
+    else chips = rows().map(row => chipFor(row, pinned));
+    const note = temporary ? h('span', {className: 'hunt-set-note'}, 'Fixed set from the link. ',
+      h('button', {type: 'button', className: 'link-button', onclick: () => saveSet([...new Set([...savedSet(), ...view.query.set])])}, 'Pin these'), ' · ',
+      h('button', {type: 'button', className: 'link-button', onclick: () => go({set: null})}, 'Back to my agents'))
+      : h('span', {className: 'hunt-set-note'}, recentChoice() === 'off' ? 'Pinned programs only.' : 'Live agents first, then recent agent work, then pins.');
     return h('div', {className: 'panel hunt-setbar'},
-      h('div', {className: 'hunt-set-label'}, h('strong', {}, 'Hunting'), note),
-      h('div', {className: 'hunt-chips', role: 'list', 'aria-label': 'Programs in the hunting set'}, chips, temporary ? null : add), tools);
+      h('div', {className: 'hunt-set-label'}, h('strong', {}, 'Hunting'), note), tools,
+      h('div', {className: 'hunt-chips', role: 'list', 'aria-label': 'Programs in the hunting set'}, chips, temporary ? null : add));
   }
 
   function body() {
     const set = currentSet();
-    if (!set.length) return h('div', {className: 'panel state'}, 'Add the programs you are hunting. Each shows which classes were tried, what is blocking them and what is closest to a bug.');
+    if (!view.query.set && !view.sourcesLoaded) return h('div', {className: 'panel state'}, 'Looking for agents…');
+    if (!set.length) return h('div', {className: 'panel state'}, recentChoice() === 'off'
+      ? 'Nothing is pinned. Add the programs you are hunting, or show the programs your agents work in.'
+      : 'No agent is working in a program and none worked in one within this window. Widen the window, or add a program to pin it.');
     if (view.error) return h('div', {className: 'message danger'}, view.error);
     if (!view.data?.programs) return h('div', {className: 'panel state'}, 'Reading attempts, coverage, controls and gadgets…');
     const programs = view.data.programs;
@@ -297,6 +389,7 @@
       h('ul', {className: 'hunt-close-list'}, pick.map(row)));
   }
 
+  const lastAgent = program => view.activity.find(a => a.program === program)?.last || null;
   function matrix(programs) {
     const cols = columns(programs);
     const head = h('tr', {}, h('th', {scope: 'col', className: 'hunt-prog-h'}, 'Program'),
@@ -315,6 +408,7 @@
             h('span', {title: 'URLs with a test run'}, compact(depth.tested_urls), ' tested')] : null,
           h('span', {title: 'Surfaces in the coverage registry'}, compact(p.totals?.surfaces), ' surfaces'),
           h('span', {title: 'Attempts recorded / runs'}, compact(p.totals?.attempts), ' tries / ', compact(p.totals?.runs), ' runs')),
+        !(running && running.length) && lastAgent(p.program) ? h('span', {className: 'hunt-last'}, 'Agent ', when(lastAgent(p.program))) : null,
         p.totals?.last ? h('span', {className: 'hunt-last'}, 'Last try ', when(p.totals.last)) : null,
         p.bypass && !p.bypass.available && p.bypass.reason !== 'no_controls' ? h('span', {className: 'hunt-note', title: p.bypass.reason}, 'Bypass board unavailable') : null);
       const cells = cols.map(cls => {
@@ -543,9 +637,15 @@
       const query = parseQuery(context.state.huntQuery || '');
       const before = view.query;
       view.query = query;
-      if (fresh) { timer = setInterval(() => { if (!document.hidden) loadSide(); }, 30000); }
+      if (fresh) {
+        timer = setInterval(() => { if (!document.hidden) loadSources(); }, 30000);
+        loadSources();
+        if (query.set) load();
+        paint();
+        return;
+      }
       const setChanged = JSON.stringify(currentSet()) !== view.loadedKey;
-      if (fresh || setChanged) load();
+      if (setChanged) load();
       else if (before.p !== query.p || before.c !== query.c || before.t !== query.t) { paint(); loadDetail(); }
       else paint();
     },

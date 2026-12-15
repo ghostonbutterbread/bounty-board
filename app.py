@@ -1749,7 +1749,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 # Read-only: gadget-tagged MapStore entries across every program and lane (primitives.py).
                 from primitives import handle_request as primitives_request
                 return primitives_request(self, url, root_snapshot, FAMILIES, map_entries)
-            if url.path in ('/api/hunt', '/api/hunt/class', '/api/hunt/target'):
+            if url.path in ('/api/hunt', '/api/hunt/class', '/api/hunt/target', '/api/hunt/activity'):
                 # Read-only: what we hunted per program and class (hunt_map.py).
                 return hunt.handle(self, url)
             if url.path == '/api/collaboration':

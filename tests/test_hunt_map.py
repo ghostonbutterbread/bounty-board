@@ -1,11 +1,13 @@
 """Hunt map (hunt_map.py): per-program coverage by class, the class panel, a URL's attempts, the HTTP contract."""
 import json
+import os
 import subprocess
 import tempfile
 import threading
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest import mock
 
 import app
 import hunt_map
@@ -188,6 +190,101 @@ class HuntHttpTest(unittest.TestCase):
         self.assertEqual(self.get('/api/hunt'), (200, {'root_instance': self.get('/api/hunt')[1]['root_instance'], 'programs': [], 'cache_seconds': 60}))
 
 
+class AgentActivityTest(unittest.TestCase):
+    """GET /api/hunt/activity: last agent activity per program from agent session folder times."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.root = self.home / 'Shared'
+        base = self.root / 'web_bounty'
+        for name in ('canva', 'canva-mbb', 'nord-security-mbb', '_campaigns'):
+            (base / name / 'web').mkdir(parents=True)
+        (base / 'nord-security').symlink_to(base / 'nord-security-mbb', target_is_directory=True)
+        self.omp = self.home / '.omp' / 'agent' / 'sessions'
+        self.claude = self.home / '.claude' / 'projects'
+        self.now = 1_800_000_000
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def session(self, base, name, age, subfolder=False):
+        folder = base / name
+        target = folder / 'sub' if subfolder else folder
+        target.mkdir(parents=True, exist_ok=True)
+        path = target / 'x.jsonl'
+        path.write_text('{}')
+        os.utime(path, (self.now - age, self.now - age))
+        os.utime(target, (self.now - age, self.now - age))
+        if subfolder:
+            os.utime(folder, (self.now - 10_000, self.now - 10_000))
+        return path
+
+    def activity(self, sources=None):
+        sources = sources or [('omp', self.omp, hunt_map.omp_slug), ('claude', self.claude, hunt_map.claude_slug)]
+        return hunt_map.agent_activity(self.root, self.home, sources)
+
+    def test_slugs_match_the_agents_folder_names(self):
+        folder = self.root / 'web_bounty' / 'sumsub-mbb-og' / 'web'
+        self.assertEqual(hunt_map.omp_slug(folder, self.home), '-Shared-web_bounty-sumsub-mbb-og-web')
+        self.assertEqual(hunt_map.claude_slug(folder), hunt_map.claude_slug(str(self.home)) + '-Shared-web-bounty-sumsub-mbb-og-web')
+        self.assertEqual(hunt_map.omp_slug(Path('/srv/data/web_bounty/x'), self.home), '-srv-data-web_bounty-x')
+
+    def test_latest_per_program_longest_slug_alias_and_ignored_folders(self):
+        self.session(self.omp, '-Shared-web_bounty-canva-web', 3600)
+        self.session(self.omp, '-Shared-web_bounty-canva-mbb-web-notes', 60)        # canva-mbb, not canva
+        self.session(self.claude, hunt_map.claude_slug(self.root / 'web_bounty' / 'canva'), 7200)
+        self.session(self.omp, '-Shared-web_bounty-nord-security-web', 120)          # alias of nord-security-mbb
+        self.session(self.omp, '-Shared-web_bounty', 10)                             # web_bounty itself: no program
+        self.session(self.omp, '-Shared-web_bounty-_campaigns-web', 10)              # underscore: not a program
+        self.session(self.omp, '-Shared-web_bounty-ghost-web', 10)                   # no such program
+        self.session(self.omp, '-Shared-web_bounty-canva-web-deep', 30, subfolder=True)   # a subagent folder's time counts
+        programs, sources = self.activity()
+        self.assertEqual(sources, [{'name': 'omp', 'available': True}, {'name': 'claude', 'available': True}])
+        iso = lambda age: hunt_map.time.strftime('%Y-%m-%dT%H:%M:%SZ', hunt_map.time.gmtime(self.now - age))
+        self.assertEqual(programs, [
+            {'program': 'web_bounty/canva', 'last': iso(30), 'by': {'omp': iso(30), 'claude': iso(7200)}},
+            {'program': 'web_bounty/canva-mbb', 'last': iso(60), 'by': {'omp': iso(60)}},
+            {'program': 'web_bounty/nord-security-mbb', 'last': iso(120), 'by': {'omp': iso(120)}},
+        ])
+
+    def test_missing_source_and_cache(self):
+        self.session(self.omp, '-Shared-web_bounty-canva-web', 10)
+        programs, sources = self.activity([('omp', self.omp, hunt_map.omp_slug), ('claude', self.home / 'nope', hunt_map.claude_slug)])
+        self.assertEqual([p['program'] for p in programs], ['web_bounty/canva'])
+        self.assertEqual(sources[1], {'name': 'claude', 'available': False})
+        hunt = hunt_map.HuntMap(lambda: (self.root, None, 'r'), app.read_file, app.ledger, app.coverage, app.map_entries,
+                                home=self.home, session_sources=[('omp', self.omp, hunt_map.omp_slug)])
+        first = hunt.activity(self.root)
+        self.assertIs(hunt.activity(self.root), first)
+        self.session(self.omp, '-Shared-web_bounty-canva-mbb-web', 5)
+        self.assertEqual(len(hunt.activity(self.root, refresh=True)['programs']), 2)
+
+    def test_http(self):
+        self.session(self.omp, '-Shared-web_bounty-canva-web', 10)
+        with mock.patch.dict(os.environ, {'HOME': str(self.home)}):
+            server = app.make_server(self.root, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            def get(path):
+                conn = HTTPConnection('127.0.0.1', server.server_port, timeout=20)
+                conn.request('GET', path)
+                response = conn.getresponse()
+                body = json.loads(response.read())
+                conn.close()
+                return response.status, body
+            status, body = get('/api/hunt/activity')
+            self.assertEqual(status, 200)
+            self.assertEqual([p['program'] for p in body['programs']], ['web_bounty/canva'])
+            self.assertEqual(body['cache_seconds'], 30)
+            self.assertEqual(get('/api/hunt/activity?refresh=1')[0], 200)
+            self.assertEqual(get('/api/hunt/activity?program=x')[0], 400)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 class HuntSetPreferenceTest(unittest.TestCase):
     def test_validation(self):
         key = 'bounty-board-hunt-set'
@@ -196,6 +293,11 @@ class HuntSetPreferenceTest(unittest.TestCase):
         for bad in ('{}', json.dumps([ACME, ACME]), json.dumps([''] ), json.dumps([1]), json.dumps([f'p{i}' for i in range(25)]), 'nope'):
             with self.assertRaises(ValueError, msg=bad):
                 user_preferences.validate({key: bad})
+        for value in ('active', '1', '3', '7', '14', 'off'):
+            user_preferences.validate({'bounty-board-hunt-recent': value})
+        for bad in ('2', '', 'all', '"3"'):
+            with self.assertRaises(ValueError, msg=bad):
+                user_preferences.validate({'bounty-board-hunt-recent': bad})
 
 
 if __name__ == '__main__':
