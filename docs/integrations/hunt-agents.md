@@ -47,3 +47,8 @@
 
 `hunt_map.py`, `app.py`, `user_preferences.py` and static files: merge into `board-v1.1` and restart
 `bounty-board.service` alone. Ryu's OK required.
+
+## Decision
+
+- 2026-12-14: Ryu: "yes" to merge into `board-v1.1`, restart `bounty-board.service` and push to `origin feat/board-v1.1`.
+  Deferred: none Board-side.
