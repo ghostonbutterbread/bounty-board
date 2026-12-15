@@ -34,6 +34,8 @@
 | `python3 -m unittest tests.test_hunt_map` | 17 OK (new: slugs match the agents' folder names, latest per program with longest-slug, alias, ignored folders and subagent folder times, a missing source, cache and refresh, HTTP and 400, window preference) |
 | `static/tests/hunt.test.cjs` | 7 pass (new: ordering live working/idle, recent window, pins, active-only, pinned-only, transcript stand-in for active, 24 cap, `programOf`) |
 | `static/tests/hunt.synthetic.test.cjs` | pass: set from agents (active, recent, 10-day program left out), windows 14 / active / off, pin by picker and chip, drag pinned, unpin, pinned program stays in recent order, matrix order and "Agent 2 d ago", fixed link not saved, then the existing class panel checks |
+| `tests/safe_suite.py` | 1000 run, 3 failures: `test_config` acknowledgement and retention cached count (known base), terminal ports `n1` (passes alone on branch and base `9e28ae1`) |
+| Full `npm test` (`PLAYWRIGHT_BROWSERS_PATH`, `--test-timeout=180000`) | 360 tests, 345 pass, 15 fail: the 12 of the hunt-map run plus new-tab flakes. Alone, branch vs base: report-links-recent 4 vs 4, report-agent 0 vs 0, evidence-artifacts 1 vs 0 then 0, 0, 0 on three reruns (its Ctrl+click new-tab step) |
 | Real data (read-only preview, :9101) | 16 ms for 32 programs; the six programs being hunted came first, then earlywarning, soundcloud, files.com |
 
 ## Known gaps
