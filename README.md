@@ -12,7 +12,7 @@ Requires Python 3.11 or newer; the server's Python code uses the standard librar
 python3 app.py --root "$HOME/Shared" --port 9001
 ```
 
-Open `http://127.0.0.1:9001/` on the same machine. Alternatively, create a JSON config outside the repository:
+Open `http://127.0.0.1:9001/` on the same machine. The server keeps parsed ledgers, MapStore indexes, coverage databases and per-report facts in memory while their files are unchanged (`read_cache.py`; a file changed in the last 2 s is always reread), gzips large responses, and lets the browser keep scripts and styles until they change, so a reload transfers and parses far less (on real data: `/api/data` 1.8 to 5.3 s and 19 MB, now about 0.4 s and 3.3 MB). Long coverage and MapStore lists show 100 records with Show more / Show all. Alternatively, create a JSON config outside the repository:
 
 ```json
 {"root": "/path/to/Shared", "port": 9001}
