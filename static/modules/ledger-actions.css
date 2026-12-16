@@ -31,3 +31,13 @@
 .ledger-review-list label{display:grid;gap:2px;font-size:var(--text-md)}
 tr[draggable=true]>td:first-child{cursor:grab}
 .dragging-finding tr[draggable=true]>td:first-child{cursor:grabbing}
+/* Quick gadget (feat/board-gadget-quick): the "Gadget" pill after the severities,
+   the folded fields, and the sidebar Gadgets link as a drop target on every page. */
+.pill.badge.gadget{border-style:dashed;border-color:var(--accent);color:var(--accent-text);background:var(--accent-soft)}
+.pill.badge.gadget::before{content:"\f12e";font-family:FontAwesome;margin-right:5px;font-size:.95em}
+.ledger-more{margin:var(--space-2) 0;border:1px solid var(--border);border-radius:var(--radius);padding:var(--space-2) var(--space-3);background:var(--surface-2)}
+.ledger-more>summary{cursor:pointer;font-size:var(--text-md);color:var(--text-2)}
+.ledger-more[open]>summary{margin-bottom:var(--space-2)}
+[data-recent-drag]{cursor:grab}
+.dragging-findings .sidebar a[data-drop-quick]{outline:1px dashed var(--border-strong);outline-offset:-3px}
+.sidebar a[data-drop-quick].drop-active{outline:2px solid var(--accent);outline-offset:-2px}

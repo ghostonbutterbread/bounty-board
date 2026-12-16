@@ -346,11 +346,13 @@
     onClose: () => { if (trigger.classList.contains('point-anchor')) trigger.remove(); restoreFocus?.(); }});
   function severityPills(trigger, entries, restoreFocus) {
     const current = entries.length === 1 || entries.every(e => e.row.severity === entries[0].row.severity) ? entries[0]?.row.severity : null;
+    // One finding: "Gadget" sits after the severities (ledger-actions.js quick gadget form).
+    const gadget = entries.length === 1 ? LA()?.gadgetGroup?.(entries[0]) : null;
     pills(trigger, restoreFocus, {label: entries.length > 1 ? `Change severity for ${countLabel(entries.length)}` : 'Change severity', current,
-      groups: [{options: ctx.ui.severityOptions(SEVERITIES)}],
+      groups: [{options: ctx.ui.severityOptions(SEVERITIES)}, ...(gadget ? [gadget] : [])],
       note: entries.length > 1 ? `Applies to ${countLabel(entries.length)}, saved one at a time.` : '',
       disabledHint: canEdit('severity') ? '' : OFF_HINT,
-      onPick: option => changeSeverity(entries, option.value)});
+      onPick: option => option.value === LA()?.GADGET ? LA().openQuickGadget(entries[0]) : changeSeverity(entries, option.value)});
   }
   function submissionPills(trigger, entries, restoreFocus) {
     const states = entries.map(e => submission(e.row));
@@ -771,5 +773,7 @@
   // and copyIds are reused by recent-reports.js for mapped report rows.
   window.BoardFindingActions = {selected: () => [...selected], clearSelection, isPlaceholder, SEVERITIES,
     entry: (programId, lane, fid) => ctx ? resolve(keyOf(programId, lane, fid)) : null, keyOf,
+    // Keys of the rows being dragged (drill-down drags), for the sidebar Gadgets target.
+    dragged: () => dragKeys ? [...dragKeys] : null,
     severityPills, submissionPills, statusPills, classDialog, actionsMenu, copyIds, submission, canEdit, canSubmit, isArchived, OFF_HINT};
 })();

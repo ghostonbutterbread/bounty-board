@@ -70,6 +70,7 @@
   const programHref = item => ctx.hrefFor({program: item.program, lane: item.lane, section: 'findings'});
   // ---- finding actions on mapped rows ------------------------------------
   const FA = () => window.BoardFindingActions;
+  const LA = () => window.BoardLedgerActions;
   const NA = () => window.BoardReportNa;
   function entryFor(item) {
     const f = item.finding; if (!f || !f.fid) return null;
@@ -95,6 +96,19 @@
     const label = ui().submissionLabel ? ui().submissionLabel(row) : '';
     return `<button type="button" class="pick-trigger" ${attrs} aria-label="Submission: ${esc(label)}${writable ? `. Change submission of ${esc(row.id)}` : esc(readOnly)}">${ui().submissionBadge ? ui().submissionBadge(row) : esc(label)}</button>`;
   };
+  // A report row that belongs to a standard finding drags onto the sidebar's
+  // Gadgets link: the quick gadget form for that finding (ledger-actions.js).
+  const dragAttr = item => item.finding?.fid && WRITABLE_FID.test(String(item.finding.fid)) ? ' draggable="true" data-recent-drag' : '';
+  document.addEventListener('dragstart', event => {
+    const row = event.target.closest?.('[data-recent-row][data-recent-drag]');
+    if (!row || !ctx?.app.contains(row) || event.target.closest?.('input, select, textarea, button')) return;
+    const item = itemFor(row), entry = item && entryFor(item);
+    if (!entry || !LA()?.setDraggedEntry) return;
+    event.dataTransfer.setData(LA().KEY_TYPE, JSON.stringify([String(item.program), String(item.lane), String(entry.row.id)]));
+    if (!event.dataTransfer.types.includes('text/plain')) event.dataTransfer.setData('text/plain', String(entry.row.id));
+    event.dataTransfer.effectAllowed = 'copyMove';
+    LA().setDraggedEntry(entry);
+  });
   const naHtml = item => NA() ? NA().toggleHtml({program: item.program, lane: item.lane, path: item.path, na: item.na === true, label: item.title || item.name, disabled: item.naAvailable === false ? true : null}) : '';
   const findingCell = item => item.finding
     ? `<span class="recent-finding-cell"><a class="link-button id-link" href="${esc(ctx.hrefFor({program: item.program, lane: item.lane, section: 'findings', finding: item.finding.fid}))}" title="${esc(item.finding.title || '')}">${esc(item.finding.fid)}</a>${pickHtml(item, 'sev')}${pickHtml(item, 'sub')}</span>`
@@ -411,7 +425,7 @@
       }
       const rows = d.items.map(item => {
         const stale = item.kept || !matchesNow(item);
-        return `<tr data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${item.na || stale ? ` class="${[item.na ? 'is-na' : '', stale ? 'is-stale' : ''].filter(Boolean).join(' ')}"` : ''}${stale ? ' data-stale="true"' : ''}>
+        return `<tr data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na || stale ? ` class="${[item.na ? 'is-na' : '', stale ? 'is-stale' : ''].filter(Boolean).join(' ')}"` : ''}${stale ? ' data-stale="true"' : ''}>
         <td class="recent-report"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-path">${esc(item.path)}</span>${updatedHtml(item)}${stale ? '<span class="stale-note">No longer matches</span>' : ''}</td>
         <td class="recent-class">${classCell(item)}</td>
         <td class="recent-program"><a class="link-button" href="${esc(programHref(item))}">${esc(item.program_name)}</a><span class="id">${esc(item.family)}</span></td>
@@ -520,7 +534,7 @@
     }
   }
   // The Recent row (reference row design), shared by the dashboard and Recon panels.
-  const dashRow = (item, d) => `<li data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${item.na ? ' class="is-na"' : ''}><span class="recent-dash-main"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-where">${esc(item.program_name)} / ${esc(item.lane)}${item.finding ? ` · ${esc(item.finding.fid)}` : ''}${classText(item) ? ` · <span class="recent-class-label" title="${esc(`Recorded class: ${item.finding.class.raw ?? ''}`)}">${esc(classText(item))}</span>` : ''}${item.updated_file ? ` · <span class="recent-updated">Updated ${esc(item.updated_file)}</span>` : ''}</span></span><span class="frow-sev">${pickHtml(item, 'sev')}</span><span class="frow-subm">${pickHtml(item, 'sub')}</span><span class="recent-when">${timeCell(item.modified, d)}</span><span class="recent-na">${naHtml(item)}</span></li>`;
+  const dashRow = (item, d) => `<li data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na ? ' class="is-na"' : ''}><span class="recent-dash-main"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-where">${esc(item.program_name)} / ${esc(item.lane)}${item.finding ? ` · ${esc(item.finding.fid)}` : ''}${classText(item) ? ` · <span class="recent-class-label" title="${esc(`Recorded class: ${item.finding.class.raw ?? ''}`)}">${esc(classText(item))}</span>` : ''}${item.updated_file ? ` · <span class="recent-updated">Updated ${esc(item.updated_file)}</span>` : ''}</span></span><span class="frow-sev">${pickHtml(item, 'sev')}</span><span class="frow-subm">${pickHtml(item, 'sub')}</span><span class="recent-when">${timeCell(item.modified, d)}</span><span class="recent-na">${naHtml(item)}</span></li>`;
   function panelHtml() {
     const d = panel.data;
     const row = item => dashRow(item, d);

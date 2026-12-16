@@ -240,11 +240,39 @@
   const CHAIN = [['ready', 'Ready: keep in synthesis'], ['deferred', 'Deferred: revisit on chain_watch'], ['watch', 'Watch: wake on a named condition']];
   const RESIDUAL = ['reachability', 'format', 'enforcement-point', 'trust-anchor', 'oracle', 'capability'];
 
-  function openMoveDialog(entry, destination) {
+  // Quick gadget (feat/board-gadget-quick): where a gadget usually crosses, by
+  // the finding's class category. Only a starting value; always editable.
+  const CROSSES = {xss: 'attacker origin->victim browser', client_injection: 'attacker input->victim browser',
+    csrf: 'attacker site->victim session', open_redirect: 'trusted origin->attacker URL', ssrf: 'client->server-side fetch',
+    broken_access_control: "user->another user's object", authentication_session: 'anonymous->authenticated session',
+    server_injection: 'client input->server interpreter', rce: 'client input->server execution',
+    sensitive_data_exposure: 'server->client (exposed data)', file_handling: 'client file or path->server filesystem',
+    misconfiguration: 'client->server configuration', business_logic: 'user->business rule', app_integration: 'web->native app',
+    ai_security: 'untrusted content->AI agent'};
+  const categoryOf = row => {
+    if (row.class_category && row.class_category !== 'unclassified') return row.class_category;
+    const t = window.BoardTaxonomy;
+    return t?.ready?.() && row.class ? t.normalizeClass(row.class)?.category : null;
+  };
+  const crossesGuess = row => CROSSES[categoryOf(row)] || 'client->server';
+  // The "Gadget" choice in severity pickers. Not a severity: it opens the quick
+  // gadget form, which moves the finding to Gadgets and archives it.
+  const GADGET = 'gadget:move';
+  function gadgetOption(entry) {
+    const cap = caps()?.reclassify?.gadgets;
+    const usable = !!cap?.enabled && !!rootInstance() && !!entry?.row?.metadata_revision;
+    return {value: GADGET, label: 'Gadget', tone: 'gadget', disabled: !usable,
+      title: usable ? 'Not a severity: make this finding a gadget (MapStore) and archive it' : (cap?.reason || 'Gadgets need the BBH writer.')};
+  }
+  const gadgetGroup = entry => ({label: 'Not a bug on its own?', options: [gadgetOption(entry)]});
+  const openQuickGadget = entry => openMoveDialog(entry, 'gadgets', {quick: true});
+
+  function openMoveDialog(entry, destination, {quick = false} = {}) {
     const cap = caps()?.reclassify?.[destination];
     const name = DESTINATIONS[destination];
     const row = entry.row;
-    const node = dialog(`Move to ${name}: ${label(entry)}`, 'ledger-move-preview');
+    const quickGadget = quick && destination === 'gadgets';
+    const node = dialog(quickGadget ? `Make a gadget: ${label(entry)}` : `Move to ${name}: ${label(entry)}`, 'ledger-move-preview');
     const box = status();
     const field = (id, text, input, help) => [el('label', {for: id, text}), help ? el('div', {}, input, el('p', {className: 'hint', text: help})) : input];
     const input = (id, value, attrs = {}) => el('input', {id, value: value ?? '', ...attrs});
@@ -252,7 +280,8 @@
     const surface = input('ledger-move-surface', slug(row.class) || 'ledger', {maxlength: '64'});
     const tags = input('ledger-move-tags', '', {placeholder: 'Optional, comma separated'});
     const note = el('textarea', {id: 'ledger-move-note', rows: '3', maxlength: '4000', placeholder: 'Optional context for future agents'});
-    const archive = el('input', {type: 'checkbox', id: 'ledger-move-archive'});
+    // A gadget is not reportable on its own, so moving one archives the finding by default.
+    const archive = el('input', {type: 'checkbox', id: 'ledger-move-archive', checked: destination === 'gadgets'});
     const fields = [
       ...field('ledger-move-title', 'Title', title),
       ...field('ledger-move-surface', 'Surface', surface, 'MapStore surface, for example xss or auth.'),
@@ -262,9 +291,9 @@
     const gadget = {};
     if (destination === 'gadgets') {
       gadget.tier = el('select', {id: 'ledger-move-tier'}, el('option', {value: 'confirmed', text: 'Confirmed gadget'}), el('option', {value: 'residual', text: 'Residual (tags gadget, residual)'}));
-      gadget.grants = input('ledger-cap-grants', '', {maxlength: '300', placeholder: 'Access or effect this primitive gives'});
-      gadget.requires = input('ledger-cap-requires', '', {maxlength: '300', placeholder: 'Preconditions, auth state, user interaction'});
-      gadget.crosses = input('ledger-cap-crosses', '', {maxlength: '300', placeholder: 'For example client->server'});
+      gadget.grants = input('ledger-cap-grants', quickGadget ? String(row.title || '').slice(0, 300) : '', {maxlength: '300', placeholder: 'Access or effect this primitive gives'});
+      gadget.requires = input('ledger-cap-requires', '', {maxlength: '300', placeholder: quickGadget ? 'What it still needs: auth state, a victim action, a second bug…' : 'Preconditions, auth state, user interaction'});
+      gadget.crosses = input('ledger-cap-crosses', quickGadget ? crossesGuess(row) : '', {maxlength: '300', placeholder: 'For example client->server'});
       gadget.crosses_detail = input('ledger-cap-crosses-detail', '', {maxlength: '300', placeholder: 'Optional'});
       gadget.chain_status = el('select', {id: 'ledger-cap-chain'}, ...CHAIN.map(([v, t]) => el('option', {value: v, text: t, selected: v === 'deferred'})));
       gadget.chain_watch = input('ledger-cap-watch', '', {maxlength: '300', placeholder: 'What should wake this gadget'});
@@ -279,9 +308,21 @@
       residualRows.forEach(n => n.classList.add('ledger-residual'));
       fields.push(...residualRows);
     }
-    const form = el('div', {className: 'ledger-form'}, ...fields);
+    let form;
     const preview = el('div', {id: 'ledger-move-preview'});
-    const confirm = el('button', {type: 'button', className: 'button', text: `Move to ${name}`, disabled: true, 'aria-describedby': 'ledger-move-reason'});
+    if (quickGadget) {
+      // The four capability fields first; title, surface, tier, watch, tags, note and the preview fold away.
+      const pick = (...ids) => ids.flatMap(id => {
+        const at = fields.findIndex(n => n.getAttribute?.('for') === id);
+        return at < 0 ? [] : fields.splice(at, 2);
+      });
+      const main = pick('ledger-cap-grants', 'ledger-cap-requires', 'ledger-cap-crosses', 'ledger-cap-chain');
+      const more = el('details', {className: 'ledger-more'}, el('summary', {text: 'More fields: title, surface, tier, watch, tags, note'}),
+        el('div', {className: 'ledger-form'}, ...fields), preview);
+      form = el('div', {}, el('p', {className: 'hint', text: `Saves ${row.id} as a gadget in ${entry.program.name} / ${entry.lane.name} (a MapStore entry tagged gadget, pointing back to the finding). The finding, its evidence and report stay. Enter saves.`}),
+        el('div', {className: 'ledger-form'}, ...main), more);
+    } else form = el('div', {className: 'ledger-form'}, ...fields);
+    const confirm = el('button', {type: 'button', className: 'button', text: quickGadget ? 'Make gadget' : `Move to ${name}`, disabled: true, 'aria-describedby': 'ledger-move-reason'});
     const reason = el('p', {className: 'message warning', id: 'ledger-move-reason'});
     const dl = pairs => el('dl', {className: 'ledger-preview'}, ...pairs.flatMap(([k, v]) => [el('dt', {text: k}), el('dd', {className: 'record-value', text: v || 'Not recorded'})]));
     const tagList = () => tags.value.split(',').map(t => slug(t)).filter(Boolean);
@@ -320,9 +361,17 @@
       reason.className = `message${!cap?.enabled || issue ? ' warning' : ''}`;
       confirm.disabled = !cap?.enabled || !!issue || busy || !rootInstance() || !row.metadata_revision;
     };
-    node.append(form, el('label', {className: 'ledger-check'}, archive, ' Also set the finding status to archive'), preview, reason, box,
-      el('div', {className: 'ledger-dialog-actions'}, confirm, closeButton(node, 'Close')));
+    const fullForm = quickGadget ? el('button', {type: 'button', className: 'button subtle', text: 'Full form…'}) : null;
+    fullForm?.addEventListener('click', () => { node.close(); openMoveDialog(entry, 'gadgets'); });
+    node.append(form, el('label', {className: 'ledger-check'}, archive, quickGadget ? ' Archive the finding (hidden from the ledger; Show archived brings it back)' : ' Also set the finding status to archive'),
+      ...(quickGadget ? [] : [preview]), reason, box,
+      el('div', {className: 'ledger-dialog-actions'}, confirm, fullForm, closeButton(node, 'Close')));
     node.addEventListener('input', refresh); node.addEventListener('change', refresh);
+    if (quickGadget) node.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing || !event.target.matches?.('input:not([type=checkbox])')) return;
+      event.preventDefault();
+      if (!confirm.disabled) confirm.click();
+    });
     confirm.addEventListener('click', async () => {
       if (problem()) return;
       confirm.disabled = true; show(box, `Creating the ${name} entry through BBH; waiting for confirmation.`);
@@ -335,6 +384,10 @@
         if (Array.isArray(lane.gadgets) && (result.map_entry.tags || []).includes('gadget')) lane.gadgets.push(result.map_entry);
         show(box, `Created ${name} entry recon/maps/${result.map_entry.path}. The finding and its evidence were kept.`, 'success');
         ctx.render();
+        if (quickGadget) {
+          node.close();
+          window.BoardUI?.toast?.(`${row.id} is now a gadget: recon/maps/${result.map_entry.path}${archive.checked ? '. The finding was archived.' : '.'}`, 'success', {timeout: 6000});
+        }
       } catch (error) {
         const partial = error.code === 'partial_reclassify';
         show(box, partial ? 'The MapStore entry was created, but the finding changed and was not annotated. Refresh and review.' : `${error.code === 'busy' ? 'Another update is in progress.' : failure(error)} Your entries are still in this form.`, 'warning');
@@ -342,7 +395,7 @@
       }
     });
     refresh();
-    node.showModal(); title.focus();
+    node.showModal(); (quickGadget ? gadget.requires : title).focus();
   }
 
   function openAddDialog() {
@@ -445,9 +498,32 @@
   // MapStore). Styling comes from the redesign: .dragging-finding on <body>
   // outlines every target, .drop-active marks the one under the pointer.
   const DRAG_TYPE = 'application/x-bounty-board-finding';
-  let dragged = null;
+  // Rows from other lists (Recent reports, Submissions, dashboard drill-downs)
+  // name their finding by key, and the module that started the drag hands over
+  // the entry (setDraggedEntry); they drop on the sidebar's Gadgets link, which
+  // opens the quick gadget form (feat/board-gadget-quick).
+  const KEY_TYPE = 'application/x-bounty-board-finding-key';
+  const FINDINGS_TYPE = 'application/x-bounty-board-findings';
+  let dragged = null, draggedEntry = null;
   const dropTarget = event => event.target.closest?.('[data-drop-target]');
-  const clearDrag = () => { dragged = null; document.body.classList.remove('dragging-finding'); document.querySelectorAll('.drop-active').forEach(n => n.classList.remove('drop-active')); };
+  const clearDrag = () => { dragged = null; draggedEntry = null; document.body.classList.remove('dragging-finding'); document.querySelectorAll('.drop-active').forEach(n => n.classList.remove('drop-active')); };
+  function setDraggedEntry(entry) {
+    draggedEntry = entry || null;
+    if (draggedEntry) document.body.classList.add('dragging-finding');
+  }
+  // The one finding a drill-down drag carries (finding-actions.js), when it is one.
+  function drillEntry() {
+    const keys = window.BoardFindingActions?.dragged?.();
+    if (!Array.isArray(keys) || keys.length !== 1) return null;
+    try { const [pid, lane, fid] = JSON.parse(keys[0]); return window.BoardFindingActions.entry(pid, lane, fid); } catch { return null; }
+  }
+  const carried = event => dragged || draggedEntry || event.dataTransfer?.types?.includes(DRAG_TYPE) || event.dataTransfer?.types?.includes(KEY_TYPE);
+  const accepts = (target, event) => carried(event) || (target.hasAttribute('data-drop-quick') && !!drillEntry());
+  function droppedEntry(event) {
+    if (draggedEntry) return draggedEntry;
+    const id = event.dataTransfer?.getData(DRAG_TYPE) || dragged;
+    return id ? currentEntry(id) : drillEntry();
+  }
   document.addEventListener('dragstart', event => {
     const row = event.target.closest?.('tr[data-finding-id][draggable="true"]');
     if (!row || !ctx) return;
@@ -462,17 +538,27 @@
   document.addEventListener('dragend', clearDrag);
   document.addEventListener('dragover', event => {
     const target = dropTarget(event);
-    if (!target || !(dragged || event.dataTransfer?.types?.includes(DRAG_TYPE))) return;
+    if (!target || !accepts(target, event)) return;
+    // Only the sidebar's Gadgets link takes rows from outside the open lane.
+    if (!target.hasAttribute('data-drop-quick') && (draggedEntry || !(dragged || event.dataTransfer?.types?.includes(DRAG_TYPE)))) return;
     event.preventDefault(); event.dataTransfer.dropEffect = 'move'; target.classList.add('drop-active');
   });
   document.addEventListener('dragleave', event => { const target = dropTarget(event); if (target && !target.contains(event.relatedTarget)) target.classList.remove('drop-active'); });
   document.addEventListener('drop', event => {
-    const target = dropTarget(event); if (!target) return;
-    const id = event.dataTransfer?.getData(DRAG_TYPE) || dragged;
+    const target = dropTarget(event); if (!target || !accepts(target, event)) return;
+    const quick = target.hasAttribute('data-drop-quick');
+    if (!quick && draggedEntry) return;
     event.preventDefault();
-    const entry = id && currentEntry(id); clearDrag();
-    if (entry && DESTINATIONS[target.dataset.dropTarget]) openMoveDialog(entry, target.dataset.dropTarget);
+    const entry = droppedEntry(event); clearDrag();
+    if (entry && DESTINATIONS[target.dataset.dropTarget]) openMoveDialog(entry, target.dataset.dropTarget, {quick});
   });
+  // The sidebar's Gadgets link (index.html, outside #app) is a drop target on every page.
+  const sidebarGadgets = document.querySelector('.sidebar a[data-view="primitives"]');
+  if (sidebarGadgets) {
+    sidebarGadgets.dataset.dropTarget = 'gadgets';
+    sidebarGadgets.setAttribute('data-drop-quick', '');
+    sidebarGadgets.classList.add('drop-target');
+  }
 
   window.registerBoardModule({
     name: 'ledger-actions',
@@ -486,5 +572,9 @@
   // Shared with finding-actions.js (bulk/context-menu actions): the dialog
   // shell, class combobox, error text and the move dialog for one finding.
   window.BoardLedgerActions = {severityKey, severityRank, SEVERITY_ORDER, openAddDialog, openClassReview,
-    openMoveDialog, openSubmissionDialog, dialog, classPicker, failure, post, el, statusBox: status, showStatus: show, closeButton, CLASS_PATTERN};
+    openMoveDialog, openSubmissionDialog, dialog, classPicker, failure, post, el, statusBox: status, showStatus: show, closeButton, CLASS_PATTERN,
+    // Quick gadget: the severity pickers' "Gadget" choice and cross-list drags.
+    GADGET, gadgetGroup, openQuickGadget, setDraggedEntry, KEY_TYPE, crossesGuess,
+    gadgetGroupFor: id => { const entry = ctx && currentEntry(id); return entry ? gadgetGroup(entry) : null; },
+    openQuickGadgetFor: id => { const entry = ctx && currentEntry(id); if (entry) openQuickGadget(entry); }};
 })();
