@@ -702,3 +702,8 @@ a.row-icon:hover{background:var(--surface-3);color:var(--accent-text)}
 @media (max-width:650px){.drill{padding-left:var(--space-3)}}
 .frow-sub .possible-report{text-decoration:none}
 .frow-sub .possible-report:hover{text-decoration:underline}
+
+/* Batched record lists (feat/board-perf): "Show more" below the first records. */
+.batch-more{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.75rem 0 0}
+.batch-more .hint{margin:0}
+[data-batch-list]:focus{outline:none}

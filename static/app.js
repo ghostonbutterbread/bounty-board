@@ -1211,23 +1211,56 @@
     if(!items) return unavailable(label);
     if(!items.length) return `<section class="panel panel-pad"><h2>${esc(label)}</h2><div class="state">No records in this lane.</div></section>`;
     const fields=['url','surface','scope','status','path','tags','timestamp'];
-    return `<section class="panel panel-pad"><h2>${esc(label)}</h2><p class="hint">Index metadata; archived and residual labels are preserved. Bodies are loaded only when opened.</p>${items.map((item,i)=>{
+    return `<section class="panel panel-pad"><h2>${esc(label)}</h2><p class="hint">Index metadata; archived and residual labels are preserved. Bodies are loaded only when opened.</p>${batched(`observations:${key}`,items,(item,i)=>{
       if(!item || typeof item!=='object') return '<div class="record">Invalid index entry</div>';
       const metadata=fields.map(k=>`<p class="hint record-value"><b>${esc(k)}:</b> ${esc(item[k] == null || item[k] === '' ? 'Not recorded' : display(item[k]))}</p>`).join('');
       const action=typeof item.path==='string' && item.path ? `<button data-observation="${i}">Open observation</button><div data-observation-body role="status"></div>` : '<p>Observation path not recorded.</p>';
       return `<div class="record"><strong>${esc(item.title || 'Untitled observation')}</strong>${metadata}${action}</div>`;
-    }).join('')}</section>`;
+    })}</section>`;
   }
   function recordList(items,label,description) {
     if(!items) return unavailable(label);
     if(!items.length) return `<section class="panel panel-pad"><h2>${esc(label)}</h2><p class="hint">${esc(description)}</p><div class="state">No ${esc(label.toLowerCase())} records in this lane.</div></section>`;
-    const content=items.map(item=>{
+    const content=batched(`records:${label}`,items,item=>{
       if (typeof item !== 'object' || item===null) return `<div class="record record-value">${esc(item)}</div>`;
       const entries=Object.entries(item); const titleKey=['surface','surface_key','title','name','id','url'].find(k=>item[k]!=null) || entries[0]?.[0];
       return `<div class="record"><strong>${esc(display(item[titleKey]))}</strong>${entries.filter(([k])=>k!==titleKey).map(([k,v])=>`<p class="hint record-value"><b>${esc(k)}:</b> ${esc(display(v))}</p>`).join('')}</div>`;
-    }).join('');
+    });
     return `<section class="panel panel-pad"><h2>${esc(label)}</h2><p class="hint">${esc(description)}</p>${content}</section>`;
   }
+  // Long record lists (a lane's coverage questions, MapStore index) render in
+  // batches: thousands of records at once froze the page for seconds. Every
+  // record stays reachable through "Show more" and "Show all"; each keeps its
+  // index in the full list (data-observation buttons rely on it).
+  const RECORD_BATCH=100;
+  const batchedLists=new Map();
+  // How far each list was expanded, per program and lane, so a re-render (a save, Refresh,
+  // reports arriving) keeps what Show more / Show all opened.
+  const batchExpanded=new Map();
+  function batched(id,items,renderItem) {
+    const key=JSON.stringify([state.program,state.lane,id]);
+    batchedLists.set(id,{items,renderItem,key});
+    const shown=Math.min(items.length,Math.max(RECORD_BATCH,batchExpanded.get(key)||0));
+    const first=items.slice(0,shown).map((item,i)=>renderItem(item,i)).join('');
+    return `<div data-batch-list="${esc(id)}">${first}</div>${batchControls(id,shown,items.length)}`;
+  }
+  function batchControls(id,shown,total) {
+    if(shown>=total)return '';
+    return `<p class="batch-more" data-batch-more="${esc(id)}" data-shown="${shown}"><span class="hint">Showing ${shown} of ${total}.</span> <button type="button" class="button sm" data-batch-next>Show ${Math.min(RECORD_BATCH,total-shown)} more</button> <button type="button" class="button sm ghost" data-batch-all>Show all ${total}</button></p>`;
+  }
+  app.addEventListener('click',event=>{
+    const button=event.target.closest?.('[data-batch-next],[data-batch-all]'), controls=button?.closest('[data-batch-more]');
+    if(!controls)return;
+    const id=controls.dataset.batchMore, entry=batchedLists.get(id), list=[...app.querySelectorAll('[data-batch-list]')].find(el=>el.dataset.batchList===id);
+    if(!entry || !list)return;
+    const shown=Number(controls.dataset.shown)||0, end=button.hasAttribute('data-batch-all') ? entry.items.length : Math.min(shown+RECORD_BATCH,entry.items.length);
+    list.insertAdjacentHTML('beforeend',entry.items.slice(shown,end).map((item,i)=>entry.renderItem(item,shown+i)).join(''));
+    batchExpanded.set(entry.key,end);
+    if(end>=entry.items.length){list.setAttribute('tabindex','-1');controls.remove();list.focus({preventScroll:true});return;}
+    controls.dataset.shown=String(end);
+    controls.querySelector('.hint').textContent=`Showing ${end} of ${entry.items.length}.`;
+    controls.querySelector('[data-batch-next]').textContent=`Show ${Math.min(RECORD_BATCH,entry.items.length-end)} more`;
+  });
   function coverage() {
     const value=currentLane()?.coverage;
     if (!value) return unavailable('Coverage');

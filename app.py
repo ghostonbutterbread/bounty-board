@@ -4,11 +4,14 @@ import json
 import os
 import re
 import stat
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Literal, overload
 from urllib.parse import urlsplit, parse_qs
 
+from read_cache import PRESENCE, SignatureCache, memo, stat_signature
+from static_assets import GZIP_MIN_BYTES, StaticAssets, accepts_gzip, compressible, gzip_bytes
 from taxonomy import annotate_finding
 from recon_intel import BBH_LANES, MARK_STATUSES
 
@@ -240,6 +243,80 @@ def coverage(lane, warnings):
     return None
 
 
+def _path_suffix(name):
+    """``PurePath(name).suffix`` for one path component, without building a Path."""
+    i = name.rfind('.')
+    return name[i:] if 0 < i < len(name) - 1 else ''
+
+
+def _walk_reports(base, onerror):
+    """``(rel, name, lstat or None)`` for each non-symlink, non-directory entry under ``base``.
+
+    The same entries, in the same order, as ``os.walk(base, followlinks=False)``
+    with symlinked directories pruned, directories and files visited in sorted
+    order and symlinks skipped, but with one ``scandir`` per directory and plain
+    strings instead of a ``Path`` per file (the walk was most of a portfolio
+    load). ``onerror`` is called for a directory that cannot be listed.
+    """
+    stack = [('', base)]
+    while stack:
+        prefix, directory = stack.pop()
+        try:
+            with os.scandir(directory) as listing:
+                entries = list(listing)
+        except OSError as error:
+            onerror(error)
+            continue
+        files, dirs = [], []
+        for entry in entries:
+            try:
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            (dirs if is_dir else files).append(entry)
+        for entry in sorted(files, key=lambda e: e.name):
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                st = None
+            yield prefix + entry.name, entry.name, st
+        for entry in sorted(dirs, key=lambda e: e.name, reverse=True):
+            stack.append((prefix + entry.name + '/', entry.path))
+
+
+# Text-derived facts of each report file (read_cache.py), keyed by lane and path,
+# reused while the file's lstat signature is unchanged.
+_REPORT_FACTS = SignatureCache(100_000)
+
+
+def _report_facts(lane, rel, st, generated_navigation):
+    """``(readable, generated_navigation, generated_report)`` for ``<lane>/reports/<rel>``.
+
+    ``readable``: the file is a UTF-8 regular file the Board may read (else the
+    report is listed as unknown). Read at most once per file version.
+    """
+    signature = stat_signature(st) if st is not None else None
+    key = (str(lane), rel)
+    if signature is not None:
+        hit, facts = _REPORT_FACTS.get(key, signature)
+        if hit:
+            return facts
+    now = time.time_ns()
+    try:
+        text = read_file(lane, 'reports/' + rel).decode('utf-8')
+    except OSError:
+        return (False, False, False)  # possibly transient: not cached
+    except (ValueError, UnicodeError):
+        facts = (False, False, False)
+    else:
+        facts = (True, bool(generated_navigation(rel, text)), '<!-- generated: bounty-core-finding-report -->' in text)
+    if signature is not None:
+        _REPORT_FACTS.put(key, signature, facts, now)
+    return facts
+
+
 def reports(lane, warnings, findings=None, report_autosave=False):
     import os
     from report_publisher import generated_navigation
@@ -264,36 +341,26 @@ def reports(lane, warnings, findings=None, report_autosave=False):
     report_paths, evidence_paths = recorded_paths(findings, lane)
     def onerror(_error):
         warnings.append('reports_unavailable_or_invalid')
-    def mtime_of(file):
-        try:
-            return file.lstat().st_mtime
-        except OSError:
-            return None
     found, evidence, other = [], [], []
-    for directory, dirs, files in os.walk(base, followlinks=False, onerror=onerror):
-        dirs[:] = sorted(d for d in dirs if not (Path(directory) / d).is_symlink())
-        for name in sorted(files):
-            file = Path(directory) / name
-            if file.is_symlink():
-                continue
-            rel = file.relative_to(base).as_posix()
-            if file.suffix.lower() == '.md':
-                if not file.is_file():
-                    continue  # regular files only, like the search index (_walk S_ISREG)
-                if is_evidence(rel, report_paths, evidence_paths):
-                    evidence.append((rel, mtime_of(file)))
-                else:
-                    found.append((rel, name, file, mtime_of(file)))
-            elif packet_folder(rel) and counts_for_time(rel) and file.is_file():
-                # Only for the packet time (report_packets): never read.
-                other.append((rel, mtime_of(file)))
+    stats = {}
+    for rel, name, st in _walk_reports(str(base), onerror):
+        mtime = st.st_mtime if st is not None else None
+        regular = st is not None and stat.S_ISREG(st.st_mode)
+        if _path_suffix(name).lower() == '.md':
+            if not regular:
+                continue  # regular files only, like the search index (_walk S_ISREG)
+            if is_evidence(rel, report_paths, evidence_paths):
+                evidence.append((rel, mtime))
+            else:
+                found.append((rel, name, st, mtime))
+                stats[rel] = st
+        elif packet_folder(rel) and counts_for_time(rel) and regular:
+            # Only for the packet time (report_packets): never read.
+            other.append((rel, mtime))
     # One main report per finding packet (report_packets.plan); the packet's
     # other Markdown files stay listed as kind packet_file, unread.
     def navigation_page(rel):
-        try:
-            return generated_navigation(rel, read_file(lane, 'reports/' + rel).decode('utf-8'))
-        except (OSError, ValueError, UnicodeError):
-            return False
+        return _report_facts(lane, rel, stats.get(rel), generated_navigation)[1]
     packets = plan([(rel, modified) for rel, _, _, modified in found], findings, lane, other, evidence,
                    is_navigation=navigation_page)
     # The finding each report belongs to (finding_fid, finding_match): the
@@ -312,13 +379,9 @@ def reports(lane, warnings, findings=None, report_autosave=False):
                           'packet_group': packet_file['group'], 'editable': bool(report_autosave),
                           'collaboration_editable': True, **packet_finding(packet_file['main'])})
             continue
-        try:
-            text = read_file(lane, 'reports/' + rel).decode('utf-8')
-        except (OSError, ValueError, UnicodeError):
-            text = None
-            if 'report_content_unavailable_or_invalid' not in warnings:
-                warnings.append('report_content_unavailable_or_invalid')
-        navigation = text is not None and generated_navigation(rel, text)
+        readable, navigation, generated = _report_facts(lane, rel, file, generated_navigation)
+        if not readable and 'report_content_unavailable_or_invalid' not in warnings:
+            warnings.append('report_content_unavailable_or_invalid')
         main = packets.mains.get(rel)
         fids = owned
         if main is not None and not navigation:
@@ -329,15 +392,15 @@ def reports(lane, warnings, findings=None, report_autosave=False):
             kind, fids = 'generated_navigation', []
         elif fids:
             kind = 'registered_report'
-        elif text is None:
+        elif not readable:
             kind, fids = 'unknown', []
-        elif '<!-- generated: bounty-core-finding-report -->' in text:
+        elif generated:
             kind, fids = 'generated_report', []
         else:
             kind, fids = ('unregistered' if findings is not None else 'unknown'), []
         item = {'path': rel, 'name': name, 'kind': kind, 'owner_fids': fids, 'modified': modified,
-                'editable': bool(report_autosave and text is not None and not navigation),
-                'collaboration_editable': bool(text is not None and not navigation)}
+                'editable': bool(report_autosave and readable and not navigation),
+                'collaboration_editable': bool(readable and not navigation)}
         if navigation or findings is None:
             item.update(finding_fid=None, finding_match=None)
         elif main is not None:
@@ -351,6 +414,48 @@ def reports(lane, warnings, findings=None, report_autosave=False):
                          'packet_evidence': main['evidence']})
         items.append(item)
     return items
+
+
+# Parsed ledgers, MapStore indexes and coverage databases (read_cache.py), for
+# the read paths only (portfolio and lane reads, Hunt, Recon intel). Writes and
+# their read-back call ledger(), map_entries() and coverage() directly.
+_SOURCE_CACHE = SignatureCache(4096)
+
+
+def _cached(kind, lane, paths, compute, warnings):
+    def run():
+        produced = []
+        return compute(produced), produced
+    # A source that could not be read (locked, out of descriptors, I/O error, or
+    # genuinely invalid) is read again next time instead of being cached.
+    value, produced = memo(_SOURCE_CACHE, (kind, str(lane)), paths, run,
+                           cacheable=lambda result: not any(str(w).endswith('_unavailable_or_invalid') for w in result[1]))
+    warnings.extend(produced)
+    return value
+
+
+def ledger_cached(lane, warnings):
+    """ledger() for read paths, reused while the lane and its ledger file are unchanged."""
+    return _cached('ledger', lane, (lane, lane / 'ledgers', lane / 'ledgers' / 'ledger.json'),
+                   lambda w: ledger(lane, w), warnings)
+
+
+def map_entries_cached(lane, warnings, extra_fields=()):
+    """map_entries() for read paths, reused while the MapStore index is unchanged."""
+    maps = lane / 'recon' / 'maps'
+    return _cached(('map', tuple(extra_fields)), lane, (lane / 'recon', maps, maps / 'map.jsonl'),
+                   lambda w: map_entries(lane, w, extra_fields) if extra_fields else map_entries(lane, w), warnings)
+
+
+def coverage_cached(lane, warnings):
+    """coverage() for read paths, reused while the database and its WAL are unchanged.
+
+    The -shm file counts by presence only: readers update it through a shared
+    mapping, which would otherwise look like a change after every read.
+    """
+    path = lane / 'ledgers' / 'surface_coverage.sqlite'
+    return _cached('coverage', lane, (lane / 'ledgers', path, Path(str(path) + '-wal'), (Path(str(path) + '-shm'), PRESENCE)),
+                   lambda w: coverage(lane, w), warnings)
 
 
 def discover(root, report_autosave=False, *, include_reports=True, inventory_only=False):
@@ -379,10 +484,10 @@ def discover(root, report_autosave=False, *, include_reports=True, inventory_onl
             for lane in program_lanes:
                 if lane.name in lanes and lane.is_dir() and not lane.is_symlink():
                     warnings = []
-                    findings = None if inventory_only else ledger(lane, warnings)
-                    entries = None if inventory_only else map_entries(lane, warnings)
+                    findings = None if inventory_only else ledger_cached(lane, warnings)
+                    entries = None if inventory_only else map_entries_cached(lane, warnings)
                     found.append({'name': lane.name, 'findings': findings, 'map': entries,
-                                  'coverage': None if inventory_only else coverage(lane, warnings), 'reports': reports(lane, warnings, findings, report_autosave) if include_reports and not inventory_only else None,
+                                  'coverage': None if inventory_only else coverage_cached(lane, warnings), 'reports': reports(lane, warnings, findings, report_autosave) if include_reports and not inventory_only else None,
                                   'gadgets': [e for e in entries if 'gadget' in (e['tags'] or [])] if entries is not None else None,
                                   'warnings': warnings, **({'unscanned': True} if inventory_only else {})})
             if found:
@@ -883,11 +988,11 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
     from scope_check import ScopeChecker
     recon_root = lambda: (root_snapshot() or (None,))[0]
     recon = ReconIntel(recon_root, lambda r: discover(r, inventory_only=True),
-                       read_file, ledger, coverage, map_entries, artifact_root=artifact_root,
+                       read_file, ledger_cached, coverage_cached, map_entries_cached, artifact_root=artifact_root,
                        query_budget=recon_query_budget or QUERY_BUDGET, scope=ScopeChecker(recon_root, writer))
     # Hunt map (hunt_map.py): read-only per-program coverage by class; BBH's bypass board through --bbh when set.
     from hunt_map import HuntMap
-    hunt = HuntMap(root_snapshot, read_file, ledger, coverage, map_entries, bbh=writer)
+    hunt = HuntMap(root_snapshot, read_file, ledger_cached, coverage_cached, map_entries_cached, bbh=writer)
     # Scope panel (scope_inventory.py): read-only scope inventory, pull state and change log per program.
     from scope_inventory import ScopeInventory
     scope_inventory = ScopeInventory(recon_root, FAMILIES['binaries'])
@@ -967,12 +1072,24 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
 
         def reply(self, status, payload, extra=None):
             data = json.dumps(payload, ensure_ascii=False).encode()
+            self.send_body(status, data, {'Content-Type': 'application/json; charset=utf-8',
+                                          'Cache-Control': 'no-store', **(extra or {})})
+
+        def send_body(self, status, data, headers, compressed=None):
+            """Send a complete body, gzipped when the client accepts it (perf: the
+            portfolio JSON is ~19 MB and compresses about sixfold). ``compressed``
+            may be a callable returning an already gzipped copy of ``data``; it is
+            called only when gzip is sent."""
+            headers = dict(headers)
+            if len(data) >= GZIP_MIN_BYTES and compressible(headers.get('Content-Type')):
+                headers['Vary'] = 'Accept-Encoding'
+                if accepts_gzip(self.headers.get_all('Accept-Encoding', [])):
+                    data = compressed() if compressed is not None else gzip_bytes(data)
+                    headers['Content-Encoding'] = 'gzip'
             self.send_response(status)
-            self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Content-Length', str(len(data)))
-            self.send_header('Cache-Control', 'no-store')
-            for key, value in (extra or {}).items():
+            for key, value in headers.items():
                 self.send_header(key, value)
+            self.send_header('Content-Length', str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
@@ -1748,7 +1865,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
             if url.path == '/api/primitives':
                 # Read-only: gadget-tagged MapStore entries across every program and lane (primitives.py).
                 from primitives import handle_request as primitives_request
-                return primitives_request(self, url, root_snapshot, FAMILIES, map_entries)
+                return primitives_request(self, url, root_snapshot, FAMILIES, map_entries_cached)
             if url.path in ('/api/hunt', '/api/hunt/class', '/api/hunt/target', '/api/hunt/activity'):
                 # Read-only: what we hunted per program and class (hunt_map.py).
                 return hunt.handle(self, url)
@@ -1855,7 +1972,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     if any(p.is_symlink() or not p.is_dir() for p in (family_dir, program_dir, lane_dir)):
                         raise ValueError('invalid lane')
                     warnings = []
-                    findings = ledger(lane_dir, warnings)
+                    findings = ledger_cached(lane_dir, warnings)
                     if url.path == '/api/lane-reports':
                         items = reports(lane_dir, warnings, findings, report_autosave)
                         if root_snapshot() != before:
@@ -1870,9 +1987,9 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                                          'lane': name, 'reports': items, 'warnings': warnings,
                                          'source_authoritative': True, 'na_available': na_available})
                         return
-                    entries = map_entries(lane_dir, warnings)
+                    entries = map_entries_cached(lane_dir, warnings)
                     selected = {'name': name, 'findings': findings, 'map': entries,
-                                'coverage': coverage(lane_dir, warnings), 'reports': None,
+                                'coverage': coverage_cached(lane_dir, warnings), 'reports': None,
                                 'gadgets': [e for e in entries if 'gadget' in (e['tags'] or [])] if entries is not None else None,
                                 'warnings': warnings, 'reports_unscanned': True}
                     if root_snapshot() != before:
@@ -1962,7 +2079,10 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 from urllib.parse import unquote
                 relative = unquote(url.path).lstrip('/') or 'index.html'
                 try:
-                    data = read_file(self.server.static_root, relative)
+                    asset = static_assets.get(relative)
+                    data = asset.data
+                    headers = {'Content-Type': mimetypes.guess_type(relative)[0] or 'application/octet-stream',
+                               'X-Content-Type-Options': 'nosniff'}
                     if relative == 'index.html':
                         try:
                             preferences, revisions = user_preferences.read()
@@ -1972,19 +2092,31 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                         payload = json.dumps(snapshot, ensure_ascii=True).replace('<', '\\u003c').replace('&', '\\u0026')
                         element = ('<script id="preferences-snapshot" type="application/json">' + payload + '</script>').encode('utf-8')
                         data = data.replace(b'<!-- preferences-snapshot -->', element, 1)
-                    self.send_response(200)
-                    self.send_header('Content-Type', mimetypes.guess_type(relative)[0] or 'application/octet-stream')
-                    self.send_header('Content-Length', str(len(data)))
-                    self.send_header('X-Content-Type-Options', 'nosniff')
-                    if relative == 'index.html':
-                        self.send_header('Cache-Control', 'no-store')
+                        # Local scripts and styles carry their content version, so
+                        # the browser keeps them until they change (perf).
+                        data = static_assets.versioned(data)
+                        headers['Cache-Control'] = 'no-store'
                         # The page may be opened from other sites; never inside
                         # their frames, and without a handle back to the opener.
-                        self.send_header('X-Frame-Options', 'DENY')
-                        self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
-                        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')
-                    self.end_headers()
-                    self.wfile.write(data)
+                        headers['X-Frame-Options'] = 'DENY'
+                        headers['Content-Security-Policy'] = "frame-ancestors 'none'"
+                        headers['Cross-Origin-Opener-Policy'] = 'same-origin'
+                        return self.send_body(200, data, headers)
+                    headers['ETag'] = asset.etag
+                    params = parse_qs(url.query)
+                    # A versioned URL (index.html links) never changes; any other URL
+                    # is revalidated with its ETag on every use.
+                    headers['Cache-Control'] = ('public, max-age=31536000, immutable' if params.get('v') == [asset.version]
+                                                else 'no-cache')
+                    tags = [tag.strip() for value in self.headers.get_all('If-None-Match', []) for tag in value.split(',')]
+                    if '*' in tags or asset.etag.removeprefix('W/') in [tag.removeprefix('W/') for tag in tags]:
+                        self.send_response(304)
+                        for key in ('ETag', 'Cache-Control'):
+                            self.send_header(key, headers[key])
+                        self.send_header('Vary', 'Accept-Encoding')
+                        self.end_headers()
+                        return
+                    self.send_body(200, data, headers, compressed=lambda: asset.gzipped)
                 except (OSError, ValueError):
                     self.reply(404, {'error': 'not_found'})
                 return
@@ -2814,6 +2946,20 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     base_close()
     server.server_close = server_close
     server.static_root = Path(__file__).parent / 'static'
+
+    def warm_read_caches():
+        """Fill the read caches (read_cache.py) once in the background, so the first
+        load after a restart does not read every report. Started by main() only."""
+        # The root as writer-mode /api/data reads it, and the canonical root (phased /api/data, Hunt,
+        # Primitives) when that differs, so the cache keys match whichever path serves the page.
+        def warm():
+            canonical = (root_snapshot() or (root,))[0]
+            for path in dict.fromkeys((root, canonical)):
+                discover(path, report_autosave)
+        threading.Thread(target=warm, name='board-cache-warm', daemon=True).start()
+    server.warm_read_caches = warm_read_caches
+    # Served through read_file on every request; only hashes and gzipped copies are kept.
+    static_assets = StaticAssets(lambda: server.static_root, read_file)
     server.writer = Path(writer).absolute() if writer else None
     server.writer_enabled = bool(accept_uncoordinated_writes and writer_available(server.writer))
     server.writer_features = writer_features(server.writer) if server.writer_enabled else frozenset()
@@ -2918,7 +3064,7 @@ def parse_config(argv=None):
 def main():
     from report_publisher import DEFAULT_MAX_OPERATIONS, DEFAULT_MIN_FREE_BYTES
     args = parse_config()
-    make_server(args.root, args.port, writer=args.bbh,
+    server = make_server(args.root, args.port, writer=args.bbh,
                 accept_uncoordinated_writes=args.accept_uncoordinated_writes,
                 tailnet_host=args.tailnet_host, collaboration_dir=args.collaboration_dir,
                 **({} if args.tailnet_port == 443 else {'tailnet_port': args.tailnet_port}),
@@ -2932,7 +3078,9 @@ def main():
                 **({} if args.artifact_root is None else {'artifact_root': args.artifact_root}),
                 **({} if args.recon_query_budget is None else {'recon_query_budget': args.recon_query_budget}),
                 **({'artifact_uploads': True} if args.artifact_uploads else {}),
-                **({} if args.collaboration_max_bytes is None else {'collaboration_max_bytes': args.collaboration_max_bytes})).serve_forever()
+                **({} if args.collaboration_max_bytes is None else {'collaboration_max_bytes': args.collaboration_max_bytes}))
+    server.warm_read_caches()
+    server.serve_forever()
 
 
 if __name__ == '__main__':
