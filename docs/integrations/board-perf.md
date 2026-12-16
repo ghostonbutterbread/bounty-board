@@ -73,12 +73,15 @@ No blockers. Fixed:
   values, and the guard really storing nothing. `tests.test_perf`: 23 OK.
 - "Show all" collapsed on any re-render: expansion is remembered per program, lane and list (browser test: Refresh keeps
   250 records open).
-- The warm-up used the configured root, the readers the canonical one: it now discovers `root_snapshot()[0]`.
+- The warm-up used the configured root, the phased readers the canonical one: it now warms the configured root (writer-mode `/api/data`, how the service runs) and the canonical one when it differs (verification round nit).
 - Every static 200 gzipped the file even when it was not sent gzipped: the gzipped copy is made only when sent.
 - One strong ETag for gzip and identity bodies, and no `*` or `W/` handling: weak ETags; `If-None-Match` accepts `*` and
   weak tags.
 - Memory: the warm caches hold 42.4 MB (tracemalloc after one real-data `discover`; 351 source entries, 5,882 report
   facts). Preview RSS 192 MB vs the service's 152 MB.
+
+Verification by the same reviewer: all six accepted (the new tests fail against cache variants that ignore signatures,
+ctime, or never store); the warm-up nit above fixed.
 
 ## Real data (read-only preview, :9101, probe-only fake BBH for writer mode, scratch HOME and state dir)
 

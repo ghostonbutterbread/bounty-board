@@ -2950,8 +2950,13 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
     def warm_read_caches():
         """Fill the read caches (read_cache.py) once in the background, so the first
         load after a restart does not read every report. Started by main() only."""
-        # The canonical root, as the phased /api/data, Hunt and Primitives read it, so the cache keys match.
-        threading.Thread(target=lambda: discover((root_snapshot() or (root,))[0], report_autosave), name='board-cache-warm', daemon=True).start()
+        # The root as writer-mode /api/data reads it, and the canonical root (phased /api/data, Hunt,
+        # Primitives) when that differs, so the cache keys match whichever path serves the page.
+        def warm():
+            canonical = (root_snapshot() or (root,))[0]
+            for path in dict.fromkeys((root, canonical)):
+                discover(path, report_autosave)
+        threading.Thread(target=warm, name='board-cache-warm', daemon=True).start()
     server.warm_read_caches = warm_read_caches
     # Served through read_file on every request; only hashes and gzipped copies are kept.
     static_assets = StaticAssets(lambda: server.static_root, read_file)
