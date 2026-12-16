@@ -21,7 +21,12 @@
   const HOST_SORTS = ['host', 'urls', 'routes', 'param_urls', 'js_files', 'js_bytes', 'test_runs', 'tested_urls', 'findings', 'coverage_reviewed', 'last_test', 'surface_score'];
   const DEFAULTS = {p: '', lane: '', sort: 'urls', dir: 'desc', q: '', hsort: 'surface_score', hdir: 'desc', hq: '', under: false, hint: '', oos: false,
     // URL browser (recon-urls.js): open flag, filters and keyset cursor.
-    u: false, uh: '', uq: '', ul: '', us: '', up: false, un: '', ua: 0, uo: ''};
+    u: false, uh: '', uq: '', ul: '', us: '', up: false, un: '', ua: 0, uo: '',
+    // Recon map (recon-map.js): overview tile size and chips, host map tile size and chips, open host drawer.
+    mk: 'urls', mf: '', hk: 'urls', hf: '', host: ''};
+  const MAP_SIZES = ['urls', 'routes', 'js', 'hosts'], HOST_MAP_SIZES = ['urls', 'routes', 'js'];
+  const MAP_CHIPS = ['js', 'unworked', 'findings', 'active', 'alljs', 'tiles'], HOST_MAP_CHIPS = ['signal', 'untested', 'under', 'js', 'findings', 'tiles'];
+  const chipsOf = (value, allowed) => [...new Set(String(value || '').split(',').filter(c => allowed.includes(c)))].join(',');
   const URL_STATUSES = ['untested', 'tested', 'discovered', 'surface_reviewed', 'deep_reviewed', 'validated_signal', 'dismissed'];
 
   // ---- pure helpers (exported for Node tests) ------------------------------
@@ -54,6 +59,12 @@
     if (params.get('uo') === 'asc') out.uo = 'asc'; // oldest first; newest first is the default
     const ua = params.get('ua') || '';
     if (/^[0-9]{1,15}$/.test(ua)) out.ua = Number(ua);
+    if (MAP_SIZES.includes(params.get('mk'))) out.mk = params.get('mk');
+    out.mf = chipsOf(params.get('mf'), MAP_CHIPS);
+    if (HOST_MAP_SIZES.includes(params.get('hk'))) out.hk = params.get('hk');
+    out.hf = chipsOf(params.get('hf'), HOST_MAP_CHIPS);
+    const host = clean(params.get('host'));
+    if (out.p && host && host.length <= 300 && !/\s/.test(host)) out.host = host;
     return out;
   }
   function buildQuery(state) {
@@ -65,6 +76,9 @@
       if (state.hq) params.set('hq', state.hq);
       if (state.under) params.set('under', '1');
       if (state.hint) params.set('hint', state.hint);
+      if (state.hk && state.hk !== DEFAULTS.hk) params.set('hk', state.hk);
+      if (state.hf) params.set('hf', state.hf);
+      if (state.host) params.set('host', state.host);
       if (state.u) {
         params.set('u', '1');
         for (const [key, value] of [['uh', state.uh], ['uq', state.uq], ['ul', state.ul], ['us', state.us], ['un', state.un]]) if (value) params.set(key, value);
@@ -75,6 +89,8 @@
     } else {
       if (state.sort !== DEFAULTS.sort || state.dir !== DEFAULTS.dir) { params.set('sort', state.sort); params.set('dir', state.dir); }
       if (state.q) params.set('q', state.q);
+      if (state.mk && state.mk !== DEFAULTS.mk) params.set('mk', state.mk);
+      if (state.mf) params.set('mf', state.mf);
     }
     if (state.oos) params.set('oos', '1');
     return params.toString();
@@ -225,12 +241,19 @@
   const programName = id => String(id || '').split('/').slice(1).join('/');
   // A number or name that opens the URL browser with filters: a real link (new tab works).
   // Escaped values (unsafe_chars) are not real filter values, so they stay plain text.
-  const urlsHref = filters => href({...view.state, ...urlState(filters, 0)});
+  // Opening the URL browser closes the host drawer (recon-map.js): host '' or the route would reopen it.
+  const urlsHref = filters => href({...view.state, host: '', ...urlState(filters, 0)});
   const urlsLink = (inner, filters, label, unsafe) => unsafe ? inner
     : `<a class="ri-num-link" href="${esc(urlsHref(filters))}" data-ri-urls title="${esc(label || 'Show these URLs')}">${inner}</a>`;
   const jumpLink = (inner, target, label) => `<a class="ri-num-link" href="#${esc(target)}" data-ri-jump="${esc(target)}" title="${esc(label)}">${inner}</a>`;
   const boardLink = (inner, target, label) => `<a class="ri-num-link" href="${esc(ctx.hrefFor(target))}" title="${esc(label)}">${inner}</a>`;
 
+  // What recon-map.js renders with: the same escaping, formatting, links and state as this module.
+  function mapApi() {
+    return {ctx, state: view.state, program: view.program, root: ctx.app.querySelector('#recon-intel-host'), esc, icon, num, fmtNum, fmtBytes, ext, safeHttpUrl,
+      href, urlsHref, programName, bbhStatus, boardHref: target => ctx.hrefFor(target),
+      go: (next, push = false) => { go(next, push); paint(); }};
+  }
   function writeUrl(push = false) {
     const query = buildQuery(view.state);
     ctx.state.reconQuery = query;
@@ -308,7 +331,11 @@
     const s = view.state;
     const q = s.q.toLowerCase();
     const valueOf = (row, key) => key === 'program' ? row.program + '/' + row.lane : key === 'last_activity' ? row.last_activity : metric(row[key]);
-    const rows = sortRows(d.programs.filter(r => !q || `${r.program} ${r.lane}`.toLowerCase().includes(q)), s.sort, s.dir, valueOf);
+    // One slice (filter text and map chips) for the program map, the JS panel and this table.
+    const chips = s.mf.split(',').filter(c => c && c !== 'alljs' && c !== 'tiles');
+    const keep = r => (!q || `${r.program} ${r.lane}`.toLowerCase().includes(q)) && (!window.BoardReconMap || window.BoardReconMap.keepProgram(r, chips));
+    const rows = sortRows(d.programs.filter(keep), s.sort, s.dir, valueOf);
+    const visual = window.BoardReconMap && d.programs.length ? window.BoardReconMap.overviewHtml(mapApi(), rows) : '';
     if (!d.programs.length) return `<div class="empty">${icon('crosshairs')}<strong>No web programs found.</strong><span>Recon intel reads web_bounty/&lt;program&gt;/&lt;lane&gt;/recon under the Board root.</span></div>`;
     const th = (label, key) => sortTh(label, key, s.sort, s.dir, 'data-ri-sort');
     const body = rows.map(r => `<tr data-ri-program="${esc(r.id)}" data-lane="${esc(r.lane)}">
@@ -319,7 +346,7 @@
       <td class="num">${sourceCell(r, 'url_index', r.test_runs)}${r.tests_recent?.last_7d ? ` <span class="hint" title="Test runs in the last 7 days">+${esc(r.tests_recent.last_7d)} 7d</span>` : ''}</td>
       <td class="num">${r.findings == null ? '<span class="muted">—</span>' : esc(r.findings)}</td>
       <td class="date">${when(r.last_activity)}</td></tr>`).join('');
-    return `<section class="panel ri-overview-panel" aria-label="All programs"><div class="panel-head"><div><h2>All programs</h2><p class="hint">One row per web lane. Select a program for hosts, tests, hunt-next items and JavaScript.</p></div></div><div class="table-wrap"><table class="ri-table ri-overview"><thead><tr>${th('Program', 'program')}${th('URLs', 'urls')}${th('Hosts', 'hosts')}<th class="num" title="Hosts in scope (BBH scope_validator)">In scope</th>${th('Params', 'parameters')}${th('JS files', 'js_files')}${th('JS bytes', 'js_bytes')}${th('Tested URLs', 'tested_urls')}${th('Tested params', 'tested_params')}${th('Test runs', 'test_runs')}${th('Findings', 'findings')}${th('Last activity', 'last_activity')}</tr></thead><tbody>${body || '<tr><td colspan="12"><div class="state">No programs match this filter.</div></td></tr>'}</tbody></table></div></section>`;
+    return `${visual}<section class="panel ri-overview-panel" aria-label="All programs"><div class="panel-head"><div><h2>All programs</h2><p class="hint">One row per web lane. Select a program for hosts, tests, hunt-next items and JavaScript.</p></div></div><div class="table-wrap"><table class="ri-table ri-overview"><thead><tr>${th('Program', 'program')}${th('URLs', 'urls')}${th('Hosts', 'hosts')}<th class="num" title="Hosts in scope (BBH scope_validator)">In scope</th>${th('Params', 'parameters')}${th('JS files', 'js_files')}${th('JS bytes', 'js_bytes')}${th('Tested URLs', 'tested_urls')}${th('Tested params', 'tested_params')}${th('Test runs', 'test_runs')}${th('Findings', 'findings')}${th('Last activity', 'last_activity')}</tr></thead><tbody>${body || '<tr><td colspan="12"><div class="state">No programs match this filter.</div></td></tr>'}</tbody></table></div></section>`;
   }
 
   // ---- program ---------------------------------------------------------------
@@ -556,8 +583,9 @@
     const d = view.program;
     if (!d) return view.error ? '' : '<div class="state">Loading recon intel…</div>';
     const s = view.state;
-    return `<nav class="ri-jump" aria-label="Recon sections"><a href="#ri-depth" data-ri-jump="ri-depth">Depth</a><a href="${esc(s.u ? '#ri-urls' : urlsHref({}))}" ${s.u ? 'data-ri-jump="ri-urls"' : 'data-ri-urls'}>URLs</a><a href="#ri-findings" data-ri-jump="ri-findings">Findings</a><a href="#ri-reports" data-ri-jump="ri-reports">Reports</a><a href="#ri-hosts" data-ri-jump="ri-hosts">Hosts</a><a href="#ri-looked" data-ri-jump="ri-looked">Looked for</a><a href="#ri-hunt" data-ri-jump="ri-hunt">Hunt next</a><a href="#ri-js" data-ri-jump="ri-js">JavaScript</a></nav>
-      ${depthHtml(d)}${s.u ? '<div data-ri-slot="urls"></div>' : ''}<div id="ri-findings" class="ri-anchor" data-ri-slot="findings"></div>${hostsHtml(d)}${lookedForHtml(d)}${huntHtml(d)}${jsHtml(d)}
+    const visual = window.BoardReconMap ? window.BoardReconMap.programHtml(mapApi(), d) : '';
+    return `<nav class="ri-jump" aria-label="Recon sections">${visual ? '<a href="#rm-hosts" data-ri-jump="rm-hosts">Map</a><a href="#rm-signal" data-ri-jump="rm-signal">High signal</a>' : ''}<a href="#ri-depth" data-ri-jump="ri-depth">Depth</a><a href="${esc(s.u ? '#ri-urls' : urlsHref({}))}" ${s.u ? 'data-ri-jump="ri-urls"' : 'data-ri-urls'}>URLs</a><a href="#ri-findings" data-ri-jump="ri-findings">Findings</a><a href="#ri-reports" data-ri-jump="ri-reports">Reports</a><a href="#ri-hosts" data-ri-jump="ri-hosts">Hosts</a><a href="#ri-looked" data-ri-jump="ri-looked">Looked for</a><a href="#ri-hunt" data-ri-jump="ri-hunt">Hunt next</a><a href="#ri-js" data-ri-jump="ri-js">JavaScript</a></nav>
+      ${visual}${depthHtml(d)}${s.u ? '<div data-ri-slot="urls"></div>' : ''}<div id="ri-findings" class="ri-anchor" data-ri-slot="findings"></div>${hostsHtml(d)}${lookedForHtml(d)}${huntHtml(d)}${jsHtml(d)}
       <p class="footnote">Read-only view over BBH stores. Counts from large stores are estimates where marked ≈ (MAX(id) for table sizes, rowid-window samples for distributions); "unique routes" counts distinct paths across hosts. Budget ${esc(d.budget?.query_seconds)} s per query.</p>`;
   }
 
@@ -597,12 +625,18 @@
     if (!box) return;
     const active = document.activeElement;
     const keep = active && host.contains(active) && active.id ? {id: active.id, start: active.selectionStart, end: active.selectionEnd} : null;
+    // Map tiles and host chips (recon-map.js) have no id: keep focus on the same host or program in the same section.
+    const tile = !keep && active && box.contains(active) && (active.dataset?.rmHost != null || active.dataset?.rmProgram != null)
+      ? {sel: active.dataset.rmHost != null ? `[data-rm-host="${CSS.escape(active.dataset.rmHost)}"]` : `[data-rm-program="${CSS.escape(active.dataset.rmProgram)}"]`,
+        within: active.closest('[id]')?.id || ''} : null;
     // The URL browser and the app-rendered findings/Reports block survive repaints.
     const kept = {urls: box.querySelector('#ri-urls'), findings: ctx.app.querySelector('#recon-scope-panels')};
     for (const node of Object.values(kept)) node?.remove();
     box.innerHTML = view.state.p ? programHtml() : overviewHtml();
     placeSlots(box, kept);
+    window.BoardReconMap?.syncDrawer(mapApi());
     if (keep) { const el = host.querySelector('#' + CSS.escape(keep.id)); if (el) { el.focus({preventScroll: true}); try { if (keep.start != null) el.setSelectionRange(keep.start, keep.end); } catch {} } }
+    if (tile) (tile.within && box.querySelector(`#${CSS.escape(tile.within)} ${tile.sel}`) || box.querySelector(tile.sel))?.focus({preventScroll: true});
   }
   function placeSlots(box, kept) {
     const d = view.program, s = view.state;
@@ -650,6 +684,7 @@
     if (host) { host.querySelector('[data-ri-controls]').innerHTML = controlsHtml(); }
   }
   function onClick(event) {
+    if (window.BoardReconMap?.onClick(event, mapApi())) return;
     const copy = event.target.closest('[data-ri-copy]');
     if (copy) { copyText(copy.dataset.riCopy); return; }
     const oos = event.target.closest('[data-ri-oos]');
@@ -666,12 +701,12 @@
   function onChange(event) {
     if (event.target.id === 'ri-program') {
       const [p, lane] = event.target.value ? event.target.value.split('|') : ['', ''];
-      go({...DEFAULTS, p, lane}, true); view.program = null; view.polls = 0; paint(); load();
+      go({...DEFAULTS, p, lane, mk: view.state.mk, mf: view.state.mf, hk: view.state.hk, hf: view.state.hf}, true); view.program = null; view.polls = 0; paint(); load();
     } else if (event.target.id === 'ri-under') { go({under: event.target.checked}, false); paint(); }
   }
   function onInput(event) {
     const id = event.target.id;
-    if (id !== 'ri-filter' && id !== 'ri-host-filter') return;
+    if (id !== 'ri-filter' && id !== 'ri-host-filter' && id !== 'rm-host-q') return;
     view.state[id === 'ri-filter' ? 'q' : 'hq'] = clean(event.target.value).slice(0, 200);
     clearTimeout(view.qTimer);
     view.qTimer = setTimeout(() => { writeUrl(); paint(); }, 150);

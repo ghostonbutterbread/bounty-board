@@ -23,6 +23,14 @@ A fast, local-first workspace for answering where we hunted, what surfaces were 
 - Preserve an unsaved draft on error or conflict, surface external edits, and do not silently overwrite them. A revision check alone is not atomic exclusion against uncoordinated writers; establish the actual writer and synchronization guarantees before enabling writes on shared/synced files. Where those guarantees cannot be established, expose the limitation and keep the affected writer disabled rather than claiming conflict safety.
 - The Markdown renderer treats report content as untrusted: do not execute scripts, unsafe HTML, or silently fetch remote resources. No automatic triage rewrite or report submission.
 
+## Recon backlog (ideas from 2026-12-15, not implemented)
+
+- **Start recon from the Board.** A button on a program or host that queues BBH recon (recon-ry on Hoster, or the sandbox) with a preview of the exact command, scope check first, and a run record the Recon view shows. Needs: which runner (Hoster user-systemd job vs the sandbox), rate limits per program policy, and how results land in the URL index; it sends traffic to targets, so it stays an explicit action with Ryu's approval per run.
+- **See a URL without visiting it by hand.** Screenshots on demand (one Playwright capture in the sandbox, stored next to the recon data, size-capped) rather than for every URL; a live iframe preview does not work for most targets (X-Frame-Options/CSP) and would load the target in the Board's origin context.
+- **Exhaustion, not only depth.** A host is worked out when its routes, not its URLs, have each been through the lanes that fit their parameters: track per-route lane coverage and show "routes left" per host. Today the map shades by test runs and bounded reviews.
+- **JS parameters vs URL parameters.** js_analyzer extracts parameter names per file (`metadata_json`); comparing them with the URL index would show names the app accepts that recon never saw in a URL.
+- **Upstream:** BBH's recon aggregator does not rewrite `recon/aggregated/params.txt` when `urls.txt` grows (seen on nord-security-mbb: 6 lines from 2026-11-20 against 192 indexed names); the Board now flags it.
+
 ## Safety and data semantics
 
 Protect the local API against cross-origin writes, path traversal and symlink escapes; avoid making sensitive data available on other interfaces by default. Report missing and unreadable sources explicitly. Gadget residuals are observed behavior, not automatically findings. Submission state and platform outcome should remain independently representable.

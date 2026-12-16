@@ -28,7 +28,7 @@ import stat
 import sys
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 from taxonomy import annotate_finding
 
 QUERY_BUDGET = 3.0          # seconds per SQL statement
+JS_BUDGET_FACTOR = 5        # a JS library (few rows, very wide) gets this many budgets per statement in the background
 SAMPLE_BUDGET_FACTOR = 4    # a whole sample may take this many query budgets
 SAMPLE_WINDOWS = 48
 SAMPLE_WINDOW_ROWS = 500
@@ -515,7 +516,9 @@ def url_index_summary(path, budget=QUERY_BUDGET, detail=True, exact_limit=EXACT_
         db.close()
 
 
-HOST_COUNT_CAP = 2000
+HOST_COUNT_CAP = 250_000      # per-host URL counts through the host index are exact up to this
+ROUTE_HOSTS = 80              # busiest exactly counted hosts that get exact routes
+ROUTE_COUNT_CAP = 50_000      # ... when they have at most this many URLs
 
 
 def host_counts(db, result, c, hosts, max_id, url_total, small, budget, windows, rows_per):
@@ -526,7 +529,7 @@ def host_counts(db, result, c, hosts, max_id, url_total, small, budget, windows,
                             "SUM(CASE WHEN param_keys IS NOT NULL AND param_keys NOT IN ('', '[]') THEN 1 ELSE 0 END) "
                             'FROM urls GROUP BY host')
             for host, n, routes, params in rows:
-                per_host[c.host(host)] = {'urls': n, 'routes': routes, 'param_urls': params or 0, 'urls_exact': True}
+                per_host[c.host(host)] = {'urls': n, 'routes': routes, 'param_urls': params or 0, 'urls_exact': True, 'routes_exact': True}
             result['routes'] = number(db.one('SELECT COUNT(DISTINCT route_hash) FROM urls'))
             result['param_urls'] = number(sum(v['param_urls'] for v in per_host.values()))
             result['host_counts'] = 'exact'
@@ -553,9 +556,13 @@ def host_counts(db, result, c, hosts, max_id, url_total, small, budget, windows,
     for host in hosts:
         per_host.setdefault(c.host(host), {'urls': None, 'routes': None, 'param_urls': None, 'urls_exact': False})
     # Long-tail hosts are invisible to a sample: count each host through its
-    # index range, capped, and keep the sample estimate for the big ones.
+    # index range, capped, and keep the sample estimate for the big ones. Hosts
+    # the sample saw least are counted first, so a deadline leaves only the
+    # best-estimated hosts uncounted. A host past the cap whose estimate is
+    # lower is "at least" the cap (feat/board-recon-map: was shown as 2001).
     deadline = time.monotonic() + budget * SAMPLE_BUDGET_FACTOR
-    for host in hosts:
+    counted = {}
+    for host in sorted(hosts, key=lambda h: per_host[c.host(h)]['urls'] or 0):
         if time.monotonic() > deadline:
             c.fail('host_counts', 'timeout', 'some host counts are sample estimates only')
             break
@@ -566,10 +573,25 @@ def host_counts(db, result, c, hosts, max_id, url_total, small, budget, windows,
         entry = per_host[c.host(host)]  # raw value for the lookup above, display-safe key here
         if n <= HOST_COUNT_CAP:
             entry['urls'], entry['urls_exact'] = n, True
+            counted[host] = n
             if entry['param_urls'] is not None and entry['param_urls'] > n:
                 entry['param_urls'] = n
         else:
+            entry['urls_at_least'] = (entry['urls'] or 0) <= n
             entry['urls'] = max(entry['urls'] or 0, n)
+    # Exact distinct routes and parameterised URLs for the busiest exactly counted
+    # hosts: thousands of URLs can be one route with varying parameters.
+    deadline = time.monotonic() + budget * SAMPLE_BUDGET_FACTOR
+    for host, n in sorted(counted.items(), key=lambda kv: -kv[1])[:ROUTE_HOSTS]:
+        if n > ROUTE_COUNT_CAP or time.monotonic() > deadline:
+            continue
+        try:
+            routes, params = db.query("SELECT COUNT(DISTINCT route_hash), SUM(CASE WHEN param_keys IS NOT NULL AND param_keys NOT IN ('', '[]') "
+                                      'THEN 1 ELSE 0 END) FROM urls WHERE host = ?', (host,))[0]
+        except QueryTimeout:
+            continue
+        entry = per_host[c.host(host)]
+        entry['routes'], entry['param_urls'], entry['routes_exact'] = routes, params or 0, True
     result['routes'] = number(round(len(routes_seen) * scale) if sampled else None, exact=False, method='sample_scaled')
     result['param_urls'] = number(round(sum(1 for r in rows if r[2] and r[2] not in ('', '[]')) * scale) if sampled else None,
                                   exact=False, method='sample_scaled')
@@ -687,6 +709,15 @@ def url_detail(db, cols, c, per_host, keys, tests, budget):
         detail['recent_observations'] = []
     # Hunt next: hinted parameters without a test run in the hinted lane.
     detail['untested_params'] = untested_params(db, cols, c, keys, tests, budget)
+    # Every parameter name with the lanes it was tested in (no extra query): the
+    # visual view classifies names (redirect, fetch, file, id, auth, …) client-side.
+    tested = defaultdict(set)
+    for lane, key in tests.get('tested_lane_params', set()):
+        tested[key].add(lane)
+    detail['param_keys'] = [{'key': text(k, 120), 'tested_lanes': sorted(text(l, 40) for l in tested.get(str(k), ())),
+                             'unsafe_chars': is_unsafe(k)} for k in keys]
+    # Past 5000 tested (lane, parameter) pairs the tested lanes above can miss some (untested_params re-checks; this list does not).
+    detail['param_keys_partial'] = bool(c.truncated.get('tested_pairs'))
     return detail
 
 
@@ -782,6 +813,9 @@ def js_library_summary(path, budget=QUERY_BUDGET, detail=True, exact_limit=EXACT
             pass
         epochs = [e for e in (to_epoch(s) for s in stamps) if e is not None]
         result['last_activity'] = max(epochs) if epochs else None
+        # Kinds, depth and lenses for every view; hosts, page hosts and the hot list with detail (recon_map.py).
+        from recon_map import js_profile
+        result['profile'] = js_profile(db, cols, c, detail)
         if detail:
             result['detail'] = js_detail(db, cols, c, budget)
         result['errors'] = c.errors
@@ -907,6 +941,8 @@ def aggregates_summary(lane):
                 path = checked_path(lane, (*folder, name))
                 lines, exact = count_lines(path)
                 out[key][name] = number(lines, exact=exact, method=None if exact else 'size_scaled')
+                # When each list was last written: params.txt can lag urls.txt by weeks (feat/board-recon-map).
+                out[key][name]['modified'] = os.stat(path, follow_symlinks=False).st_mtime
                 out['approximate'] |= not exact
             except SourceError as error:
                 if error.code != 'missing':
@@ -1123,7 +1159,7 @@ class ReconIntel:
         if kind == 'js':
             sig = file_signature(path)
             try:
-                return js_library_summary(path, self.budget, detail=level > 0, exact_limit=self.exact_limit), None, sig
+                return js_library_summary(path, self.budget * JS_BUDGET_FACTOR, detail=level > 0, exact_limit=self.exact_limit), None, sig
             except SourceError as error:
                 return None, {'code': error.code, **({'detail': error.detail} if error.detail else {})}, sig
         if kind == 'aggregates':
@@ -1276,6 +1312,33 @@ class ReconIntel:
                 'lanes': [escape_unsafe(l) for l in lanes], 'lane_path': escape_unsafe(path), 'headline': headline_row(family, program, lane, sources),
                 'sources': sources, 'hosts': hosts, 'scope_summary': scope_summary, 'artifact_root': self.artifact_state(),
                 'budget': {'query_seconds': self.budget, 'exact_row_limit': self.exact_limit, 'refresh_interval': self.refresh_interval}}
+
+    # -- host drawer (recon_map.py) -----------------------------------------
+    def host(self, family, program, lane, host):
+        """Everything known about one host of one lane; None for an unknown lane.
+
+        The URL index part is read now (indexed reads under the budget, one of
+        the URL browser's two slots); findings, coverage and MapStore through the
+        readers this service was given (the Board's cached readers when
+        feat/board-perf is in); JS from this lane's computed JS profile (queued
+        when missing); scope from the scope cache only."""
+        from recon_map import board_host_detail, js_host_detail, url_host_detail
+        path = self.lane_path(family, program, lane)
+        if path is None:
+            return None
+        status, url = self._url_call(family, program, lane, lambda p: url_host_detail(p, host, self.budget))
+        if status == 503:
+            return 503
+        sources = self.lane_sources(family, program, lane, path, 1)
+        js = js_host_detail(_val(sources.get('js', {})), host)
+        scope = None
+        if self.scope is not None:
+            verdicts, _ = self._scope_lookup(program, [host], front=True)
+            scope = verdicts.get(host)
+        return {'family': family, 'program': escape_unsafe(program), 'lane': escape_unsafe(lane), 'host': text(host),
+                'unsafe_chars': is_unsafe(host), 'url_index': url if status == 200 else None,
+                'board': board_host_detail(path, host, self.read_file, self.ledger_fn, self.coverage_fn, self.map_fn),
+                'js': js, 'js_state': sources.get('js', {}).get('state'), 'scope': scope, 'computed_at': time.time()}
 
     # -- URL browser and BBH mark support ----------------------------------
     def lane_path(self, family, program, lane):
@@ -1632,9 +1695,13 @@ def headline_row(family, program, lane, sources):
             'js_files': _val(js, 'files'), 'js_bytes': _val(js, 'bytes'), 'js_source_maps': _val(js, 'source_maps'),
             'js_observations': _val(js, 'observations'), 'js_open': _val(js, 'open_observations'), 'js_leads': _val(js, 'leads'),
             'js_urls': _val(js, 'urls'),
+            'js_kinds': _val(js, 'profile', 'kinds'), 'js_depth': _val(js, 'profile', 'depth'), 'js_modules': _val(js, 'profile', 'modules'),
+            'js_lenses': [{k: l.get(k) for k in ('lens', 'files', 'deep', 'unsafe_chars')} for l in (_val(js, 'profile', 'lenses') or [])[:8]],
+            'js_swept_bytes': _val(js, 'profile', 'swept_bytes'),
             'aggregates': _val(agg, 'files'), 'js_lists': _val(agg, 'js_lists'),
             'findings': findings.get('total') if findings else None, 'findings_by_severity': findings.get('by_severity'),
             'coverage_questions': _val(board, 'coverage', 'questions'),
+            'coverage_reviewed': _val(board, 'coverage', 'by_status', 'bounded_review'),
             'last_activity': max(activity) if activity else None,
             'states': {k: {'state': v.get('state'), **({'error': v['error']} if v.get('error') else {}),
                            **({'computed_at': v['computed_at']} if v.get('computed_at') else {}),
@@ -1660,6 +1727,9 @@ def host_rows(sources, scope=None):
     url_hosts = _val(sources.get('url_index', {}), 'detail', 'hosts') or []
     approximate_urls = _val(sources.get('url_index', {}), 'host_counts') == 'sample'
     js_hosts = {h['host']: h for h in (_val(sources.get('js', {}), 'detail', 'hosts') or [])}
+    # JS the host's pages loaded, wherever it was served from (recon_map.js_profile page hosts).
+    page_js = {h['host']: h for h in (_val(sources.get('js', {}), 'profile', 'page_hosts') or [])}
+    js_profile_hosts = {h['host']: h for h in (_val(sources.get('js', {}), 'profile', 'hosts') or [])}
     unsafe = set(_val(sources.get('url_index', {}), 'detail', 'unsafe_hosts') or [])
     findings = _val(sources.get('board', {}), 'findings', 'by_host') or {}
     finding_ids = _val(sources.get('board', {}), 'findings', 'by_host_fids') or {}
@@ -1674,6 +1744,12 @@ def host_rows(sources, scope=None):
         js = js_hosts.get(name, {})
         row['js_files'] = js.get('files', 0)
         row['js_bytes'] = js.get('bytes', 0)
+        page = page_js.get(name)
+        row['js_page_files'] = page['files'] if page else 0
+        row['js_page_bytes'] = page['bytes'] if page else 0
+        prof = js_profile_hosts.get(name)
+        row['js_swept'] = prof['swept'] if prof else 0
+        row['js_deep'] = prof['deep'] if prof else 0
         row['findings'] = findings.get(name, 0)
         row['finding_ids'] = finding_ids.get(name, [])  # non-archived findings whose asset/url/endpoint names this host
         row['coverage_questions'] = coverage.get(name, {}).get('questions', 0)
@@ -1721,6 +1797,8 @@ def handle_request(handler, url, service):
         return handler.reply(200, service.overview())
     if url.path in ('/api/recon/urls', '/api/recon/url'):
         return handle_url_request(handler, url, service)
+    if url.path == '/api/recon/host':
+        return handle_host_request(handler, url, service)
     try:
         params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=4,
                           encoding='utf-8', errors='strict')
@@ -1736,6 +1814,29 @@ def handle_request(handler, url, service):
     result = service.program(family, program, lane, refresh=params.get('refresh') == ['1'])
     if result is None:
         return handler.reply(404, {'error': 'recon_lane_not_found'})
+    return handler.reply(200, result)
+
+
+def handle_host_request(handler, url, service):
+    """GET /api/recon/host?family=&program=&lane=&host= (feat/board-recon-map: the host drawer)."""
+    from urllib.parse import parse_qs
+    try:
+        params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=4,
+                          encoding='utf-8', errors='strict')
+        if set(params) != {'family', 'program', 'lane', 'host'} or any(len(v) != 1 for v in params.values()):
+            raise ValueError('invalid parameters')
+        family, program, lane, host = (params[k][0] for k in ('family', 'program', 'lane', 'host'))
+        if len(program) > 200 or '\0' in program or '/' in program:
+            raise ValueError('invalid program')
+        if not host or len(host) > 300 or is_unsafe(host) or any(ch.isspace() for ch in host):
+            raise ValueError('invalid host')
+    except (ValueError, UnicodeError):
+        return handler.reply(400, {'error': 'invalid_recon_request'})
+    result = service.host(family, program, lane, host)
+    if result is None:
+        return handler.reply(404, {'error': 'recon_lane_not_found'})
+    if result == 503:
+        return handler.reply(503, {'error': 'recon_busy', 'message': 'Another URL query is running. Retry in a moment.'}, {'Retry-After': '1'})
     return handler.reply(200, result)
 
 
