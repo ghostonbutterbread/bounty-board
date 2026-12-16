@@ -78,4 +78,5 @@ Static files only: merge into `board-v1.1` and restart `bounty-board.service` (o
 
 ## Decision
 
-Pending.
+- 2026-12-15: Ryu: "ya" to merge `feat/board-perf`, `feat/board-gadget-quick` and `feat/board-recon-map` into `board-v1.1`,
+  restart `bounty-board.service` and push `board-v1.1` to `origin feat/board-v1.1`. Deferred: see Known gaps.
