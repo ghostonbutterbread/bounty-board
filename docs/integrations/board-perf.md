@@ -55,6 +55,9 @@
 | `static/tests/perf.synthetic.test.cjs` (new) | pass: 100 → 200 → 250 records, focus after Show all, "Open observation" on record 229, Coverage batches, `/api/data` gzipped, every script `?v=` |
 | Latency/progressive browser files (7 files, 33 tests) | after the fix below: same 4 failures on the branch and on unmodified `c176366` (`workspace-latency-root`: `getByLabel('Program')` matches two elements, strict mode) |
 
+| `tests/safe_suite.py` (full) | 1016 run, 26 skipped, 3 failures, all known on base: `test_config` acknowledgement (`/mnt/bounty` mounted), retention cached count, terminal stalled viewer |
+| Full `npm test` files (`--test-timeout=180000`, `PLAYWRIGHT_BROWSERS_PATH`) | 361 tests, 351 pass, 10 fail: the 4 `workspace-latency-root` base failures above, and 6 in artifact-uploads, drafts, report-nav, report-packets, sandbox-ports, sandbox-terminal (settings page). Those six files rerun on unmodified `c176366` and on the branch: the same 5 fail on both; report-nav passed on the rerun (flaky). No branch-only failure |
+
 A first run failed six latency tests: the fixture replaces `app.map_entries` with a two-argument barrier and the cached wrapper
 passed three. The wrapper now calls `map_entries(lane, w)` when there are no extra fields, as before.
 
