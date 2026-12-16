@@ -41,6 +41,22 @@
 | --- | --- |
 | `static/tests/gadget-quick.synthetic.test.cjs` (new, 2 tests, run twice) | pass: picker shows Gadget under the heading; quick form prefill (Grants, Crosses for ssrf, Deferred), Requires focused, archive ticked, surface folded; Enter with Requires empty writes nothing; typing and Enter writes through the fake BBH (`map_store.py`, then `manual_hunter.py`), toast, dialog closed, entry tags `finding-d05, from-ledger, gadget`, finding `archive`, severity still `HIGH`. Recent row dragged onto the sidebar Gadgets opens the quick form; "Full form…" opens the full dialog with archive ticked; unticked archive leaves the status; a drop on another sidebar link does nothing |
 | `tests/ledger_actions_browser_fixture.py` | `GADGET_REPORTS=1` gives D05 a report for the Recent list; other tests unaffected |
+| After review 1: `gadget-quick` (3), `finding-actions`, `ledger-actions` | 22 / 22 pass. `finding-actions` "severity and submission pills…" and "Findings table severity uses the pills…" now expect the Gadget pill after the severities (they assert the exact pill list) |
+| Related browser files (ledger-actions, finding-actions, recent-actions, report-finding, integrated-workspace, report-links-recent, recent-facets, primitives, gadget-quick, ui-redesign) | 62 tests: only the two pill-list tests above (fixed) and new-tab tests in `report-links-recent`. That file alone, branch twice vs base once, at load 22–25: base fails 1, 3, 7; branch run 1 fails 1, 4, 5 and run 2 fails 1, 3, 7: the known new-tab flakes, no branch-only failure |
+
+## Review 1 (independent, 2026-12-15) and fixes
+
+- Blocker: two `finding-actions` tests assert the exact pill list. Fixed (expected lists include Gadget).
+- A Recent copy of a finding (its lane not loaded yet) carries `class: {raw, category, …}`; surface became `object-object`
+  and Crosses the default. Fixed: `classOf` / `categoryOf` read the object; test with that shape.
+- Drag state could leak when a row is repainted mid-drag (no `dragend`), so the next drag could open the form for the
+  previous finding. Fixed: every `dragstart` resets the state (capture phase); a handed-over entry must match the
+  `KEY_TYPE` payload of the drop; drill-down drags need their own data type (a leaked `dragKeys` no longer makes the
+  sidebar accept text or links).
+- Titles over 200 characters (hidden in quick mode) failed with a generic error. Fixed: cut to 200, checked in the form.
+- Nits fixed: the disabled Gadget pill names the real reason (writer, still loading, no revision); "Full form…" keeps what
+  was typed; the More summary lists every folded field; the test asserts no POST on an invalid Enter and that a
+  multi-selection gets no Gadget choice (the old comment claimed it without checking).
 
 ## Known gaps
 

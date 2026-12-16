@@ -59,7 +59,8 @@ test('severity and submission pills save one finding through the edit and submis
   const row=page.locator('li[data-finding-id="A02"]');
   await row.locator('[data-sev-pick]').click();
   const pills=page.getByRole('menu',{name:'Change severity'});
-  assert.deepEqual(await pillNames(pills),[['Exceptional','false',false],['Critical','false',false],['High','true',false],['Medium','false',false],['Low','false',false],['Info','false',false],['Unknown','false',false]]);
+  // Gadget (feat/board-gadget-quick) follows the severities for one finding; it opens the quick gadget form, not a severity write.
+  assert.deepEqual(await pillNames(pills),[['Exceptional','false',false],['Critical','false',false],['High','true',false],['Medium','false',false],['Low','false',false],['Info','false',false],['Unknown','false',false],['Gadget','false',false]]);
   assert.equal(await active(page),'High','focus starts on the current value');
   const bg=await page.locator('.pill-popover').evaluate(n=>getComputedStyle(n).backgroundColor);
   assert.match(bg,/^rgb\(/,'the popover is opaque');
@@ -392,7 +393,7 @@ test('Findings table severity uses the pills with full keyboard support',{timeou
   assert.equal(await trigger.getAttribute('value'),'HIGH');
   await trigger.focus();await page.keyboard.press('Enter');
   const pills=page.getByRole('menu',{name:'Change severity for Alpha high xss'});await pills.waitFor();
-  assert.deepEqual(await pillNames(pills),[['Exceptional','false',false],['Critical','false',false],['High','true',false],['Medium','false',false],['Low','false',false],['Info','false',false],['Unknown','false',false],['N/A','false',true]]);
+  assert.deepEqual(await pillNames(pills),[['Exceptional','false',false],['Critical','false',false],['High','true',false],['Medium','false',false],['Low','false',false],['Info','false',false],['Unknown','false',false],['N/A','false',true],['Gadget','false',false]]);
   assert.equal(await pills.getByRole('menuitemradio',{name:'Info'}).getAttribute('title'),'Informational (INFO)');
   assert.equal(await active(page),'High');
   await page.keyboard.press('Escape');await pills.waitFor({state:'detached'});

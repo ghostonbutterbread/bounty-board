@@ -40,6 +40,7 @@ async function withBoard(run){
 const openAlpha=async page=>{await page.getByRole('link',{name:'Programs',exact:true}).click();await page.locator('#program-select').selectOption('web_bounty/alpha');await page.locator('tr[data-finding-id]').first().waitFor();};
 
 test('severity picker: Gadget opens the quick form, Enter saves, the finding is archived',{timeout:60000},()=>withBoard(async({page,ledger,mapEntries,calls})=>{
+  const posts=[];page.on('request',r=>{if(r.method()==='POST' && r.url().includes('/api/finding/reclassify'))posts.push(r.url());});
   await openAlpha(page);
   await page.getByLabel('severity for Alpha high').click();
   const pill=page.locator('.pill-popover [data-value="gadget:move"]');
@@ -59,7 +60,9 @@ test('severity picker: Gadget opens the quick form, Enter saves, the finding is 
   assert.equal(await confirm.isDisabled(),true);
   await dialog.getByText(/Fill in: requires\./).waitFor();
   await page.keyboard.press('Enter');
-  assert.equal(calls().length,0,'Enter with a missing field writes nothing');
+  await page.waitForTimeout(200);
+  assert.deepEqual(posts,[],'Enter with a missing field sends nothing');
+  assert.equal(await dialog.isVisible(),true);
   await page.keyboard.type('an internal URL the server will fetch');
   await snap(page,'quick-form.png');
   await page.keyboard.press('Enter');
@@ -71,10 +74,31 @@ test('severity picker: Gadget opens the quick form, Enter saves, the finding is 
   const finding=ledger('alpha').find(f=>f.fid==='D05');
   assert.equal(finding.status,'archive');assert.equal(finding.severity,'HIGH');
   assert.deepEqual(calls().map(c=>c[0]),['agents/map_store.py','agents/manual_hunter.py']);
-  // Several selected findings: no Gadget choice (one finding at a time).
+  assert.equal(posts.length,1);
+  // Another finding's picker offers Gadget too; several selected findings get none (one gadget at a time).
   await page.getByLabel('severity for Alpha critical').click();
   assert.equal(await page.locator('.pill-popover [data-value="gadget:move"]').count(),1);
   await page.keyboard.press('Escape');
+  await page.locator('tr[data-finding-id="D02"] input[type=checkbox]').check();
+  await page.locator('tr[data-finding-id="D03"] input[type=checkbox]').check();
+  await page.locator('[data-bulk="severity"]').click();
+  await page.locator('.pill-popover [data-value="CRITICAL"]').waitFor();
+  assert.equal(await page.locator('.pill-popover [data-value="gadget:move"]').count(),0);
+  await page.keyboard.press('Escape');
+}));
+
+test('a Recent copy of a finding (lane not loaded) keeps its class: surface and crosses come from it',{timeout:60000},()=>withBoard(async({page})=>{
+  await openAlpha(page);
+  // The shape recent-reports.js hands over before the lane's findings load: class is {raw, category, ...}.
+  await page.evaluate(()=>window.BoardLedgerActions.openQuickGadget({program:{id:'web_bounty/alpha',name:'alpha',family:'web_bounty'},lane:{name:'web',findings:[]},
+    row:{id:'D05',title:'x'.repeat(260),class:{raw:'ssrf',category:'ssrf',label:'SSRF'},metadata_revision:'a'.repeat(64)}}));
+  const dialog=page.getByRole('dialog',{name:/^Make a gadget: x+/});await dialog.waitFor();
+  await dialog.getByText('More fields: title, surface, tier, chain watch, crosses detail, tags, note').click();
+  assert.equal(await dialog.getByLabel('Surface').inputValue(),'ssrf');
+  assert.equal(await dialog.getByLabel('Crosses',{exact:true}).inputValue(),'client->server-side fetch');
+  assert.equal((await dialog.getByLabel('Title').inputValue()).length,200,'titles are cut to the 200 characters BBH accepts');
+  assert.match(await dialog.locator('#ledger-move-preview').innerText(),/class ssrf;/);
+  await dialog.getByRole('button',{name:'Close'}).click();
 }));
 
 test('drag a Recent reports row onto the sidebar Gadgets link; Full form switches dialogs',{timeout:60000},()=>withBoard(async({page,ledger,mapEntries,calls})=>{
@@ -86,9 +110,11 @@ test('drag a Recent reports row onto the sidebar Gadgets link; Full form switche
   assert.equal(await gadgets.getAttribute('data-drop-target'),'gadgets');
   await row.dragTo(gadgets,{sourcePosition:{x:40,y:10}});
   const dialog=page.getByRole('dialog',{name:'Make a gadget: Alpha high'});await dialog.waitFor();
+  await dialog.getByLabel('Requires',{exact:true}).fill('typed before switching');
   await dialog.getByRole('button',{name:'Full form…'}).click();
   const full=page.getByRole('dialog',{name:'Move to Gadgets: Alpha high'});await full.waitFor();
   assert.equal(await full.getByLabel('Also set the finding status to archive').isChecked(),true,'gadget moves archive by default');
+  assert.equal(await full.getByLabel('Requires',{exact:true}).inputValue(),'typed before switching','the full form keeps what was typed');
   await full.getByRole('button',{name:'Close'}).click();
   await row.dragTo(gadgets,{sourcePosition:{x:40,y:10}});
   await dialog.waitFor();
