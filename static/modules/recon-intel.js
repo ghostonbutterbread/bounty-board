@@ -250,7 +250,8 @@
   // What recon-map.js renders with: the same escaping, formatting, links and state as this module.
   function mapApi() {
     return {ctx, state: view.state, program: view.program, root: ctx.app.querySelector('#recon-intel-host'), esc, icon, num, fmtNum, fmtBytes, ext, safeHttpUrl,
-      href, urlsHref, programName, bbhStatus, boardHref: target => ctx.hrefFor(target),
+      // URL browser links from the map close the host drawer (host: ''), or the route would reopen it.
+      href, urlsHref: filters => href({...view.state, host: '', ...urlState(filters, 0)}), programName, bbhStatus, boardHref: target => ctx.hrefFor(target),
       go: (next, push = false) => { go(next, push); paint(); }};
   }
   function writeUrl(push = false) {
@@ -624,6 +625,10 @@
     if (!box) return;
     const active = document.activeElement;
     const keep = active && host.contains(active) && active.id ? {id: active.id, start: active.selectionStart, end: active.selectionEnd} : null;
+    // Map tiles and host chips (recon-map.js) have no id: keep focus on the same host or program in the same section.
+    const tile = !keep && active && box.contains(active) && (active.dataset?.rmHost != null || active.dataset?.rmProgram != null)
+      ? {sel: active.dataset.rmHost != null ? `[data-rm-host="${CSS.escape(active.dataset.rmHost)}"]` : `[data-rm-program="${CSS.escape(active.dataset.rmProgram)}"]`,
+        within: active.closest('[id]')?.id || ''} : null;
     // The URL browser and the app-rendered findings/Reports block survive repaints.
     const kept = {urls: box.querySelector('#ri-urls'), findings: ctx.app.querySelector('#recon-scope-panels')};
     for (const node of Object.values(kept)) node?.remove();
@@ -631,6 +636,7 @@
     placeSlots(box, kept);
     window.BoardReconMap?.syncDrawer(mapApi());
     if (keep) { const el = host.querySelector('#' + CSS.escape(keep.id)); if (el) { el.focus({preventScroll: true}); try { if (keep.start != null) el.setSelectionRange(keep.start, keep.end); } catch {} } }
+    if (tile) (tile.within && box.querySelector(`#${CSS.escape(tile.within)} ${tile.sel}`) || box.querySelector(tile.sel))?.focus({preventScroll: true});
   }
   function placeSlots(box, kept) {
     const d = view.program, s = view.state;

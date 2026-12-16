@@ -41,6 +41,7 @@ test('program map, JS panel, host map, chips, "/" filter, host drawer and its li
     const js = page.locator('#rm-js-panel');
     assert.match(await js.innerText(), /15 files/);
     assert.match(await js.locator('.rm-js-row').first().innerText(), /acme-demo[\s\S]*7%\s+swept[\s\S]*endpoints/);
+    assert.equal(await js.locator('a.rm-js-name').first().getAttribute('href'), '#/recon?p=web_bounty%2Facme-demo&lane=web', 'the lane survives');
     await shot('recon-map-overview.png');
     // Chips scope the map and the table together, and live in the link.
     await page.getByRole('button', {name: 'Has JS'}).click();
@@ -89,15 +90,34 @@ test('program map, JS panel, host map, chips, "/" filter, host drawer and its li
     assert.match(await drawer.innerText(), /30\s*URLs/);
     for (const a of await drawer.locator('a.ri-ext').all()) assert.equal(await a.getAttribute('rel'), 'noopener noreferrer');
     await shot('recon-map-drawer.png');
+    // Repaints of the view (typing in the host filter) leave the drawer's content in place.
+    await drawer.locator('.rm-d-body').evaluate(n => { n.dataset.kept = '1'; n.scrollTop = 40; });
+    await page.locator('#rm-host-q').fill('ap');
+    await page.waitForTimeout(400);
+    assert.equal(await drawer.locator('.rm-d-body').getAttribute('data-kept'), '1');
+    // Escape in the filter belongs to the filter, not the drawer.
+    await page.locator('#rm-host-q').press('Escape');
+    assert.equal(await drawer.isVisible(), true);
+    await page.locator('#rm-host-q').fill('');
+    await drawer.locator('h2').click();
     await page.keyboard.press('Escape');
     await drawer.waitFor({state: 'hidden'});
     assert.doesNotMatch(page.url(), /host=/);
-    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.rmHost), 'api.example.test');
+    await page.waitForFunction(() => document.activeElement?.dataset?.rmHost === 'api.example.test', null, {timeout: 3000});
     // A deep link opens the drawer; the app host shows its test runs and its finding.
     await page.goto(origin + '/#/recon?p=web_bounty%2Facme-demo&lane=web&host=app.example.test');
     await drawer.locator('.rm-d-stats').waitFor();
     assert.match(await drawer.innerText(), /what was tested[\s\S]*open-redirect/i);
     assert.equal(await drawer.locator('a', {hasText: 'F1'}).getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/findings/F1');
+    // "All URLs of this host" opens the URL browser and leaves the drawer closed.
+    assert.doesNotMatch(await drawer.getByRole('link', {name: 'All URLs of this host'}).getAttribute('href'), /host=/);
+    await drawer.getByRole('link', {name: 'All URLs of this host'}).click();
+    await page.locator('#ri-urls').waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('.rm-drawer:not([hidden])').count(), 0);
+    assert.match(page.url(), /uh=app\.example\.test/);
+    await page.goto(origin + '/#/recon?p=web_bounty%2Facme-demo&lane=web&host=app.example.test');
+    await drawer.locator('.rm-d-stats').waitFor();
     await drawer.getByRole('button', {name: 'Close host details'}).click();
     await drawer.waitFor({state: 'hidden'});
 

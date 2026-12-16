@@ -114,6 +114,16 @@ class JsProfileTests(unittest.TestCase):
         self.assertEqual(p['depth']['chunked'], 15)  # chunk_count 2 on every file
         self.assertNotIn('page_hosts', p)
 
+    def test_host_detail_waits_for_the_host_level_profile(self):
+        overview = ri.js_library_summary(self.path, detail=False)
+        self.assertIsNone(rm.js_host_detail(overview, 'app.example.test'))
+        detail = ri.js_library_summary(self.path, detail=True)
+        self.assertEqual(rm.js_host_detail(detail, 'app.example.test')['served']['files'], 3)
+        self.assertEqual(rm.js_host_detail(detail, 'none.example.test'), {'served': None, 'pages': None, 'files': []})
+
+    def test_infinite_signal_values_are_ignored(self):
+        self.assertEqual(rm._signals('{"sinks": Infinity, "endpoints": 2, "params": NaN}'), {'endpoints': 2})
+
     def test_reads_leave_no_trace(self):
         before = sorted(p.name for p in Path(self.tmp.name).iterdir())
         ri.js_library_summary(self.path, detail=True)
@@ -175,6 +185,7 @@ class HostCountTests(unittest.TestCase):
 
     def test_param_keys_with_tested_lanes(self):
         result = ri.url_index_summary(self.path)
+        self.assertFalse(result['detail']['param_keys_partial'])
         keys = {k['key']: k for k in result['detail']['param_keys']}
         self.assertEqual(keys['redirect_uri']['tested_lanes'], ['open-redirect'])
         self.assertEqual(keys['state']['tested_lanes'], [])
@@ -231,6 +242,17 @@ class HostApiTests(unittest.TestCase):
         self.assertEqual([(m['title'], m['gadget']) for m in body['board']['map']], [('Reflected q on app', True)])
         self.assertEqual(body['js']['served']['files'], 3)
         json.dumps(body, allow_nan=False)
+
+    def test_map_entries_match_whole_host_names_newest_first(self):
+        lane = self.root / 'web_bounty/acme-demo/web'
+        entries = [{'title': 'Old gadget on app.example.test', 'tags': ['gadget'], 'timestamp': '2026-01-01T00:00:00Z'},
+                   {'title': 'New gadget on app.example.test', 'tags': ['gadget'], 'timestamp': '2026-06-01T00:00:00Z'},
+                   {'title': 'Note on app.example.test', 'tags': [], 'timestamp': '2026-07-01T00:00:00Z'},
+                   {'title': 'Only on api.app.example.test', 'tags': ['gadget'], 'timestamp': '2026-08-01T00:00:00Z'},
+                   {'title': 'Lookalike app.example.testing', 'tags': ['gadget'], 'timestamp': '2026-08-01T00:00:00Z'}]
+        (lane / 'recon/maps/map.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in entries))
+        rows = rm.board_host_detail(lane, 'app.example.test', app.read_file, app.ledger, app.coverage, app.map_entries)['map']
+        self.assertEqual([r['title'] for r in rows], ['New gadget on app.example.test', 'Old gadget on app.example.test', 'Note on app.example.test'])
 
     def test_rejections(self):
         base = {'family': 'web_bounty', 'program': 'acme-demo', 'lane': 'web'}

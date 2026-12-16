@@ -716,6 +716,8 @@ def url_detail(db, cols, c, per_host, keys, tests, budget):
         tested[key].add(lane)
     detail['param_keys'] = [{'key': text(k, 120), 'tested_lanes': sorted(text(l, 40) for l in tested.get(str(k), ())),
                              'unsafe_chars': is_unsafe(k)} for k in keys]
+    # Past 5000 tested (lane, parameter) pairs the tested lanes above can miss some (untested_params re-checks; this list does not).
+    detail['param_keys_partial'] = bool(c.truncated.get('tested_pairs'))
     return detail
 
 
@@ -1316,9 +1318,10 @@ class ReconIntel:
         """Everything known about one host of one lane; None for an unknown lane.
 
         The URL index part is read now (indexed reads under the budget, one of
-        the URL browser's two slots); findings, coverage and MapStore come from
-        the read caches; JS from this lane's computed JS profile (queued when
-        missing); scope from the scope cache only."""
+        the URL browser's two slots); findings, coverage and MapStore through the
+        readers this service was given (the Board's cached readers when
+        feat/board-perf is in); JS from this lane's computed JS profile (queued
+        when missing); scope from the scope cache only."""
         from recon_map import board_host_detail, js_host_detail, url_host_detail
         path = self.lane_path(family, program, lane)
         if path is None:
@@ -1693,7 +1696,7 @@ def headline_row(family, program, lane, sources):
             'js_observations': _val(js, 'observations'), 'js_open': _val(js, 'open_observations'), 'js_leads': _val(js, 'leads'),
             'js_urls': _val(js, 'urls'),
             'js_kinds': _val(js, 'profile', 'kinds'), 'js_depth': _val(js, 'profile', 'depth'), 'js_modules': _val(js, 'profile', 'modules'),
-            'js_lenses': [{k: l[k] for k in ('lens', 'files', 'deep')} for l in (_val(js, 'profile', 'lenses') or [])[:8]],
+            'js_lenses': [{k: l.get(k) for k in ('lens', 'files', 'deep', 'unsafe_chars')} for l in (_val(js, 'profile', 'lenses') or [])[:8]],
             'js_swept_bytes': _val(js, 'profile', 'swept_bytes'),
             'aggregates': _val(agg, 'files'), 'js_lists': _val(agg, 'js_lists'),
             'findings': findings.get('total') if findings else None, 'findings_by_severity': findings.get('by_severity'),

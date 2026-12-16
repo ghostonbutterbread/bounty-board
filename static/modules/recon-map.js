@@ -164,7 +164,7 @@
     if (!p || !u || typeof p.modified !== 'number' || typeof u.modified !== 'number') return null;
     const lag = u.modified - p.modified;
     const indexed = num(parameters);
-    if (lag < 86400) return null;
+    if (lag < 86400 || (indexed != null && num(p) >= indexed)) return null;
     return {days: Math.round(lag / 86400), lines: num(p), indexed};
   }
   const helpers = {squarify, weight, isStaticPath, foldTiles, TILE_LIMIT, programDepth, hostDepth, hostSignals, paramSignal, lensGroup, keepProgram, keepHost, staleParams,
@@ -253,14 +253,14 @@
     const body = list.map(r => {
       const d = r.js_depth || {}, files = num(r.js_files) || 0;
       const lenses = (r.js_lenses || []).filter(l => l.lens !== '(no lens)').slice(0, 4);
-      return `<li class="rm-js-row"><a class="rm-js-name" href="${api.esc(api.href({p: r.id, lane: r.lane}))}#ri-js" data-rm-js-program="${api.esc(r.id)}">${api.esc(r.program)}</a>
+      return `<li class="rm-js-row"><a class="rm-js-name" href="${api.esc(api.href({p: r.id, lane: r.lane}))}" data-rm-js-program="${api.esc(r.id)}">${api.esc(r.program)}</a>
         <span class="rm-js-bytes" data-tip="${api.esc(`${api.fmtNum(files)} files · ${api.fmtBytes(num(r.js_bytes))}`)}">${bar((num(r.js_bytes) || 0) / maxBytes, 'rm-meter-mag')}<span class="num">${api.esc(api.fmtBytes(num(r.js_bytes)))}</span><span class="hint num">${api.esc(api.fmtNum(files))} files</span></span>
-        <span class="rm-js-kind">${kindsBar(api, r.js_kinds, files)}<span class="hint">${r.js_kinds?.mjs ? `${api.esc(api.fmtNum(r.js_kinds.mjs.files))} .mjs` : 'no .mjs'} · ${api.esc(api.fmtNum(r.js_modules?.files || 0))} use imports</span></span>
+        <span class="rm-js-kind">${kindsBar(api, r.js_kinds, files)}<span class="hint" data-tip="Files with import statements or dynamic import()">${r.js_kinds?.mjs ? `${api.esc(api.fmtNum(r.js_kinds.mjs.files))} .mjs` : 'no .mjs'} · ${api.esc(api.fmtNum(r.js_modules?.files || 0))} use imports</span></span>
         <span class="rm-js-depth" data-tip="${api.esc(`pulled ${d.pulled || 0} · chunked ${d.chunked || 0} · packetized ${d.packetized || 0} · swept ${d.swept || 0} · deep reviewed ${d.deep || 0}`)}">${bar(files ? (d.swept || 0) / files : 0, 'rm-meter-depth')}<span class="num">${api.esc(pct(d.swept || 0, files))}</span><span class="hint">swept${d.deep ? ` · ${api.esc(d.deep)} deep` : ''}</span></span>
         <span class="rm-js-lenses">${lenses.length ? lenses.map(l => `<span class="badge outline" data-tip="${api.esc(`${l.lens}: ${l.files} files${l.deep ? `, ${l.deep} deep` : ''}`)}">${api.esc(l.lens)}</span>`).join('') : '<span class="hint">nothing hunted yet</span>'}</span></li>`;
     }).join('');
     return `<section class="panel panel-pad rm-panel" aria-label="JavaScript by program" id="rm-js-panel">
-      <div class="blockhead"><div><h2>JavaScript by program</h2><p class="hint">${api.esc(api.fmtNum(totals.files))} files, ${api.esc(api.fmtBytes(totals.bytes))} in ${withJs.length} programs; ${api.esc(api.fmtNum(totals.mjs))} .mjs, ${api.esc(api.fmtNum(totals.modules))} use ES module imports. ${api.esc(pct(totals.swept, totals.files))} of files have been swept by a hunting lens, ${api.esc(api.fmtNum(totals.deep))} deep reviewed.</p></div>
+      <div class="blockhead"><div><h2>JavaScript by program</h2><p class="hint">${api.esc(api.fmtNum(totals.files))} files, ${api.esc(api.fmtBytes(totals.bytes))} in ${withJs.length} programs; ${api.esc(api.fmtNum(totals.mjs))} .mjs, ${api.esc(api.fmtNum(totals.modules))} use imports (ES modules or dynamic import()). ${api.esc(pct(totals.swept, totals.files))} of files have been swept by a hunting lens, ${api.esc(api.fmtNum(totals.deep))} deep reviewed.</p></div>
         <span class="rm-legend rm-kind-legend"><span class="rm-key"><span class="rm-swatch" data-kind="js"></span>.js</span><span class="rm-key"><span class="rm-swatch" data-kind="mjs"></span>.mjs</span><span class="rm-key"><span class="rm-swatch" data-kind="other"></span>other / none</span></span></div>
       <div class="rm-js-head" aria-hidden="true"><span>Program</span><span>JS bytes</span><span>Kind</span><span>Swept by a lens</span><span>Hunted for (lenses)</span></div>
       <ul class="rm-js-list">${body}</ul>
@@ -331,7 +331,7 @@
     const lenses = (p.lenses || []).slice(0, 10), lmax = Math.max(1, ...lenses.map(l => l.files));
     const label = k => k === 'none' ? 'no extension' : k === 'unknown' ? 'URL unknown' : k === 'other' ? 'other' : '.' + k;
     return `<section class="panel panel-pad rm-panel" aria-label="JavaScript at a glance" id="rm-js">
-      <h2>JavaScript at a glance</h2><p class="hint">${api.esc(api.fmtNum(files))} files, ${api.esc(api.fmtBytes(num(j.bytes)))}. ${api.esc(api.fmtNum(p.modules?.files || 0))} use ES module imports.</p>
+      <h2>JavaScript at a glance</h2><p class="hint">${api.esc(api.fmtNum(files))} files, ${api.esc(api.fmtBytes(num(j.bytes)))}. ${api.esc(api.fmtNum(p.modules?.files || 0))} use imports (ES modules or dynamic import()).</p>
       <h3>What kind</h3><ul class="rm-bars">${kinds.map(([k, v]) => `<li><span>${api.esc(label(k))}</span>${bar(v.files / kmax, 'rm-meter-mag')}<span class="num">${api.esc(api.fmtNum(v.files))}</span><span class="hint num">${api.esc(api.fmtBytes(v.bytes))}</span></li>`).join('')}</ul>
       <h3>How far it has been worked</h3><ul class="rm-bars rm-stages">${stages.map(([label, n], i) => `<li data-step="${i}"><span>${api.esc(label)}</span>${bar(files ? n / files : 0, 'rm-meter-depth')}<span class="num">${api.esc(api.fmtNum(n || 0))}</span><span class="hint num">${api.esc(pct(n || 0, files))}</span></li>`).join('')}</ul>
       <h3>What it was hunted for</h3>${lenses.length ? `<ul class="rm-bars">${lenses.map(l => `<li><span data-tip="${api.esc(lensGroup(l.lens))}">${api.esc(l.lens)}</span>${bar(l.files / lmax, 'rm-meter-mag')}<span class="num">${api.esc(l.files)}</span><span class="hint">${l.deep ? `${api.esc(l.deep)} deep` : ''}${l.open ? ` · ${api.esc(l.open)} open` : ''}</span></li>`).join('')}</ul>` : '<p class="hint">No JS observations yet: nothing has been hunted in this JS.</p>'}
@@ -361,6 +361,7 @@
       `<button type="button" class="rm-param" data-state="${hostDepth(r) >= 2 ? 'done' : 'open'}" data-rm-host="${api.esc(r.host)}"${r.unsafe_chars ? ' data-rm-unsafe' : ''} data-tip="${api.esc(`${HOST_DEPTH[hostDepth(r)]} · ${r.urls == null ? 'no URLs' : api.fmtNum(r.urls) + ' URLs'}${r.routes != null ? ', ' + api.fmtNum(r.routes) + ' routes' : ''}`)}">${hostDepth(r) >= 2 ? api.icon('check') : api.icon('circle-o')}<span>${api.esc(r.host)}</span></button>`).join('')}${list.length > 12 ? `<span class="hint">+${list.length - 12} more</span>` : ''}</div></li>`).join('');
     return `<section class="panel panel-pad rm-panel" aria-label="High-signal surface" id="rm-signal">
       <h2>High-signal surface</h2><p class="hint">Parameter names and host names that usually lead somewhere, from the URL index. ${api.icon('circle-o')} not yet tested in the lane that fits; ${api.icon('check')} tested there. A parameter opens its URLs; a host opens its details.</p>
+      ${detail?.param_keys_partial ? '<p class="hint">More than 5,000 tested lane and parameter pairs: a few ✓ marks may be missing here (Hunt next re-checks each one).</p>' : ''}
       <h3>Parameter names</h3>${paramRows ? `<ul class="rm-signals">${paramRows}</ul>` : `<p class="hint">${keys.length ? 'No parameter names match a high-signal pattern.' : 'No parameter names in the URL index yet.'}</p>`}
       <h3>Host names</h3>${hostRows ? `<ul class="rm-signals">${hostRows}</ul>` : '<p class="hint">No host names match a high-signal pattern.</p>'}
     </section>`;
@@ -385,7 +386,8 @@
   // ---- host drawer -----------------------------------------------------------
   async function loadHost(api, host) {
     const mine = ++drawer.seq;
-    drawer.loading = true; drawer.error = ''; paintDrawer(api);
+    drawer.loading = true; drawer.error = '';
+    if (!drawer.data) paintDrawer(api);  // a refetch keeps showing what is known
     const d = api.program;
     const params = new URLSearchParams({family: 'web_bounty', program: api.programName(api.state.p), lane: api.state.lane || d?.lane || 'web', host});
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -395,6 +397,11 @@
         if (response.status === 503 && attempt < 3) { await new Promise(r => setTimeout(r, 800)); continue; }
         if (!response.ok) throw new Error(String(response.status));
         drawer.data = await response.json();
+        // The lane's JS profile is still computing: ask again shortly (a few times) while this drawer is open.
+        if (drawer.data && drawer.data.js == null && !['missing', 'error'].includes(drawer.data.js_state) && (drawer.retries = (drawer.retries || 0) + 1) <= 10) {
+          const key = drawer.key;
+          setTimeout(() => { if (drawer.key === key && lastApi) loadHost(lastApi, host); }, 3000);
+        }
         break;
       } catch {
         if (mine !== drawer.seq) return;
@@ -419,7 +426,7 @@
       drawer.key = '';
     }
     if (key === drawer.key) return;
-    drawer.key = key; drawer.host = host; drawer.data = null;
+    drawer.key = key; drawer.host = host; drawer.data = null; drawer.painted = null; drawer.retries = 0;
     if (!host) { drawer.el.hidden = true; drawer.el.innerHTML = ''; drawer.seq++; return; }
     drawer.el.hidden = false;
     loadHost(api, host);
@@ -446,16 +453,20 @@
     const urlsText = u.urls == null ? '—' : `${u.urls_at_least ? '≥' : ''}${api.fmtNum(u.urls)}`;
     const stats = `<div class="rm-d-stats">${stat('URLs', api.esc(urlsText))}${stat('Routes', api.esc(u.routes == null ? '—' : `${api.fmtNum(u.routes)}${u.sample_complete === false ? '+' : ''}`), u.sample_complete === false ? `Distinct routes in the first ${api.fmtNum(u.sampled)} URLs` : 'Distinct routes')}${stat('With params', api.esc(u.param_urls == null ? '—' : api.fmtNum(u.param_urls)))}
       ${stat('Test runs', api.esc(api.fmtNum(runs)))}${stat('Questions', api.esc(`${b.coverage?.questions ?? '—'}`), b.coverage ? Object.entries(b.coverage.by_status || {}).map(([k, v]) => `${k} ${v}`).join(' · ') : '')}${stat('Findings', api.esc(String((b.findings || []).filter(f => !f.archived).length)))}${stat('Gadgets', api.esc(String(gadgets.length)))}</div>`;
-    const urlsLink = `<a class="button sm" href="${api.esc(api.urlsHref({host}))}" data-ri-urls data-rm-close-after>${api.icon('list')}<span>All URLs of this host</span></a>`;
+    const urlsLink = unsafe ? '' : `<a class="button sm" href="${api.esc(api.urlsHref({host}))}" data-ri-urls>${api.icon('list')}<span>All URLs of this host</span></a>`;
     const routesNote = u.urls && u.routes && u.urls > 20 * u.routes ? `<p class="message warning rm-d-note">${api.icon('lightbulb-o')} ${api.esc(api.fmtNum(u.urls))} URLs but only ${api.esc(api.fmtNum(u.routes))} route${u.routes === 1 ? '' : 's'}: mostly one page with varying parameters. Test the parameters, not the URL count.</p>` : '';
     const pagePaths = (u.paths || []).filter(p => !isStaticPath(p.path)), assetPaths = (u.paths || []).filter(p => isStaticPath(p.path));
     const paths = pagePaths.slice(0, 15).map(p => {
       const href = base && !p.unsafe_chars ? api.safeHttpUrl(`https://${host}${String(p.path || '/').startsWith('/') ? '' : '/'}${p.path}`) : null;
-      return `<li><span class="ri-url">${href ? `<a class="ri-ext" href="${api.esc(href)}" target="_blank" rel="noopener noreferrer">${api.esc(p.path)}${api.icon('external-link')}</a>` : `<span class="ri-mono">${api.esc(p.path)}</span>`}</span><a class="num ri-num-link" href="${api.esc(api.urlsHref({host, q: p.path}))}" data-ri-urls data-tip="Show these URLs">${api.esc(api.fmtNum(p.urls))}</a></li>`;
+      const count = p.unsafe_chars || unsafe ? `<span class="num">${api.esc(api.fmtNum(p.urls))}</span>`
+        : `<a class="num ri-num-link" href="${api.esc(api.urlsHref({host, q: p.path}))}" data-ri-urls data-tip="Show these URLs">${api.esc(api.fmtNum(p.urls))}</a>`;
+      return `<li><span class="ri-url">${href ? `<a class="ri-ext" href="${api.esc(href)}" target="_blank" rel="noopener noreferrer">${api.esc(p.path)}${api.icon('external-link')}</a>` : `<span class="ri-mono">${api.esc(p.path)}</span>`}</span>${count}</li>`;
     }).join('');
     const params = (u.params || []).map(p => {
       const sig = paramSignal(p.key);
-      return `<a class="rm-param" data-state="${sig ? 'signal' : ''}" href="${api.esc(api.urlsHref({host, param: p.key, params: true}))}" data-ri-urls data-tip="${api.esc(`${p.key}: ${p.urls} URLs${sig ? ` · ${sig.label}` : ''}`)}"><span>${api.esc(p.key)}</span><span class="hint">${api.esc(api.fmtNum(p.urls))}</span></a>`;
+      const inner = `<span>${api.esc(p.key)}</span><span class="hint">${api.esc(api.fmtNum(p.urls))}</span>`, tip = api.esc(`${p.key}: ${p.urls} URLs${sig ? ` · ${sig.label}` : ''}`);
+      return p.unsafe_chars || unsafe ? `<span class="rm-param" data-state="${sig ? 'signal' : ''}" data-tip="${tip}">${inner}</span>`
+        : `<a class="rm-param" data-state="${sig ? 'signal' : ''}" href="${api.esc(api.urlsHref({host, param: p.key, params: true}))}" data-ri-urls data-tip="${tip}">${inner}</a>`;
     }).join('');
     const testRows = tests.map(t => `<tr><td>${api.esc(t.lane)}</td><td>${api.esc(t.test_family || '—')}</td><td>${api.esc(t.status)}</td><td class="num">${api.esc(t.runs)}</td><td class="num">${api.esc(t.urls)}</td></tr>`).join('');
     const recent = (u.recent_tests || []).slice(0, 10).map(t => `<li><span class="badge outline">${api.esc(t.lane)}</span> <span class="badge">${api.esc(t.status)}</span> ${api.ext(t.url, null, t.unsafe_chars)}${t.param_key ? ` <span class="hint">param ${api.esc(t.param_key)}</span>` : ''}</li>`).join('');
@@ -469,6 +480,7 @@
       : d.js_state === 'missing' ? 'No JS library for this lane.' : 'JS profile still computing.';
     const examples = (u.examples || []).slice(0, 15).map(e => `<li>${api.ext(e.url, null, e.unsafe_chars)}</li>`).join('');
     const status = api.bbhStatus(api.programName(api.state.p), host);
+    drawer.painted = d;
     el.innerHTML = `${head}<div class="rm-d-body">${stats}${routesNote}<div class="rm-d-actions">${urlsLink}${status ? `<button type="button" class="button sm ghost" data-ri-copy="${api.esc(status)}">${api.icon('clipboard')}<span>Copy bbh status</span></button>` : ''}</div>
       ${section('Busiest paths', (paths ? `<ul class="rm-d-list rm-d-paths">${paths}</ul>` : `<p class="hint">${(u.paths || []).length ? 'Only static files.' : 'No URLs indexed for this host.'}</p>`)
         + (pagePaths.length > 15 ? `<p class="hint">+${pagePaths.length - 15} more paths in the URL list.</p>` : '')
@@ -503,7 +515,7 @@
     if (t.hasAttribute('data-rm-oos')) { api.go({oos: !api.state.oos}); return true; }
     if (t.hasAttribute('data-rm-close')) { closeDrawer(api); return true; }
     if (t.dataset.rmHost != null && !t.hasAttribute('data-rm-unsafe') && t.tagName === 'BUTTON' && plain) {
-      drawer.returnFocus = t.dataset.rmHost;
+      drawer.returnFocus = {host: t.dataset.rmHost, within: t.closest('[id]')?.id || ''};
       api.go({host: t.dataset.rmHost}, true);
       return true;
     }
@@ -513,12 +525,16 @@
   function closeDrawer(api, focus = true) {
     const back = drawer.returnFocus;
     api.go({host: ''}, false);
-    if (focus && back) requestAnimationFrame(() => api.root.querySelector(`[data-rm-host="${CSS.escape(back)}"]`)?.focus());
+    if (focus && back) requestAnimationFrame(() => {
+      const sel = `[data-rm-host="${CSS.escape(back.host)}"]`;
+      (back.within && api.root.querySelector(`#${CSS.escape(back.within)} ${sel}`) || api.root.querySelector(sel))?.focus();
+    });
   }
   document.addEventListener('keydown', event => {
     const host = document.querySelector('#recon-intel-host');
     if (!host || !lastApi) return;
-    if (event.key === 'Escape' && drawer.el && !drawer.el.hidden && !document.querySelector('.popover, dialog[open]')) { event.preventDefault(); closeDrawer(lastApi); return; }
+    const typing = document.activeElement?.matches?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+    if (event.key === 'Escape' && !typing && drawer.el && !drawer.el.hidden && !document.querySelector('.popover, dialog[open]')) { event.preventDefault(); closeDrawer(lastApi); return; }
     if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
     const active = document.activeElement;
     if (active && (active.matches('input, textarea, select, [contenteditable=""], [contenteditable="true"]') || active.closest('.CodeMirror'))) return;
@@ -531,6 +547,7 @@
     overviewHtml: (api, rows) => { lastApi = api; return overviewHtml(api, rows); },
     programHtml: (api, d) => { lastApi = api; return programHtml(api, d); },
     keepProgram, onClick: (event, api) => { lastApi = api; return onClick(event, api); },
-    syncDrawer: api => { lastApi = api; syncDrawer(api); if (drawer.host && drawer.data && api.program) paintDrawer(api); },
+    // Repaints of the view (polling, typing in the filter) leave the drawer alone: scroll, focus and selection stay.
+    syncDrawer: api => { lastApi = api; syncDrawer(api); if (drawer.host && drawer.data && drawer.painted !== drawer.data) paintDrawer(api); },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

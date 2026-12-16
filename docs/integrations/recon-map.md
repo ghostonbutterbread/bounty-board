@@ -73,6 +73,37 @@
 | `static/tests/recon-map.synthetic.test.cjs` (new) | pass (twice): tiles and hrefs, "no URLs" note, JS panel, chips scope map and table and the link, JS-bytes size, `/` focuses the filter, host map and chip, high-signal chip state and URL link, hot list, drawer from a tile (hash, link attributes, finding, URLs), Escape returns focus, deep link, close button, escaped host never queried, no page errors, no non-loopback requests |
 | Existing recon browser and unit files (`recon-intel`, `recon-urls`, `recon-interactive`, `scope-panel`) | 18 tests: all pass after renaming two sub-headings ("Hosts" collided with the Hosts section heading) |
 
+## Review 1 (independent, 2026-12-15) and fixes
+
+No blockers. Fixed:
+- Drawer links to the URL browser kept `host=` and the route reopened the drawer: map links are built with `host: ''`
+  (test: "All URLs of this host" leaves the drawer closed).
+- The drawer was rebuilt on every repaint (scroll, focus and selection reset every 1.5 s while partial): it repaints only
+  when its data changes (test: the drawer body survives typing in the host filter).
+- Escaped paths and parameter names in the drawer were sent back as URL browser filters: they are plain text now, and the
+  "All URLs" button is left out for an escaped host.
+- The JS panel's program link appended `#ri-js` to the hash route, so the lane parsed as `web#ri-js` and `api` lanes opened
+  `web`: no fragment (test).
+- With only the overview profile, the drawer said "no JS" for good: `js_host_detail` returns `null` until the host-level
+  profile exists, and the drawer asks again every 3 s (at most 10 times).
+- MapStore entries matched hosts by substring ("example.com" in "api.example.com") and kept the oldest 60: whole-name match,
+  gadgets first, then newest (test).
+- Nits: `param_keys_partial` and a hint when tested pairs were cut; capped JS queries marked truncated; `Infinity` signal
+  values ignored (test); coverage keys escaped; lens `unsafe_chars` kept in the headline; Escape while typing belongs to
+  the input (test); focus returns to the tile or chip that opened the drawer, in its section; "use imports" (ES modules or
+  dynamic `import()`); `staleParams` also requires params.txt to be smaller than the index; API doc for a missing index.
+- Found while fixing: a background repaint (1.5 s partial poll, 60 s refresh) dropped focus from a map tile, since `paint()`
+  kept focus only for elements with an id. It now restores focus to the same host or program in the same section (the
+  focus-return check failed 1 in 6 runs before, 0 in 8 after).
+- Not changed: the drawer reads coverage through the reader the service is given (uncached on this branch alone; the
+  cached reader with feat/board-perf). `app.coverage()`'s plain `mode=ro` open predates this branch and is in BUGFIXES.md.
+  The JS profile is computed at level 0 and again at level 1 (two cache entries); fine for now.
+
+| Run after the fixes | Result |
+| --- | --- |
+| `tests.test_recon_map tests.test_recon_intel tests.test_recon_urls tests.test_scope_check` | OK (15 new-module tests) |
+| Recon browser and unit files (7 files) | 26 / 26 pass; `recon-map.synthetic` 8 / 8 runs |
+
 ## Real data (read-only preview :9102: `--bbh` given for scope classify only, writes off; scratch HOME and state dir)
 
 | What | Result |

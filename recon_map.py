@@ -19,6 +19,8 @@ statement, capped lists, every target string display-escaped and flagged
 ``unsafe_chars`` when it had to be.
 """
 import json
+import math
+import re
 from collections import Counter, defaultdict
 from urllib.parse import urlsplit
 
@@ -69,7 +71,7 @@ def _signals(raw):
     if not isinstance(value, dict):
         return {}
     return {k: int(v) for k, v in value.items()
-            if k in SIGNAL_KEYS and isinstance(v, (int, float)) and v == v and v > 0}
+            if k in SIGNAL_KEYS and isinstance(v, (int, float)) and math.isfinite(v) and v > 0}
 
 
 def js_profile(db, cols, c, detail):
@@ -96,7 +98,7 @@ def js_profile(db, cols, c, detail):
                 if sha in files:
                     files[sha]['url'] = url
                 url_of.setdefault(url, sha)
-            for sha, url in db.query('SELECT sha256, js_url FROM js_url_aliases LIMIT ?', (JS_ROW_LIMIT,)):
+            for sha, url in c.capped('js_aliases', db.query('SELECT sha256, js_url FROM js_url_aliases LIMIT ?', (JS_ROW_LIMIT + 1,)), JS_ROW_LIMIT):
                 url_of.setdefault(url, sha)
         except QueryTimeout:
             c.fail('js_kinds', 'timeout', 'file kinds unknown')
@@ -114,7 +116,7 @@ def js_profile(db, cols, c, detail):
     if {'lens', 'status'} <= jo and ({'sha256'} & jo or {'js_url'} & jo):
         ocols = [k for k in ('sha256', 'js_url', 'lens', 'status', 'next_action') if k in jo]
         try:
-            for row in db.query(f'SELECT {", ".join(ocols)} FROM js_observations LIMIT ?', (JS_ROW_LIMIT,)):
+            for row in c.capped('js_lenses', db.query(f'SELECT {", ".join(ocols)} FROM js_observations LIMIT ?', (JS_ROW_LIMIT + 1,)), JS_ROW_LIMIT):
                 o = dict(zip(ocols, row))
                 sha = o.get('sha256') if o.get('sha256') in files else url_of.get(o.get('js_url'))
                 lens = str(o.get('lens') or '').strip() or '(no lens)'
@@ -317,8 +319,8 @@ def board_host_detail(lane, host, read_file, ledger_fn, coverage_fn, map_fn):
         items = [i for i in cov.get('items', []) if str(i.get('host') or '').lower() == want]
         unassessed = [i for i in cov.get('unassessed_surfaces', []) if str(i.get('host') or '').lower() == want]
         out['coverage'] = {
-            'questions': len(items), 'by_status': dict(Counter(str(i.get('status')) for i in items)),
-            'by_class': dict(Counter(str(i.get('class_category') or i.get('class_name') or 'unclassified') for i in items).most_common(20)),
+            'questions': len(items), 'by_status': dict(Counter(text(str(i.get('status')), 40) for i in items)),
+            'by_class': dict(Counter(text(str(i.get('class_category') or i.get('class_name') or 'unclassified'), 80) for i in items).most_common(20)),
             'unassessed': len(unassessed),
             'items': [{'class_name': text(i.get('class_name'), 80), 'class_category': text(i.get('class_category'), 60),
                        'status': text(i.get('status'), 40), 'surface_key': text(i.get('surface_key'), 300), 'kind': text(i.get('kind'), 60),
@@ -330,14 +332,17 @@ def board_host_detail(lane, host, read_file, ledger_fn, coverage_fn, map_fn):
         out['map'] = None
     else:
         rows = []
+        # The host as a whole name in the title, surface or scope: "example.com" must not match "api.example.com".
+        named = re.compile(r'(?<![a-z0-9.-])' + re.escape(want) + r'(?![a-z0-9-]|\.[a-z0-9])')
         for e in entries:
             names = {(host_of(e.get('url')) or '').lower()}
             blob = ' '.join(str(e.get(k) or '') for k in ('title', 'surface', 'scope')).lower()
-            if want in names or (len(want) > 3 and want in blob):
+            if want in names or (len(want) > 3 and named.search(blob)):
                 rows.append({'title': text(e.get('title'), 300), 'path': text(e.get('path'), 300), 'surface': text(e.get('surface'), 80),
                              'tags': [text(t, 40) for t in (e.get('tags') or [])][:12], 'status': text(e.get('status'), 40),
                              'gadget': 'gadget' in (e.get('tags') or []), 'timestamp': text(e.get('timestamp'), 40)})
-        rows.sort(key=lambda r: (not r['gadget'], str(r['timestamp'] or '')), reverse=False)
+        rows.sort(key=lambda r: str(r['timestamp'] or ''), reverse=True)  # newest first,
+        rows.sort(key=lambda r: not r['gadget'])                           # gadgets ahead (stable)
         out['map'] = rows[:60]
     return out
 
@@ -345,10 +350,10 @@ def board_host_detail(lane, host, read_file, ledger_fn, coverage_fn, map_fn):
 def js_host_detail(js_result, host):
     """This host's JS from a lane's cached JS profile: served from it, loaded by its pages, richest files."""
     profile = (js_result or {}).get('profile') or {}
+    if 'hosts' not in profile:
+        return None  # only the overview profile so far: the host-level one is still computing
     want = host.lower()
     served = next((h for h in profile.get('hosts') or [] if str(h.get('host') or '').lower() == want), None)
     pages = next((h for h in profile.get('page_hosts') or [] if str(h.get('host') or '').lower() == want), None)
     files = next((v for k, v in (profile.get('files_by_host') or {}).items() if str(k).lower() == want), [])
-    if not profile:
-        return None
     return {'served': served, 'pages': pages, 'files': files}
