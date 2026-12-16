@@ -2207,7 +2207,9 @@
       const values=[...new Set([...(Array.isArray(cap?.options?.severity)?cap.options.severity.map(String):[])])];
       const options=severityOptions(values);
       if(cap?.backend==='bbh' && !values.includes('N/A'))options.push({value:'N/A',label:'N/A',sev:'na',disabled:true,title:'Not supported by BBH yet'});
-      openPills(target,{label:`Change severity for ${row.title||row.id||'finding'}`,groups:[{options}],current:String(row.severity??''),onPick:option=>{if(option.value!==String(row.severity??''))saveMetadata('severity',id,option.value);}});
+      // "Gadget" is not a severity: it opens the quick gadget form (ledger-actions.js).
+      const LA=window.BoardLedgerActions, gadget=LA?.gadgetGroupFor?.(id);
+      openPills(target,{label:`Change severity for ${row.title||row.id||'finding'}`,groups:[{options},...(gadget?[gadget]:[])],current:String(row.severity??''),onPick:option=>{if(option.value===LA?.GADGET){LA.openQuickGadgetFor(id);return;}if(option.value!==String(row.severity??''))saveMetadata('severity',id,option.value);}});
       return;
     }
     if(target.hasAttribute('data-observation')){

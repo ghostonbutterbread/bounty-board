@@ -34,6 +34,9 @@ programs = {
         {'fid': 'D01', 'title': 'Beta xss', 'class_name': 'xss', 'severity': 'MEDIUM', 'status': 'raw', 'first_seen': iso(20)},
     ],
 }
+# GADGET_REPORTS=1 (gadget-quick browser test): D05 gets a report, so it is listed in Recent reports.
+if os.environ.get('GADGET_REPORTS'):
+    programs['alpha'][4]['report_path'] = 'reports/D05-alpha-high/SUBMISSION.md'
 for name, findings in programs.items():
     lane = root / 'web_bounty' / name / 'web'
     (lane / 'ledgers').mkdir(parents=True)
@@ -41,6 +44,11 @@ for name, findings in programs.items():
     (lane / 'recon/maps').mkdir(parents=True)
     (lane / 'recon/maps/map.jsonl').write_text('')
     (lane / 'ledgers/ledger.json').write_text(json.dumps({'findings': findings}))
+    for finding in findings:
+        if finding.get('report_path'):
+            report = lane / finding['report_path']
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(f"# {finding['title']}\n\nSynthetic report.\n")
 
 writer = None
 if mode == 'writer':
