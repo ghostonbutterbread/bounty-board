@@ -85,7 +85,8 @@ No blockers. Fixed:
 - The JS panel's program link appended `#ri-js` to the hash route, so the lane parsed as `web#ri-js` and `api` lanes opened
   `web`: no fragment (test).
 - With only the overview profile, the drawer said "no JS" for good: `js_host_detail` returns `null` until the host-level
-  profile exists, and the drawer asks again every 3 s (at most 10 times).
+  profile exists, and the drawer takes the host's JS from the program payload's profile when the view's own polling
+  brings it (verification round: a refetch loop rebuilt the drawer and reran the URL queries; replaced).
 - MapStore entries matched hosts by substring ("example.com" in "api.example.com") and kept the oldest 60: whole-name match,
   gadgets first, then newest (test).
 - Nits: `param_keys_partial` and a hint when tested pairs were cut; capped JS queries marked truncated; `Infinity` signal
@@ -98,6 +99,10 @@ No blockers. Fixed:
 - Not changed: the drawer reads coverage through the reader the service is given (uncached on this branch alone; the
   cached reader with feat/board-perf). `app.coverage()`'s plain `mode=ro` open predates this branch and is in BUGFIXES.md.
   The JS profile is computed at level 0 and again at level 1 (two cache entries); fine for now.
+
+Verification by the same reviewer: all six and the nits accepted; three leftovers fixed: no JS refetch (above); a
+drawer deep-linked before the program payload repaints once the program arrives (keeping its scroll); the Hosts table,
+Hunt next and URLs links also close the drawer (`urlsHref` sets `host: ''`).
 
 | Run after the fixes | Result |
 | --- | --- |

@@ -224,7 +224,7 @@ Read-only; same checks as the other recon GETs. Exactly these four parameters; `
 
 - `url_index` (read now, indexed by host, every statement under the query budget; `{error: {code, detail?}, expected?}` when the index is missing or unreadable, with section `errors` otherwise): `urls` (exact up to 250,000; `urls_at_least`), `sampled` (first 20,000 URLs of the host), `sample_complete`, `routes`, `param_urls`, `paths` (40 busiest `{path, urls}`), `params` (80 `{key, urls}`), `examples` (25 `{id, url}`), `tests` (`[{lane, test_family, skill, status, runs, urls, last_run}]`), `recent_tests` (25 with `url`, `param_key`, `evidence_path`, `technique` when present), `observations` (`[{lane, status, count}]`), `open_mode`, `elapsed`.
 - `board`: `findings` (`[{fid, title, severity, status, class_name, archived}]` whose ledger `asset`/`url`/`endpoint` host is this host), `coverage` (`{questions, by_status, by_class, unassessed, items}` for coverage rows of this host, 60 newest), `map` (MapStore entries whose `url` host is this host or whose title, surface or scope names it; `gadget` flags gadget-tagged entries; gadgets first; 60).
-- `js`: `{served, pages, files}` from the lane's computed host-level JS profile (`null` until that exists; `js_state` gives the source state; the drawer asks again every 3 s, at most 10 times).
+- `js`: `{served, pages, files}` from the lane's computed host-level JS profile (`null` until that exists; `js_state` gives the source state; the drawer then fills it from the program payload's `profile` when the view's polling brings it).
 - `scope`: the cached verdict for the host (a lookup never starts BBH; a missing verdict queues one classify pass).
 
 ## `GET /api/scope?family=web_bounty&program=example[&refresh=1]` (scope panel)

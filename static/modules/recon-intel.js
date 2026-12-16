@@ -241,7 +241,8 @@
   const programName = id => String(id || '').split('/').slice(1).join('/');
   // A number or name that opens the URL browser with filters: a real link (new tab works).
   // Escaped values (unsafe_chars) are not real filter values, so they stay plain text.
-  const urlsHref = filters => href({...view.state, ...urlState(filters, 0)});
+  // Opening the URL browser closes the host drawer (recon-map.js): host '' or the route would reopen it.
+  const urlsHref = filters => href({...view.state, host: '', ...urlState(filters, 0)});
   const urlsLink = (inner, filters, label, unsafe) => unsafe ? inner
     : `<a class="ri-num-link" href="${esc(urlsHref(filters))}" data-ri-urls title="${esc(label || 'Show these URLs')}">${inner}</a>`;
   const jumpLink = (inner, target, label) => `<a class="ri-num-link" href="#${esc(target)}" data-ri-jump="${esc(target)}" title="${esc(label)}">${inner}</a>`;
@@ -250,8 +251,7 @@
   // What recon-map.js renders with: the same escaping, formatting, links and state as this module.
   function mapApi() {
     return {ctx, state: view.state, program: view.program, root: ctx.app.querySelector('#recon-intel-host'), esc, icon, num, fmtNum, fmtBytes, ext, safeHttpUrl,
-      // URL browser links from the map close the host drawer (host: ''), or the route would reopen it.
-      href, urlsHref: filters => href({...view.state, host: '', ...urlState(filters, 0)}), programName, bbhStatus, boardHref: target => ctx.hrefFor(target),
+      href, urlsHref, programName, bbhStatus, boardHref: target => ctx.hrefFor(target),
       go: (next, push = false) => { go(next, push); paint(); }};
   }
   function writeUrl(push = false) {

@@ -386,8 +386,7 @@
   // ---- host drawer -----------------------------------------------------------
   async function loadHost(api, host) {
     const mine = ++drawer.seq;
-    drawer.loading = true; drawer.error = '';
-    if (!drawer.data) paintDrawer(api);  // a refetch keeps showing what is known
+    drawer.loading = true; drawer.error = ''; paintDrawer(api);
     const d = api.program;
     const params = new URLSearchParams({family: 'web_bounty', program: api.programName(api.state.p), lane: api.state.lane || d?.lane || 'web', host});
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -397,11 +396,6 @@
         if (response.status === 503 && attempt < 3) { await new Promise(r => setTimeout(r, 800)); continue; }
         if (!response.ok) throw new Error(String(response.status));
         drawer.data = await response.json();
-        // The lane's JS profile is still computing: ask again shortly (a few times) while this drawer is open.
-        if (drawer.data && drawer.data.js == null && !['missing', 'error'].includes(drawer.data.js_state) && (drawer.retries = (drawer.retries || 0) + 1) <= 10) {
-          const key = drawer.key;
-          setTimeout(() => { if (drawer.key === key && lastApi) loadHost(lastApi, host); }, 3000);
-        }
         break;
       } catch {
         if (mine !== drawer.seq) return;
@@ -426,7 +420,7 @@
       drawer.key = '';
     }
     if (key === drawer.key) return;
-    drawer.key = key; drawer.host = host; drawer.data = null; drawer.painted = null; drawer.retries = 0;
+    drawer.key = key; drawer.host = host; drawer.data = null; drawer.painted = '';
     if (!host) { drawer.el.hidden = true; drawer.el.innerHTML = ''; drawer.seq++; return; }
     drawer.el.hidden = false;
     loadHost(api, host);
@@ -435,9 +429,20 @@
   function section(title, body, count) {
     return `<section class="rm-d-section"><h3>${title}${count != null ? ` <span class="count">${count}</span>` : ''}</h3>${body}</section>`;
   }
+  // This host's JS from the program payload's host-level profile (recon_map.js_host_detail, client side), so a
+  // drawer opened while the profile computes fills in when the view's own polling brings it.
+  function jsFromProgram(program, host) {
+    const p = program?.sources?.js?.result?.profile;
+    if (!p || !p.hosts) return null;
+    const want = String(host).toLowerCase(), same = h => String(h?.host || '').toLowerCase() === want;
+    const files = Object.entries(p.files_by_host || {}).find(([k]) => String(k).toLowerCase() === want)?.[1] || [];
+    return {served: p.hosts.find(same) || null, pages: (p.page_hosts || []).find(same) || null, files};
+  }
+  // What a painted drawer showed: data, whether the program was there, whether JS was. Repaint when it changes.
+  const paintKey = (api, d) => d ? [drawer.seq, !!api.program, !!(d.js || jsFromProgram(api.program, drawer.host))].join('|') : '';
   function paintDrawer(api) {
     const el = drawer.el; if (!el || !drawer.host) return;
-    const host = drawer.host, d = drawer.data, u = d?.url_index || {}, b = d?.board || {}, js = d?.js;
+    const host = drawer.host, d = drawer.data, u = d?.url_index || {}, b = d?.board || {}, js = d?.js || jsFromProgram(api.program, host);
     const row = (api.program?.hosts?.rows || []).find(r => r.host === host) || {};
     const unsafe = !!(d?.unsafe_chars || row.unsafe_chars);
     const base = unsafe ? null : api.safeHttpUrl(`https://${host}/`);
@@ -480,7 +485,9 @@
       : d.js_state === 'missing' ? 'No JS library for this lane.' : 'JS profile still computing.';
     const examples = (u.examples || []).slice(0, 15).map(e => `<li>${api.ext(e.url, null, e.unsafe_chars)}</li>`).join('');
     const status = api.bbhStatus(api.programName(api.state.p), host);
-    drawer.painted = d;
+    drawer.painted = paintKey(api, d);
+    const scroll = el.querySelector('.rm-d-body')?.scrollTop || 0;  // a repaint (program or JS arriving) keeps the place
+    requestAnimationFrame(() => { const body = el.querySelector('.rm-d-body'); if (body && scroll) body.scrollTop = scroll; });
     el.innerHTML = `${head}<div class="rm-d-body">${stats}${routesNote}<div class="rm-d-actions">${urlsLink}${status ? `<button type="button" class="button sm ghost" data-ri-copy="${api.esc(status)}">${api.icon('clipboard')}<span>Copy bbh status</span></button>` : ''}</div>
       ${section('Busiest paths', (paths ? `<ul class="rm-d-list rm-d-paths">${paths}</ul>` : `<p class="hint">${(u.paths || []).length ? 'Only static files.' : 'No URLs indexed for this host.'}</p>`)
         + (pagePaths.length > 15 ? `<p class="hint">+${pagePaths.length - 15} more paths in the URL list.</p>` : '')
@@ -548,6 +555,6 @@
     programHtml: (api, d) => { lastApi = api; return programHtml(api, d); },
     keepProgram, onClick: (event, api) => { lastApi = api; return onClick(event, api); },
     // Repaints of the view (polling, typing in the filter) leave the drawer alone: scroll, focus and selection stay.
-    syncDrawer: api => { lastApi = api; syncDrawer(api); if (drawer.host && drawer.data && drawer.painted !== drawer.data) paintDrawer(api); },
+    syncDrawer: api => { lastApi = api; syncDrawer(api); if (drawer.host && drawer.data && drawer.painted !== paintKey(api, drawer.data)) paintDrawer(api); },
   };
 })(typeof window !== 'undefined' ? window : globalThis);
