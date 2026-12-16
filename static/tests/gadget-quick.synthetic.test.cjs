@@ -99,6 +99,23 @@ test('a Recent copy of a finding (lane not loaded) keeps its class: surface and 
   assert.equal((await dialog.getByLabel('Title').inputValue()).length,200,'titles are cut to the 200 characters BBH accepts');
   assert.match(await dialog.locator('#ledger-move-preview').innerText(),/class ssrf;/);
   await dialog.getByRole('button',{name:'Close'}).click();
+  // A loaded row whose class was just changed inline: row.class is current, class_name is not.
+  await page.evaluate(()=>window.BoardLedgerActions.openQuickGadget({program:{id:'web_bounty/alpha',name:'alpha',family:'web_bounty'},lane:{name:'web',findings:[]},
+    row:{id:'D05',title:'Alpha high',class:'idor',class_name:'ssrf',class_category:'ssrf',metadata_revision:'a'.repeat(64)}}));
+  const again=page.getByRole('dialog',{name:'Make a gadget: Alpha high'});await again.waitFor();
+  assert.equal(await again.getByLabel('Crosses',{exact:true}).inputValue(),"user->another user's object");
+  await again.getByText(/^More fields/).click();
+  assert.equal(await again.getByLabel('Surface').inputValue(),'idor');
+  // Full form… carries every field typed in the quick form, folded ones too.
+  await again.getByLabel('Extra tags').fill('chain-a');
+  await again.getByLabel('Chain watch').fill('a second bug on login');
+  await again.getByLabel('Gadget tier').selectOption('residual');
+  await again.getByLabel('Disclosed by').fill('allowlist on fetch host');
+  await again.getByRole('button',{name:'Full form…'}).click();
+  const full=page.getByRole('dialog',{name:'Move to Gadgets: Alpha high'});await full.waitFor();
+  assert.deepEqual([await full.getByLabel('Extra tags').inputValue(),await full.getByLabel('Chain watch').inputValue(),await full.getByLabel('Gadget tier').inputValue(),await full.getByLabel('Disclosed by').inputValue()],
+    ['chain-a','a second bug on login','residual','allowlist on fetch host']);
+  await full.getByRole('button',{name:'Close'}).click();
 }));
 
 test('drag a Recent reports row onto the sidebar Gadgets link; Full form switches dialogs',{timeout:60000},()=>withBoard(async({page,ledger,mapEntries,calls})=>{

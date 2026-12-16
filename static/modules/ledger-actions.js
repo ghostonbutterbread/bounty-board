@@ -251,12 +251,13 @@
     ai_security: 'untrusted content->AI agent'};
   // A loaded ledger row carries class / class_name strings; a Recent index copy (recent-reports.js
   // entryFor before its lane loads) carries class: {raw, category, ...}.
-  const classOf = row => row?.class_name ?? (typeof row?.class === 'string' ? row.class : row?.class?.raw ?? null);
+  // row.class first: an inline class change (app.js saveMetadata) updates only row.class, not class_name.
+  const classOf = row => typeof row?.class === 'string' ? row.class : (row?.class_name ?? row?.class?.raw ?? null);
   const categoryOf = row => {
-    if (row.class_category && row.class_category !== 'unclassified') return row.class_category;
-    if (row.class && typeof row.class === 'object' && row.class.category && row.class.category !== 'unclassified') return row.class.category;
     const t = window.BoardTaxonomy, raw = classOf(row);
-    return t?.ready?.() && raw ? t.normalizeClass(raw)?.category : null;
+    if (t?.ready?.() && raw) return t.normalizeClass(raw)?.category;
+    if (row.class && typeof row.class === 'object' && row.class.category && row.class.category !== 'unclassified') return row.class.category;
+    return row.class_category && row.class_category !== 'unclassified' ? row.class_category : null;
   };
   const crossesGuess = row => CROSSES[categoryOf(row)] || 'client->server';
   // The "Gadget" choice in severity pickers. Not a severity: it opens the quick
@@ -284,8 +285,9 @@
     const input = (id, value, attrs = {}) => el('input', {id, value: value ?? '', ...attrs});
     const title = input('ledger-move-title', prefill.title ?? String(row.title || row.id || '').slice(0, 200), {maxlength: '200'});
     const surface = input('ledger-move-surface', prefill.surface ?? (slug(classOf(row)) || 'ledger'), {maxlength: '64'});
-    const tags = input('ledger-move-tags', '', {placeholder: 'Optional, comma separated'});
+    const tags = input('ledger-move-tags', prefill.tags ?? '', {placeholder: 'Optional, comma separated'});
     const note = el('textarea', {id: 'ledger-move-note', rows: '3', maxlength: '4000', placeholder: 'Optional context for future agents'});
+    note.value = prefill.note ?? '';
     // A gadget is not reportable on its own, so moving one archives the finding by default.
     const archive = el('input', {type: 'checkbox', id: 'ledger-move-archive', checked: prefill.archive ?? destination === 'gadgets'});
     const fields = [
@@ -296,16 +298,16 @@
     ];
     const gadget = {};
     if (destination === 'gadgets') {
-      gadget.tier = el('select', {id: 'ledger-move-tier'}, el('option', {value: 'confirmed', text: 'Confirmed gadget'}), el('option', {value: 'residual', text: 'Residual (tags gadget, residual)'}));
+      gadget.tier = el('select', {id: 'ledger-move-tier'}, el('option', {value: 'confirmed', text: 'Confirmed gadget'}), el('option', {value: 'residual', text: 'Residual (tags gadget, residual)', selected: prefill.tier === 'residual'}));
       gadget.grants = input('ledger-cap-grants', prefill.grants ?? (quickGadget ? String(row.title || '').slice(0, 300) : ''), {maxlength: '300', placeholder: 'Access or effect this primitive gives'});
       gadget.requires = input('ledger-cap-requires', prefill.requires ?? '', {maxlength: '300', placeholder: quickGadget ? 'What it still needs: auth state, a victim action, a second bug…' : 'Preconditions, auth state, user interaction'});
       gadget.crosses = input('ledger-cap-crosses', prefill.crosses ?? (quickGadget ? crossesGuess(row) : ''), {maxlength: '300', placeholder: 'For example client->server'});
-      gadget.crosses_detail = input('ledger-cap-crosses-detail', '', {maxlength: '300', placeholder: 'Optional'});
+      gadget.crosses_detail = input('ledger-cap-crosses-detail', prefill.crosses_detail ?? '', {maxlength: '300', placeholder: 'Optional'});
       gadget.chain_status = el('select', {id: 'ledger-cap-chain'}, ...CHAIN.map(([v, t]) => el('option', {value: v, text: t, selected: v === (prefill.chain_status || 'deferred')})));
-      gadget.chain_watch = input('ledger-cap-watch', '', {maxlength: '300', placeholder: 'What should wake this gadget'});
-      gadget.residual_class = el('select', {id: 'ledger-cap-residual'}, ...RESIDUAL.map(v => el('option', {value: v, text: v})));
-      gadget.disclosed_by = input('ledger-cap-disclosed', '', {maxlength: '300', placeholder: 'Defended control and what it enforced'});
-      gadget.composes_with = input('ledger-cap-composes', 'none known', {maxlength: '300'});
+      gadget.chain_watch = input('ledger-cap-watch', prefill.chain_watch ?? '', {maxlength: '300', placeholder: 'What should wake this gadget'});
+      gadget.residual_class = el('select', {id: 'ledger-cap-residual'}, ...RESIDUAL.map(v => el('option', {value: v, text: v, selected: v === prefill.residual_class})));
+      gadget.disclosed_by = input('ledger-cap-disclosed', prefill.disclosed_by ?? '', {maxlength: '300', placeholder: 'Defended control and what it enforced'});
+      gadget.composes_with = input('ledger-cap-composes', prefill.composes_with ?? 'none known', {maxlength: '300'});
       fields.push(...field('ledger-move-tier', 'Gadget tier', gadget.tier),
         ...field('ledger-cap-grants', 'Grants', gadget.grants), ...field('ledger-cap-requires', 'Requires', gadget.requires),
         ...field('ledger-cap-crosses', 'Crosses', gadget.crosses), ...field('ledger-cap-crosses-detail', 'Crosses detail', gadget.crosses_detail),
@@ -333,6 +335,9 @@
     const dl = pairs => el('dl', {className: 'ledger-preview'}, ...pairs.flatMap(([k, v]) => [el('dt', {text: k}), el('dd', {className: 'record-value', text: v || 'Not recorded'})]));
     const tagList = () => tags.value.split(',').map(t => slug(t)).filter(Boolean);
     const residual = () => gadget.tier?.value === 'residual';
+    // Every capability field as typed ("Full form…" carries them over).
+    const gadgetValues = () => Object.fromEntries(['grants', 'requires', 'crosses', 'crosses_detail', 'chain_status', 'chain_watch',
+      'residual_class', 'disclosed_by', 'composes_with'].map(k => [k, gadget[k]?.value ?? '']));
     const details = () => {
       const out = {title: title.value.trim(), surface: surface.value.trim(), note: note.value, tags: tagList(), archive_original: archive.checked};
       if (destination === 'gadgets') {
@@ -372,8 +377,8 @@
     fullForm?.addEventListener('click', () => {
       const d = details();
       node.close();
-      openMoveDialog(entry, 'gadgets', {prefill: {title: d.title, surface: d.surface, grants: d.capability.grants, requires: d.capability.requires,
-        crosses: d.capability.crosses, chain_status: d.capability.chain_status, archive: archive.checked}});
+      openMoveDialog(entry, 'gadgets', {prefill: {title: d.title, surface: d.surface, tags: tags.value, note: d.note, tier: d.tier,
+        ...gadgetValues(), archive: archive.checked}});
     });
     node.append(form, el('label', {className: 'ledger-check'}, archive, quickGadget ? ' Archive the finding (hidden from the ledger; Show archived brings it back)' : ' Also set the finding status to archive'),
       ...(quickGadget ? [] : [preview]), reason, box,

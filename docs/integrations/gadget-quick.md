@@ -58,6 +58,14 @@
   was typed; the More summary lists every folded field; the test asserts no POST on an invalid Enter and that a
   multi-selection gets no Gadget choice (the old comment claimed it without checking).
 
+## Review 1 verification (same reviewer)
+
+Accepted: pill tests, drag state, titles, tests, disabled reason, summary. One regression found and fixed: `classOf`
+read `class_name` first, but an inline class change (app.js `saveMetadata`) updates only `row.class`; it now reads
+`row.class` first and derives the category from it (test: a row with `class: idor`, stale `class_name: ssrf`).
+"Full form…" now carries every field, folded ones too (tags, note, tier, watch, crosses detail, residual fields; tested).
+`gadget-quick` + `ledger-actions`: 9 / 9 pass.
+
 ## Known gaps
 
 - Several selected findings get no Gadget choice (one gadget at a time; each needs its own Requires).
