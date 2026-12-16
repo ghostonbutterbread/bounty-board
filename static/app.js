@@ -1234,10 +1234,15 @@
   // index in the full list (data-observation buttons rely on it).
   const RECORD_BATCH=100;
   const batchedLists=new Map();
+  // How far each list was expanded, per program and lane, so a re-render (a save, Refresh,
+  // reports arriving) keeps what Show more / Show all opened.
+  const batchExpanded=new Map();
   function batched(id,items,renderItem) {
-    batchedLists.set(id,{items,renderItem});
-    const first=items.slice(0,RECORD_BATCH).map((item,i)=>renderItem(item,i)).join('');
-    return `<div data-batch-list="${esc(id)}">${first}</div>${batchControls(id,Math.min(RECORD_BATCH,items.length),items.length)}`;
+    const key=JSON.stringify([state.program,state.lane,id]);
+    batchedLists.set(id,{items,renderItem,key});
+    const shown=Math.min(items.length,Math.max(RECORD_BATCH,batchExpanded.get(key)||0));
+    const first=items.slice(0,shown).map((item,i)=>renderItem(item,i)).join('');
+    return `<div data-batch-list="${esc(id)}">${first}</div>${batchControls(id,shown,items.length)}`;
   }
   function batchControls(id,shown,total) {
     if(shown>=total)return '';
@@ -1250,6 +1255,7 @@
     if(!entry || !list)return;
     const shown=Number(controls.dataset.shown)||0, end=button.hasAttribute('data-batch-all') ? entry.items.length : Math.min(shown+RECORD_BATCH,entry.items.length);
     list.insertAdjacentHTML('beforeend',entry.items.slice(shown,end).map((item,i)=>entry.renderItem(item,shown+i)).join(''));
+    batchExpanded.set(entry.key,end);
     if(end>=entry.items.length){list.setAttribute('tabindex','-1');controls.remove();list.focus({preventScroll:true});return;}
     controls.dataset.shown=String(end);
     controls.querySelector('.hint').textContent=`Showing ${end} of ${entry.items.length}.`;

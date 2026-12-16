@@ -62,7 +62,8 @@ class Asset:
     def __init__(self, data, version, owner):
         self.data = data
         self.version = version
-        self.etag = f'"{version}"'
+        # Weak: the gzip and identity bodies share it (RFC 9110 8.8.1); it still changes with the content.
+        self.etag = f'W/"{version}"'
         self._gzipped = None
         self._owner = owner
 

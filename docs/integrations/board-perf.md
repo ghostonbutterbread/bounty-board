@@ -24,7 +24,7 @@
 
 ## Contract
 
-- `read_cache.py`: `SignatureCache` (thread-safe LRU) and `memo(cache, key, paths, compute)`. A value is reused only while every
+- `read_cache.py`: `SignatureCache` (thread-safe LRU) and `memo(cache, key, paths, compute, cacheable=None)`. A value is reused only while every
   file it came from has the same device, inode, mode, size, mtime and ctime (`lstat`). It is never stored when a file changed
   within 2 s of the computation (timestamps are tick-coarse; a same-size rewrite in one tick would look unchanged) or while it
   was being computed. `PRESENCE` paths (SQLite `-shm`, which readers touch through a shared mapping) count by existence only.
@@ -60,6 +60,25 @@
 
 A first run failed six latency tests: the fixture replaces `app.map_entries` with a two-argument barrier and the cached wrapper
 passed three. The wrapper now calls `map_entries(lane, w)` when there are no extra fields, as before.
+
+## Review 1 (independent, 2026-12-15) and fixes
+
+No blockers. Fixed:
+- Transient read failures were cached until the file changed (a locked rollback-journal coverage database, EMFILE, EIO):
+  `memo(..., cacheable=)`; a source whose warning ends in `_unavailable_or_invalid` is read again next time (tests: a held
+  `BEGIN EXCLUSIVE`, then rollback, returns the data; a mocked EMFILE ledger read is retried).
+- The tests barely reached the cache (fresh fixtures are always inside the 2 s guard): new tests with the guard patched
+  cover MapStore and coverage equality and change, a same-size update of a rollback-journal coverage database, WAL commits,
+  a same-size report rewrite with the old mtime restored (ctime alone), extra MapStore fields cached apart, uncacheable
+  values, and the guard really storing nothing. `tests.test_perf`: 23 OK.
+- "Show all" collapsed on any re-render: expansion is remembered per program, lane and list (browser test: Refresh keeps
+  250 records open).
+- The warm-up used the configured root, the readers the canonical one: it now discovers `root_snapshot()[0]`.
+- Every static 200 gzipped the file even when it was not sent gzipped: the gzipped copy is made only when sent.
+- One strong ETag for gzip and identity bodies, and no `*` or `W/` handling: weak ETags; `If-None-Match` accepts `*` and
+  weak tags.
+- Memory: the warm caches hold 42.4 MB (tracemalloc after one real-data `discover`; 351 source entries, 5,882 report
+  facts). Preview RSS 192 MB vs the service's 152 MB.
 
 ## Real data (read-only preview, :9101, probe-only fake BBH for writer mode, scratch HOME and state dir)
 

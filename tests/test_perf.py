@@ -95,10 +95,21 @@ class ReadCacheTests(unittest.TestCase):
         path = self.dir / 'f.json'
         path.write_text('one')
         self.assertEqual(read_cache.memo(cache, 'k', [path], path.read_text), 'one')
+        self.assertEqual(len(cache), 0, 'a file changed within the guard window is never stored')
         before = path.stat()
         path.write_text('two')
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.assertEqual(read_cache.memo(cache, 'k', [path], path.read_text), 'two')
+
+    def test_uncacheable_values_are_recomputed(self):
+        cache = read_cache.SignatureCache(8)
+        path = self.dir / 'f.json'
+        path.write_text('one')
+        calls = []
+        with mock.patch.object(read_cache, 'RACY_NS', 0):
+            for _ in range(2):
+                read_cache.memo(cache, 'k', [path], lambda: calls.append(1) or 'failed', cacheable=lambda v: v != 'failed')
+        self.assertEqual(len(calls), 2)
 
     def test_change_during_compute_is_not_stored(self):
         cache = read_cache.SignatureCache(8)
@@ -166,6 +177,85 @@ class CachedSourcesTests(unittest.TestCase):
             self.assertIsNone(app.map_entries_cached(self.lane, warnings))
             self.assertIsNone(app.coverage_cached(self.lane, warnings))
             self.assertEqual(warnings, ['ledger_missing', 'map_missing', 'coverage_missing'])
+
+    def tick(self):
+        time.sleep(0.05)  # past one kernel timestamp tick, so ctime differs
+
+    def test_cached_map_matches_and_follows_a_same_size_change(self):
+        maps = self.lane / 'recon/maps'
+        maps.mkdir(parents=True)
+        (maps / 'map.jsonl').write_text(json.dumps({'title': 'aaaa', 'tags': ['gadget']}) + '\n')
+        self.assertEqual(app.map_entries_cached(self.lane, []), app.map_entries(self.lane, []))
+        before = (maps / 'map.jsonl').stat()
+        self.tick()
+        (maps / 'map.jsonl').write_text(json.dumps({'title': 'bbbb', 'tags': ['gadget']}) + '\n')
+        os.utime(maps / 'map.jsonl', ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(app.map_entries_cached(self.lane, [])[0]['title'], 'bbbb')
+        # Extra index fields are cached separately from the plain view.
+        self.assertIn('superseded_by', app.map_entries_cached(self.lane, [], extra_fields=('superseded_by',))[0])
+
+    def coverage_db(self, journal):
+        import sqlite3
+        db = sqlite3.connect(self.lane / 'ledgers/surface_coverage.sqlite')
+        db.execute(f'PRAGMA journal_mode={journal}')
+        db.executescript('''CREATE TABLE surfaces (id TEXT, kind TEXT, host TEXT, surface_key TEXT, input_key TEXT, consumer TEXT, fingerprint TEXT, run_id TEXT);
+        CREATE TABLE assessments (surface_id TEXT, class_name TEXT, status TEXT, pressure TEXT, reason TEXT, boundary TEXT, axes_json TEXT, evidence_json TEXT, reopen_when TEXT, assessed_fingerprint TEXT);''')
+        db.execute("INSERT INTO surfaces VALUES ('1','endpoint','a.example.test','/x',NULL,NULL,NULL,NULL)")
+        db.execute("INSERT INTO assessments VALUES ('1','xss','untested',NULL,'aaaa',NULL,'[]','[]',NULL,NULL)")
+        db.commit()
+        return db
+
+    def test_cached_coverage_follows_a_same_size_update_in_rollback_mode(self):
+        db = self.coverage_db('DELETE')
+        self.assertEqual(app.coverage_cached(self.lane, []), app.coverage(self.lane, []))
+        self.tick()
+        db.execute("UPDATE assessments SET reason = 'bbbb'")  # same size: only mtime/ctime move
+        db.commit()
+        db.close()
+        self.assertEqual(app.coverage_cached(self.lane, [])['items'][0]['reason'], 'bbbb')
+
+    def test_cached_coverage_follows_wal_commits(self):
+        db = self.coverage_db('WAL')
+        self.assertEqual(app.coverage_cached(self.lane, [])['items'][0]['reason'], 'aaaa')
+        self.tick()
+        db.execute("UPDATE assessments SET reason = 'cccc'")
+        db.commit()
+        self.assertEqual(app.coverage_cached(self.lane, [])['items'][0]['reason'], 'cccc')
+        db.close()
+
+    def test_a_locked_coverage_database_is_retried_not_cached(self):
+        import sqlite3
+        db = self.coverage_db('DELETE')
+        db.close()
+        holder = sqlite3.connect(self.lane / 'ledgers/surface_coverage.sqlite', timeout=0)
+        holder.execute('BEGIN EXCLUSIVE')
+        warnings = []
+        self.assertIsNone(app.coverage_cached(self.lane, warnings))
+        self.assertEqual(warnings, ['coverage_unavailable_or_invalid'])
+        holder.rollback()
+        holder.close()
+        self.assertEqual(app.coverage_cached(self.lane, [])['items'][0]['reason'], 'aaaa')
+
+    def test_an_unreadable_ledger_is_retried_not_cached(self):
+        self.write_ledger([{'fid': 'F01', 'title': 'One'}])
+        real = app.read_file
+        with mock.patch.object(app, 'read_file', side_effect=OSError(24, 'Too many open files')):
+            self.assertIsNone(app.ledger_cached(self.lane, []))
+        with mock.patch.object(app, 'read_file', real):
+            self.assertEqual(app.ledger_cached(self.lane, [])[0]['fid'], 'F01')
+
+    def test_report_kind_follows_a_same_size_change_with_the_old_mtime(self):
+        self.write_ledger([])
+        marker = '<!-- generated: bounty-core-finding-report -->\n'
+        report = self.lane / 'reports/note.md'
+        report.write_text('x' * (len(marker) - 1) + '\n')
+        self.assertEqual(app.reports(self.lane, [], [])[0]['kind'], 'unregistered')
+        before = report.stat()
+        self.tick()
+        report.write_text(marker)
+        os.utime(report, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(report.stat().st_size, before.st_size)
+        self.assertEqual(app.reports(self.lane, [], [])[0]['kind'], 'generated_report')
 
     def test_report_kind_follows_content_changes(self):
         self.write_ledger([])

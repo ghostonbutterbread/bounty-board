@@ -426,7 +426,10 @@ def _cached(kind, lane, paths, compute, warnings):
     def run():
         produced = []
         return compute(produced), produced
-    value, produced = memo(_SOURCE_CACHE, (kind, str(lane)), paths, run)
+    # A source that could not be read (locked, out of descriptors, I/O error, or
+    # genuinely invalid) is read again next time instead of being cached.
+    value, produced = memo(_SOURCE_CACHE, (kind, str(lane)), paths, run,
+                           cacheable=lambda result: not any(str(w).endswith('_unavailable_or_invalid') for w in result[1]))
     warnings.extend(produced)
     return value
 
@@ -1075,12 +1078,13 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
         def send_body(self, status, data, headers, compressed=None):
             """Send a complete body, gzipped when the client accepts it (perf: the
             portfolio JSON is ~19 MB and compresses about sixfold). ``compressed``
-            may supply an already gzipped copy of ``data``."""
+            may be a callable returning an already gzipped copy of ``data``; it is
+            called only when gzip is sent."""
             headers = dict(headers)
             if len(data) >= GZIP_MIN_BYTES and compressible(headers.get('Content-Type')):
                 headers['Vary'] = 'Accept-Encoding'
                 if accepts_gzip(self.headers.get_all('Accept-Encoding', [])):
-                    data = compressed if compressed is not None else gzip_bytes(data)
+                    data = compressed() if compressed is not None else gzip_bytes(data)
                     headers['Content-Encoding'] = 'gzip'
             self.send_response(status)
             for key, value in headers.items():
@@ -2104,14 +2108,15 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     # is revalidated with its ETag on every use.
                     headers['Cache-Control'] = ('public, max-age=31536000, immutable' if params.get('v') == [asset.version]
                                                 else 'no-cache')
-                    if asset.etag in [tag.strip() for value in self.headers.get_all('If-None-Match', []) for tag in value.split(',')]:
+                    tags = [tag.strip() for value in self.headers.get_all('If-None-Match', []) for tag in value.split(',')]
+                    if '*' in tags or asset.etag.removeprefix('W/') in [tag.removeprefix('W/') for tag in tags]:
                         self.send_response(304)
                         for key in ('ETag', 'Cache-Control'):
                             self.send_header(key, headers[key])
                         self.send_header('Vary', 'Accept-Encoding')
                         self.end_headers()
                         return
-                    self.send_body(200, data, headers, compressed=asset.gzipped)
+                    self.send_body(200, data, headers, compressed=lambda: asset.gzipped)
                 except (OSError, ValueError):
                     self.reply(404, {'error': 'not_found'})
                 return
@@ -2945,7 +2950,8 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
     def warm_read_caches():
         """Fill the read caches (read_cache.py) once in the background, so the first
         load after a restart does not read every report. Started by main() only."""
-        threading.Thread(target=lambda: discover(root, report_autosave), name='board-cache-warm', daemon=True).start()
+        # The canonical root, as the phased /api/data, Hunt and Primitives read it, so the cache keys match.
+        threading.Thread(target=lambda: discover((root_snapshot() or (root,))[0], report_autosave), name='board-cache-warm', daemon=True).start()
     server.warm_read_caches = warm_read_caches
     # Served through read_file on every request; only hashes and gzipped copies are kept.
     static_assets = StaticAssets(lambda: server.static_root, read_file)

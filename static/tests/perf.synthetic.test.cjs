@@ -41,6 +41,12 @@ test('long MapStore and coverage lists show 100 records with Show more and Show 
     await late.getByRole('button', {name: 'Open observation'}).click();
     await late.getByText('body of entry 229').waitFor();
 
+    // A re-render keeps the list open (Refresh rereads the data and renders again).
+    await page.locator('#refresh').click();
+    await page.getByText('entry 249', {exact: true}).waitFor();
+    assert.equal(await records(), 250);
+    assert.equal(await page.locator('[data-batch-more]').count(), 0);
+
     await page.getByRole('link', {name: /^Coverage/}).click();
     await page.getByText('Showing 100 of 250.').waitFor();
     assert.equal(await page.locator('[data-batch-list] > .record').count(), 100);

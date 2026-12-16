@@ -97,8 +97,12 @@ class SignatureCache:
             return len(self._items)
 
 
-def memo(cache, key, paths, compute):
-    """``compute()`` once per unchanged set of ``paths`` (each a path or ``(path, PRESENCE)``)."""
+def memo(cache, key, paths, compute, cacheable=None):
+    """``compute()`` once per unchanged set of ``paths`` (each a path or ``(path, PRESENCE)``).
+
+    ``cacheable(value)`` False keeps a value out of the cache: a transient
+    failure (a locked database, EMFILE, EIO) must be retried on the next read,
+    not served until the file changes."""
     def signature():
         return tuple(path_signature(*p) if isinstance(p, tuple) else path_signature(p) for p in paths)
     before = signature()
@@ -107,6 +111,6 @@ def memo(cache, key, paths, compute):
         return value
     now = time.time_ns()
     value = compute()
-    if signature() == before:
+    if signature() == before and (cacheable is None or cacheable(value)):
         cache.put(key, before, value, now)
     return value
