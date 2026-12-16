@@ -1737,7 +1737,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 return self.search_request(url)
             if url.path == '/api/recent-reports':
                 return self.recent_reports_request(url)
-            if url.path in ('/api/recon/overview', '/api/recon/program', '/api/recon/urls', '/api/recon/url'):
+            if url.path in ('/api/recon/overview', '/api/recon/program', '/api/recon/urls', '/api/recon/url', '/api/recon/host'):
                 from recon_intel import handle_request
                 return handle_request(self, url, recon)
             if url.path == '/api/scope':

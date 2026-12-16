@@ -239,7 +239,9 @@ class FileTests(Base):
     def test_line_counts_exact_and_capped(self):
         lane = make_lane(self.root)
         out = ri.aggregates_summary(lane)
-        self.assertEqual(out['files']['urls.txt'], {'value': 120, 'approximate': False})
+        # 'modified' (feat/board-recon-map): when the list was last written, for the stale params.txt note.
+        self.assertEqual(out['files']['urls.txt'], {'value': 120, 'approximate': False,
+                                                    'modified': (lane / 'recon/aggregated/urls.txt').stat().st_mtime})
         self.assertEqual(out['files']['hosts.txt']['value'], 3)
         self.assertNotIn('alive.txt', out['files'])
         lines, exact = ri.count_lines(lane / 'recon/aggregated/urls.txt', cap=1000)
