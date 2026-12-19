@@ -23,7 +23,13 @@
   const UNSAFE = {test: text => [...String(text)].some(ch => { const c = ch.codePointAt(0); return BAD_RANGES.some(([a, b]) => c >= a && c <= b); })};
 
   let ctx = null, base = null, timer = null, alive = false;
-  const view = {config: null, status: null, sandbox: null, herdr: null, error: '', herdrError: '', editing: null, draft: '', busy: new Set(), choices: new Map()};
+  const view = {config: null, status: null, sandbox: null, herdr: null, error: '', herdrError: '', editing: null, draft: '', busy: new Set(), choices: new Map(),
+    spawn: {open: false, laneKey: '', kind: 'claude', name: '', prompt: '', busy: false, error: ''}};
+  const SPAWN_KINDS = ['claude', 'codex', 'omp', 'opencode'];
+  const SPAWN_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+  const SPAWN_PROMPT_MAX = 8 * 1024;
+  const SPAWN_BAD_RANGES = [[0x00, 0x08], [0x0b, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x2069], [0xfeff, 0xfeff], [0x2028, 0x2029]];
+  const spawnUnsafe = text => [...String(text)].some(ch => { const c = ch.codePointAt(0); return SPAWN_BAD_RANGES.some(([a, b]) => c >= a && c <= b); });
 
   function h(tag, props = {}, ...children) {
     const node = document.createElement(tag);
@@ -85,7 +91,7 @@
   function schedule() {
     clearTimeout(timer);
     if (!alive) return;
-    timer = setTimeout(async () => { if (!document.hidden && !view.editing) await load(); schedule(); }, 5000);
+    timer = setTimeout(async () => { if (!document.hidden && !view.editing && !view.spawn.open) await load(); schedule(); }, 5000);
   }
 
   // -- painting -------------------------------------------------------------------------------
@@ -240,16 +246,112 @@
     });
   }
 
+  function spawnLanes() {
+    const out = [];
+    const programs = ctx?.programs ? ctx.programs() : (ctx?.state?.data?.programs || []);
+    for (const p of programs) {
+      const family = p.family, program = p.name || String(p.id || '').split('/').slice(1).join('/');
+      if (!family || !program) continue;
+      for (const lane of (p.lanes || [])) {
+        if (!lane?.name) continue;
+        out.push({key: JSON.stringify([family, program, lane.name]), label: `${family} / ${program} / ${lane.name}`, lane: {family, program, lane: lane.name}});
+      }
+    }
+    out.sort((a, b) => a.label.localeCompare(b.label));
+    return out;
+  }
+  function spawnForm() {
+    const lanes = spawnLanes();
+    if (!view.spawn.laneKey || !lanes.some(l => l.key === view.spawn.laneKey)) view.spawn.laneKey = lanes[0]?.key || '';
+    const laneSelect = h('select', {name: 'ag-spawn-lane', dataset: {agKeep: 'spawn-lane'}, disabled: !lanes.length,
+      onchange: event => { view.spawn.laneKey = event.target.value; view.spawn.error = ''; refresh(); }},
+      lanes.map(l => h('option', {value: l.key, selected: l.key === view.spawn.laneKey}, l.label)));
+    const kindSelect = h('select', {name: 'ag-spawn-kind', dataset: {agKeep: 'spawn-kind'},
+      onchange: event => { view.spawn.kind = event.target.value; view.spawn.error = ''; refresh(); }},
+      SPAWN_KINDS.map(id => h('option', {value: id, selected: id === (view.spawn.kind || 'claude')}, KIND[id] || id)));
+    const nameInput = h('input', {type: 'text', name: 'ag-spawn-name', value: view.spawn.name, maxlength: '32', placeholder: 'Name (optional, auto)',
+      spellcheck: 'false', autocomplete: 'off', dataset: {agKeep: 'spawn-name'}, 'aria-label': 'Agent name',
+      oninput: event => { view.spawn.name = event.target.value; refresh(); }});
+    const promptArea = h('textarea', {name: 'ag-spawn-prompt', rows: 2, placeholder: 'First prompt (optional)', dataset: {agKeep: 'spawn-prompt'},
+      'aria-label': 'First prompt', oninput: event => { view.spawn.prompt = event.target.value; refresh(); }});
+    promptArea.value = view.spawn.prompt;
+    const hint = h('p', {className: 'hint', dataset: {agSpawnHint: ''}, role: 'status'});
+    const spawnBtn = h('button', {type: 'button', className: 'button sm primary', dataset: {agSpawn: ''}, onclick: () => doSpawn()}, icon('play'), ' Spawn');
+    const cancel = h('button', {type: 'button', className: 'button sm ghost', onclick: () => { view.spawn.open = false; view.spawn.error = ''; paint(); document.querySelector('[data-ag-spawn-open]')?.focus({preventScroll: true}); }}, 'Cancel');
+    const form = h('div', {className: 'ag-spawn', role: 'form', 'aria-label': 'Spawn a Herdr agent', dataset: {agSpawnForm: ''}},
+      h('div', {className: 'ag-spawn-head'},
+        h('strong', {className: 'ag-spawn-title', text: 'Spawn a Herdr agent'}),
+        h('span', {className: 'badge', text: 'No sandbox'})),
+      h('label', {className: 'ag-field'}, h('span', {className: 'ag-field-label', text: 'Lane'}), laneSelect),
+      h('label', {className: 'ag-field ag-field-small'}, h('span', {className: 'ag-field-label', text: 'Agent'}), kindSelect),
+      h('label', {className: 'ag-field ag-field-small'}, h('span', {className: 'ag-field-label', text: 'Name (optional)'}), nameInput),
+      h('label', {className: 'ag-field ag-field-wide'}, h('span', {className: 'ag-field-label', text: 'First prompt (optional)'}), promptArea),
+      hint,
+      h('div', {className: 'ag-spawn-actions'},
+        h('span', {className: 'hint', text: 'Runs in that lane on Hoster, no sandbox. Open a report in the lane to connect.'}), cancel, spawnBtn));
+    function problem() {
+      const name = view.spawn.name.trim();
+      if (name && !SPAWN_NAME_RE.test(name)) return {bad: true, text: 'A name is 1-32 lowercase letters, digits, dashes or underscores, starting with a letter.'};
+      const prompt = view.spawn.prompt.replace(/\r\n?/g, '\n');
+      if (prompt.trim()) {
+        if (spawnUnsafe(prompt)) return {bad: true, text: 'The first prompt contains control or invisible characters.'};
+        if (new TextEncoder().encode(prompt).length > SPAWN_PROMPT_MAX) return {bad: true, text: 'The first prompt is too long (8 KiB at most).'};
+      }
+      return {bad: false, text: ''};
+    }
+    function refresh() {
+      const p = problem();
+      hint.textContent = view.spawn.error || p.text;
+      hint.dataset.tone = view.spawn.error || p.bad ? 'warn' : '';
+      spawnBtn.disabled = view.spawn.busy || p.bad || !lanes.length;
+      spawnBtn.lastChild.textContent = view.spawn.busy ? ' Spawning' : ' Spawn';
+    }
+    async function doSpawn() {
+      if (view.spawn.busy || problem().bad) return;
+      const lane = lanes.find(l => l.key === view.spawn.laneKey);
+      if (!lane) { view.spawn.error = 'Pick a lane.'; refresh(); return; }
+      view.spawn.busy = true; view.spawn.error = ''; refresh();
+      const body = {lane: lane.lane, kind: SPAWN_KINDS.includes(view.spawn.kind) ? view.spawn.kind : 'claude'};
+      const name = view.spawn.name.trim();
+      if (name) body.name = name;
+      const prompt = view.spawn.prompt.replace(/\r\n?/g, '\n');
+      if (prompt.trim()) body.prompt = prompt;
+      try {
+        const result = await api('api/agents/spawn', body);
+        view.spawn.open = false; view.spawn.busy = false; view.spawn.error = '';
+        view.spawn.name = ''; view.spawn.prompt = ''; view.spawn.kind = 'claude';
+        if (result.warning) toast(result.warning, 'warning', 8000);
+        else toast(`Agent spawned: ${result.name}.`, 'success', 3500);
+        await load();
+      } catch (error) {
+        view.spawn.busy = false; view.spawn.error = error.message || 'The agent could not be spawned.';
+        refresh();
+      }
+    }
+    refresh();
+    return form;
+  }
   function herdrPanel() {
-    const head = h('div', {className: 'blockhead'}, h('div', {}, h('h2', {text: 'Agents on Hoster'}),
-      h('p', {className: 'hint', text: 'Real Herdr sessions, outside any sandbox. Names are kept in the Board; the agents themselves are never stopped from here. Connect to one from a report\'s Agent button.'})));
+    const allowed = view.status?.agent_spawn === true;
+    const tools = h('div', {className: 'ag-tools'},
+      allowed ? h('button', {type: 'button', className: 'button sm subtle', dataset: {agSpawnOpen: ''}, 'aria-expanded': String(view.spawn.open),
+        onclick: () => { view.spawn.open = !view.spawn.open; view.spawn.error = ''; paint(); if (view.spawn.open) document.querySelector('[data-ag-spawn-form] select')?.focus({preventScroll: true}); }},
+        icon(view.spawn.open ? 'times' : 'plus'), view.spawn.open ? ' Close' : ' Spawn agent') : null);
+    const head = h('div', {className: 'blockhead'},
+      h('div', {}, h('h2', {text: 'Agents on Hoster'}),
+        h('p', {className: 'hint', text: 'Real Herdr sessions, outside any sandbox. Names are kept in the Board; the agents themselves are never stopped from here. Connect to one from a report\'s Agent button.'})),
+      tools);
+    const parts = [head];
+    if (view.status?.agent_connect && view.status.agent_spawn === false)
+      parts.push(h('p', {className: 'hint', dataset: {agSpawnOff: ''}, text: 'Spawning agents is only allowed from localhost or Tailscale addresses.'}));
+    if (allowed && view.spawn.open) parts.push(spawnForm());
     let body;
     if (!view.status?.agent_connect) body = h('p', {className: 'hint', dataset: {agHerdrOff: ''}, text: 'Connecting to running agents is off on this Board (terminal service flag --agent-connect).'});
     else if (view.herdrError) body = h('p', {className: 'hint ra-error', text: view.herdrError});
     else if (!view.herdr) body = h('p', {className: 'hint', text: 'Loading...'});
     else if (!(view.herdr.agents || []).length) body = h('p', {className: 'hint', text: 'No agents are running on Hoster.'});
     else body = h('ul', {className: 'ag-list', dataset: {agHerdr: ''}}, view.herdr.agents.map(herdrRow));
-    return h('section', {className: 'panel panel-pad ag-panel'}, head, body);
+    return h('section', {className: 'panel panel-pad ag-panel'}, ...parts, body);
   }
   function herdrRow(item) {
     const id = `h:${item.terminal_id}`;
@@ -273,7 +375,7 @@
       ctx = context;
       const nextBase = context.state?.data?.capabilities?.terminal_url || null;
       const onPage = context.state?.view === 'agents' && !!document.getElementById('agents-host');
-      if (nextBase !== base) { base = nextBase; view.config = view.sandbox = view.herdr = null; }
+      if (nextBase !== base) { base = nextBase; view.config = view.sandbox = view.herdr = null; view.spawn.open = false; view.spawn.error = ''; view.spawn.busy = false; }
       if (!onPage) { if (alive) { alive = false; clearTimeout(timer); view.editing = null; } return; }
       const fresh = !alive;
       alive = true;

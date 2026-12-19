@@ -30,6 +30,7 @@ Routes (after the optional prefix):
   POST /api/agent/forget        {selector, reset?}  (stop, clear the saved conversation; reset: new sandbox too)
   POST /api/agents/cleanup      {}  (every report agent stopped, every saved conversation cleared)
   POST /api/agents/label        {terminal_id, name}  (a Board name for a Herdr agent)
+  POST /api/agents/spawn        {kind, selector|lane, name?, prompt?}  (new Herdr agent on Hoster; loopback/Tailscale clients only)
   GET  /api/agents/sandbox      every report agent and saved conversation
   POST /api/agent/update        {cli: "claude"}  (runs "claude update" on Hoster; new sandboxes use the new binary)
   POST /api/agent/stop          {selector}
@@ -80,6 +81,8 @@ MAX_INPUT = 64 * 1024
 VIEWER_QUEUE_BYTES = 4 * 1024 * 1024
 PING_INTERVAL = 20
 MAX_CONNECTIONS = 64   # identified requests and WebSockets in progress (each viewer holds one)
+TAILSCALE_V6 = ipaddress.ip_network('fd7a:115c:a1e0::/48')
+SPAWN_PATH = '/api/agents/spawn'
 MAX_ANONYMOUS = 8      # requests without an allowlisted tailnet header or valid session cookie
 MAX_PENDING = 128      # connections still sending their request head (oldest evicted first)
 REQUEST_DEADLINE = 10  # seconds for the whole request head and body
@@ -314,6 +317,34 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
         def identity(self):
             return auth.identify(self.headers)
 
+        def spawn_ip_allowed(self):
+            """True for a loopback or Tailscale client. Tailscale Serve overwrites X-Forwarded-For with the
+            real tailnet peer; a direct local request has no such header and its peer is loopback."""
+            forwarded = self.headers.get_all('X-Forwarded-For', [])
+            if forwarded:
+                if len(forwarded) != 1:
+                    return False
+                values = [part.strip() for part in forwarded[0].split(',')]
+                if len(values) != 1 or not values[0]:
+                    return False
+                raw = values[0]
+            else:
+                try:
+                    raw = self.client_address[0]
+                except (AttributeError, IndexError, TypeError):
+                    return False
+            if not isinstance(raw, str) or not raw or '%' in raw:
+                return False
+            try:
+                ip = ipaddress.ip_address(raw)
+            except ValueError:
+                return False
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if ip.is_loopback:
+                return True
+            return ip in terminal_ports.CGNAT if ip.version == 4 else ip in TAILSCALE_V6
+
         def reply(self, status, payload, headers=()):
             data = json.dumps(payload).encode()
             self.send_response(status)
@@ -397,7 +428,8 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
                 return self.reply(200, {'user': user, 'method': method, 'idle_timeout': manager.remove_after,
                                         'pause_after': manager.pause_after, 'remove_after': manager.remove_after,
                                         'max_sessions': manager.max_sessions, **ports_flags(),
-                                        'report_agent': agent_hub.enabled, 'agent_connect': connect_hub.enabled})
+                                        'report_agent': agent_hub.enabled, 'agent_connect': connect_hub.enabled,
+                                        'agent_spawn': connect_hub.enabled and self.spawn_ip_allowed()})
             if not user:
                 return self.reply(401, {'error': 'login_required', 'login_url': f'{PREFIX}/login'})
             try:
@@ -459,6 +491,9 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
             user, _ = self.identity()
             if not user:
                 return self.reply(401, {'error': 'login_required', 'login_url': f'{PREFIX}/login'})
+            if path == SPAWN_PATH and not self.spawn_ip_allowed():
+                return self.reply(403, {'error': 'spawn_forbidden',
+                                        'message': 'Spawning agents is only allowed from localhost or Tailscale addresses.'})
             if path == '/api/settings':
                 return self.post_settings(body)
             handled = agent_hub.handle_post(manager, path, body) or connect_hub.handle_post(path, body)

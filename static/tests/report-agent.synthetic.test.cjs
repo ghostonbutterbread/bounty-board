@@ -330,6 +330,8 @@ test('Agent button: disabled only when neither the agent nor connect can be used
     await pop.locator('[data-agent-list] .ra-row').first().waitFor({timeout:15000});
     assert.equal(await pop.locator('[data-agent-start-off]').textContent(),'This report is not inside a finding folder (reports/<FID>-…/).');
     assert.equal(await pop.locator('[data-agent-format], textarea, [data-agent-action="start"]').count(),0,'no chips, ask box or Start');
+    assert.equal(await pop.locator('[data-agent-action="spawn-open"]').count(),0,'no spawn outside a finding folder');
+    assert.match(await pop.locator('[data-agent-spawn-off]').textContent(),/needs a report inside a finding folder.*Agents page.*lane/);
     assert.deepEqual(await pop.locator('.ra-row').evaluateAll(rs=>rs.map(r=>r.dataset.agentPane)),['w1:p2','w1:p4','w1:p1'],'matched by the report\'s lane and program');
     await pop.locator('[data-agent-action="show-all"]').waitFor();
     for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`popover-outside-packet-${t}`,pop);}
@@ -584,7 +586,7 @@ test('connect list: lane matches first, Show all, escaped strings; a connect tab
     await agentButton(page).click();
     const pop=popover(page);
     await pop.locator('[data-agent-list] .ra-row').first().waitFor({timeout:15000});
-    assert.equal(await pop.locator('.ra-connect h3').textContent(),'Running agents on this program');
+    assert.equal(await pop.locator('.ra-connect h3').textContent(),'Agents on Hoster');
     assert.match(await pop.locator('.ra-connect').textContent(),/real sessions on Hoster.*What you type goes straight to the agent/);
     const rows=()=>pop.locator('.ra-row').evaluateAll(rs=>rs.map(r=>({pane:r.dataset.agentPane,match:r.dataset.agentMatch,title:r.querySelector('.ra-row-title').textContent,sub:r.querySelector('.ra-row-sub').textContent,kind:r.querySelector('[data-agent-kind]').textContent,status:r.querySelector('[data-agent-status]').textContent,unsafe:!!r.querySelector('[data-agent-unsafe]')})));
     let list=await rows();
@@ -595,7 +597,7 @@ test('connect list: lane matches first, Show all, escaped strings; a connect tab
     assert.equal(await page.evaluate(()=>document.querySelector('[data-agent-popover]').innerHTML.includes('‮')),false);
     // Show all reloads with all=1 and includes agents outside Shared.
     await pop.locator('[data-agent-action="show-all"]').click();
-    await pop.locator('.ra-connect h3').filter({hasText:'All running agents'}).waitFor();
+    await pop.locator('.ra-connect h3').filter({hasText:'All agents on Hoster'}).waitFor();
     await page.waitForFunction(()=>[...document.querySelectorAll('.ra-row')].some(r=>r.dataset.agentPane==='w1:p3'),null,{timeout:15000});
     list=await rows();
     const outside=list.find(r=>r.pane==='w1:p3');
@@ -929,6 +931,110 @@ test('agents page: rename, stop, saved conversation, resume, open, clean up; Her
     await all.click();
     await page.locator('dialog[open]').getByRole('button',{name:'Clean up all'}).click();
     await page.locator('#toasts .toast').filter({hasText:/1 stopped, 1 saved conversations cleared/}).waitFor({timeout:15000});
+    assert.deepEqual(page.errors,[]);
+  });
+});
+test('spawn non-sandbox agents: report popover in the report folder, Agents page in a lane',{timeout:300000},async()=>{
+  await withFixture('',async({base,newPage,lane,herdr_log})=>{
+    const page=await newPage();
+    await openReport(page,base);
+    const button=agentButton(page);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    await barToTop(page);
+    await button.click();
+    const pop=popover(page);
+    await pop.locator('[data-agent-action="spawn-open"]').click();
+    const form=pop.locator('[data-agent-spawn-form]');
+    await form.waitFor({timeout:15000});
+    assert.equal(await pop.locator('[data-agent-list]').count(),0,'the list is hidden while the spawn form is open');
+    assert.equal(await page.evaluate(()=>{const p=document.querySelector('[data-agent-popover]'),f=document.querySelector('[data-agent-spawn-form]');if(!p||!f)return false;const a=p.getBoundingClientRect(),b=f.getBoundingClientRect();return b.top>=a.top-1&&b.bottom<=a.bottom+1;}),true,'the whole spawn form is visible inside the popover');
+    assert.match(await form.locator('.ra-where').textContent(),/No sandbox.*this report's folder/);
+    await form.locator('select[name="spawn-kind"]').selectOption('omp');
+    await form.locator('input[name="spawn-name"]').fill('spawned-helper');
+    await form.locator('textarea[name="spawn-prompt"]').fill('Review the report');
+    await insideViewport(page,pop,'popover with the spawn form');
+    await dismissToasts(page);
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`popover-spawn-${t}`,pop);}
+    await theme(page,'light');
+    await pop.locator('[data-agent-action="spawn"]').click();
+    await page.waitForFunction(()=>String(window.BoardTerminal.activeTab()||'').startsWith('connect-'),null,{timeout:20000});
+    const tabId=await page.evaluate(()=>window.BoardTerminal.activeTab());
+    await waitTab(page,tabId,/ATTACHED w2:p1/,'the spawned agent');
+    const laneReal=fs.realpathSync(lane), packet=fs.realpathSync(path.join(lane,'reports','D1-sqli-login'));
+    const argvs=()=>fs.readFileSync(herdr_log,'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.argv).map(e=>e.argv);
+    let log=argvs();
+    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','workspace','create','--cwd',packet,'--label','spawned-helper','--no-focus'])),'workspace create in the report folder');
+    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','agent','start','spawned-helper','--kind','omp','--pane','w2:p1'])),'agent start');
+    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','agent','prompt','spawned-helper','Review the report'])),'first prompt');
+    // The spawned agent is listed for this report and can be connected again.
+    await button.click();
+    await pop.locator('[data-agent-list] [data-agent-pane="w2:p1"]').waitFor({timeout:15000});
+    await page.keyboard.press('Escape');
+    // Agents page: spawn in a lane.
+    await page.locator('a[data-view="agents"]').first().click();
+    await page.locator('[data-ag-spawn-open]').waitFor({timeout:15000});
+    await page.locator('[data-ag-spawn-open]').click();
+    await page.locator('[data-ag-spawn-form]').waitFor({timeout:15000});
+    const opts=await page.locator('[data-ag-spawn-form] select[name="ag-spawn-lane"] option').allTextContents();
+    assert.ok(opts.some(t=>t.includes('synthetic-term / web')),JSON.stringify(opts));
+    await page.locator('[data-ag-spawn-form] select[name="ag-spawn-kind"]').selectOption('codex');
+    await page.locator('[data-ag-spawn-form] input[name="ag-spawn-name"]').fill('lane-helper');
+    await page.locator('[data-ag-spawn-form] textarea[name="ag-spawn-prompt"]').fill('Look for missing auth checks in this lane');
+    await dismissToasts(page);
+    for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`agents-page-spawn-${t}`,page.locator('#agents-host'));}
+    await theme(page,'light');
+    await page.locator('[data-ag-spawn-form] [data-ag-spawn]').click();
+    const row=page.locator('[data-ag-herdr-row="term_s3"]');
+    await row.waitFor({timeout:15000});
+    assert.match(await row.textContent(),/Codex/);
+    log=argvs();
+    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','workspace','create','--cwd',laneReal,'--label','lane-helper','--no-focus'])),'workspace create in the lane folder');
+    assert.equal(await page.locator('[data-ag-spawn-form]').count(),0,'the form closes after a spawn');
+    assert.deepEqual(page.errors,[]);
+  });
+});
+test('spawn is hidden when the client is not on localhost or the tailnet (farip)',{timeout:300000},async()=>{
+  await withFixture('farip',async({base,newPage})=>{
+    const page=await newPage();
+    await openReport(page,base);
+    const button=agentButton(page);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    await barToTop(page);
+    await button.click();
+    const pop=popover(page);
+    await pop.locator('[data-agent-spawn-off]').waitFor({timeout:15000});
+    assert.equal(await pop.locator('[data-agent-action="spawn-open"]').count(),0);
+    await page.keyboard.press('Escape');
+    await page.locator('a[data-view="agents"]').first().click();
+    await page.locator('[data-ag-spawn-off]').waitFor({timeout:15000});
+    assert.equal(await page.locator('[data-ag-spawn-open]').count(),0);
+    assert.deepEqual(page.errors,[]);
+  });
+});
+test('spawn controls stay hidden without a misleading line when status omits agent_spawn (old service)',{timeout:300000},async()=>{
+  await withFixture('',async({base,newPage})=>{
+    const page=await newPage();
+    await page.route('**/terminal/api/status',async route=>{
+      const response=await route.fetch();
+      const data=await response.json();
+      delete data.agent_spawn;
+      await route.fulfill({response,json:data});
+    });
+    await openReport(page,base);
+    const button=agentButton(page);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled;},null,{timeout:15000});
+    await barToTop(page);
+    await button.click();
+    const pop=popover(page);
+    await pop.locator('[data-agent-list] .ra-row').first().waitFor({timeout:15000});
+    assert.equal(await pop.locator('.ra-connect h3').textContent(),'Agents on Hoster');
+    assert.equal(await pop.locator('[data-agent-action="spawn-open"]').count(),0);
+    assert.equal(await pop.locator('[data-agent-spawn-off]').count(),0,'no misleading IP line for an old service');
+    await page.keyboard.press('Escape');
+    await page.locator('a[data-view="agents"]').first().click();
+    await page.locator('[data-ag-herdr]').waitFor({timeout:15000});
+    assert.equal(await page.locator('[data-ag-spawn-open]').count(),0);
+    assert.equal(await page.locator('[data-ag-spawn-off]').count(),0,'no misleading IP line on the Agents page');
     assert.deepEqual(page.errors,[]);
   });
 });

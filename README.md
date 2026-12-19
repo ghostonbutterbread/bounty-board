@@ -120,6 +120,8 @@ The image includes Playwright (Python and Node, one shared Chromium) and common 
 
 The Board shows the terminal only with `--terminal-url`. Threat model, contract and deployment steps: [docs/integrations/sandbox-terminal.md](docs/integrations/sandbox-terminal.md).
 
+With `--agent-connect`, the Board's Agents page lists the running Herdr agents on Hoster and a report's Agent button lists those in its program. A **Spawn agent** button in either place starts a new non-sandbox Herdr agent for you: on the Agents page pick the lane, or in a report's popover it opens in the report's finding folder. You can give it a name and an optional first prompt. Only clients on localhost or on the tailnet can spawn (checked against the socket address, or Tailscale Serve's `X-Forwarded-For`); other addresses get 403 and the button is hidden. Spawned agents are ordinary Herdr sessions: the Board names them and connects to them but never stops them. Contract and threat model: [docs/integrations/report-agent.md](docs/integrations/report-agent.md).
+
 ### Optional finding edits
 
 To enable finding severity, class, status, and severity-rationale changes using a compatible BBH writer, supply its absolute launcher path **and** explicitly acknowledge the overwrite risk:

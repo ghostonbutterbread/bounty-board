@@ -95,6 +95,34 @@ class ConnectTests(unittest.TestCase):
         conn.close()
         return response.status, payload
 
+    def post(self, path, body, headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=30)
+        h = {'Host': BOARD, 'Origin': ORIGIN, 'Content-Type': 'application/json',
+             'X-Requested-With': 'Bounty-Board', 'Tailscale-User-Login': 'ryu@example.test'}
+        if headers:
+            h.update(headers)
+        conn.request('POST', path, json.dumps(body), h)
+        response = conn.getresponse()
+        payload = json.loads(response.read())
+        conn.close()
+        return response.status, payload
+
+    def status(self, headers=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=30)
+        h = {'Host': BOARD, 'Tailscale-User-Login': 'ryu@example.test'}
+        if headers:
+            h.update(headers)
+        conn.request('GET', '/terminal/api/status', headers=h)
+        response = conn.getresponse()
+        payload = json.loads(response.read())
+        conn.close()
+        return response.status, payload
+
+    def set_state(self, **changes):
+        data = json.loads(self.state.read_text())
+        data.update(changes)
+        self.state.write_text(json.dumps(data))
+
     def ws(self, pane, terminal, ref, origin=ORIGIN):
         headers = {'Host': BOARD, 'Origin': origin, 'Tailscale-User-Login': 'ryu@example.test'}
         query = urlencode({'kind': 'connect', 'pane': pane, 'terminal_id': terminal, 'session_ref': ref})
@@ -238,6 +266,119 @@ class ConnectTests(unittest.TestCase):
         self.state.write_text('not json')
         status, payload = self.get(fx.selector())
         self.assertEqual((status, payload['error']), (502, 'herdr_failed'))
+
+    # -- spawn (non-sandbox Herdr agents) ---------------------------------------------
+    def test_spawn_creates_a_herdr_workspace_and_agent_in_the_report_folder(self):
+        packet = os.path.realpath(self.root / fx.FAMILY / fx.PROGRAM / fx.LANE / 'reports/D1-sqli-login')
+        status, payload = self.post('/terminal/api/agents/spawn',
+                                    {'selector': fx.selector(), 'kind': 'claude', 'name': 'report-helper',
+                                     'prompt': 'Check the report'})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual((payload['name'], payload['workspace_id'], payload['prompted'], payload['warning']),
+                         ('report-helper', 'w2', True, None))
+        item = payload['agent']
+        self.assertEqual((item['pane_id'], item['terminal_id'], item['session_ref'], item['agent'], item['status']),
+                         ('w2:p1', 'term_s2', 'claude-spawn-1', 'claude', 'idle'))
+        self.assertEqual(item['cwd_relative'], f'{fx.FAMILY}/{fx.PROGRAM}/{fx.LANE}/reports/D1-sqli-login')
+        self.assertEqual(item['match'], 'lane')
+        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
+        self.assertIn(['--session', 'test-session', 'workspace', 'create', '--cwd', packet, '--label', 'report-helper',
+                       '--no-focus'], argvs)
+        self.assertIn(['--session', 'test-session', 'agent', 'start', 'report-helper', '--kind', 'claude', '--pane', 'w2:p1'], argvs)
+        self.assertIn(['--session', 'test-session', 'agent', 'prompt', 'report-helper', 'Check the report'], argvs)
+        status, active = self.get(fx.selector())
+        self.assertEqual(status, 200)
+        self.assertTrue(any(i['pane_id'] == 'w2:p1' and i['match'] == 'lane' and i['session_ref'] == 'claude-spawn-1'
+                            for i in active['agents']))
+        client = self.ws('w2:p1', 'term_s2', 'claude-spawn-1')
+        try:
+            self.assertEqual(client.status, 101)
+            client.wait_output('ATTACHED w2:p1')
+        finally:
+            client.close()
+
+    def test_spawn_from_a_lane_auto_name_prompt_warning_and_start_failure_cleanup(self):
+        lane = os.path.realpath(self.root / fx.FAMILY / fx.PROGRAM / fx.LANE)
+        status, payload = self.post('/terminal/api/agents/spawn',
+                                    {'lane': {'family': fx.FAMILY, 'program': fx.PROGRAM, 'lane': fx.LANE}, 'kind': 'omp'})
+        self.assertEqual(status, 200, payload)
+        self.assertRegex(payload['name'], r'^board-omp-[0-9a-f]{6}$')
+        self.assertEqual((payload['prompted'], payload['warning']), (False, None))
+        self.assertEqual(payload['agent']['cwd_relative'], f'{fx.FAMILY}/{fx.PROGRAM}/{fx.LANE}')
+        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
+        self.assertIn(['--session', 'test-session', 'workspace', 'create', '--cwd', lane, '--label', payload['name'],
+                       '--no-focus'], argvs)
+        # A duplicate Herdr name is 409 agent_name_taken, and the workspace created for it is closed again.
+        status, duplicate = self.post('/terminal/api/agents/spawn',
+                                      {'selector': fx.selector(), 'kind': 'claude', 'name': 'same-name'})
+        self.assertEqual(status, 200)
+        status, duplicate = self.post('/terminal/api/agents/spawn',
+                                      {'selector': fx.selector(), 'kind': 'claude', 'name': 'same-name'})
+        self.assertEqual((status, duplicate['error']), (409, 'agent_name_taken'))
+        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
+        self.assertIn(['--session', 'test-session', 'workspace', 'close', 'w4'], argvs)
+        # A first prompt that Herdr refuses still leaves the agent running, with a warning.
+        self.set_state(prompt_error={'code': 'agent_blocked', 'message': 'blocked'})
+        status, payload = self.post('/terminal/api/agents/spawn',
+                                    {'selector': fx.selector(), 'kind': 'claude', 'name': 'prompt-refused',
+                                     'prompt': 'Do the thing'})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload['prompted'], False)
+        self.assertIn('first prompt was not sent', payload['warning'])
+        self.assertIn('waiting at a prompt', payload['warning'])
+        self.assertEqual(payload['agent']['pane_id'], 'w5:p1')
+        self.assertIn('w5:p1', [i['pane_id'] for i in self.get(fx.selector())[1]['agents']])
+        # A failed agent start is 502 and closes the workspace it created.
+        self.set_state(start_error={'code': 'agent_not_ready', 'message': 'blocked during startup'})
+        status, payload = self.post('/terminal/api/agents/spawn',
+                                    {'selector': fx.selector(), 'kind': 'claude', 'name': 'blocked-one'})
+        self.assertEqual((status, payload['error']), (502, 'spawn_failed'))
+        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
+        self.assertIn(['--session', 'test-session', 'workspace', 'close', 'w6'], argvs)
+        self.assertFalse(any(i['pane_id'] == 'w6:p1' for i in self.get(fx.selector())[1]['agents']))
+
+    def test_spawn_validation(self):
+        bad = [
+            ({'selector': fx.selector(), 'kind': 'claude', 'lane': {'family': fx.FAMILY, 'program': fx.PROGRAM, 'lane': fx.LANE}}, 400, 'bad_request'),
+            ({'selector': fx.selector()}, 400, 'bad_request'),
+            ({'selector': fx.selector(), 'kind': 'vim'}, 400, 'bad_kind'),
+            ({'selector': fx.selector(), 'kind': 'claude', 'name': 'Bad Name'}, 400, 'bad_name'),
+            ({'selector': fx.selector(), 'kind': 'claude', 'prompt': ''}, 400, 'bad_prompt'),
+            ({'selector': fx.selector(), 'kind': 'claude', 'prompt': 'x' * (8 * 1024 + 1)}, 400, 'bad_prompt'),
+            ({'selector': fx.selector(), 'kind': 'claude', 'prompt': 'bad\u202egem'}, 400, 'unsafe_chars'),
+            ({'lane': {'family': '../x', 'program': fx.PROGRAM, 'lane': fx.LANE}, 'kind': 'claude'}, 400, 'bad_lane'),
+            ({'lane': {'family': fx.FAMILY, 'program': fx.PROGRAM, 'lane': 'missing'}, 'kind': 'claude'}, 404, 'lane_not_found'),
+            ({'selector': fx.selector(fx.NAVIGATION), 'kind': 'claude'}, 409, 'not_in_packet'),
+            ({'selector': fx.selector('D1-missing/x.md'), 'kind': 'claude'}, 404, 'report_not_found'),
+            ({'selector': fx.selector(), 'kind': 'claude', 'extra': 1}, 400, 'bad_request'),
+        ]
+        for body, code, error in bad:
+            with self.subTest(body=body):
+                status, payload = self.post('/terminal/api/agents/spawn', body)
+                self.assertEqual((status, payload['error']), (code, error))
+        self.assertFalse([e for e in self.log_entries() if 'argv' in e and e['argv'][2:4] == ['workspace', 'create']])
+
+    def test_spawn_ip_allowlist_localhost_and_tailscale_only(self):
+        for ip in ('127.0.0.1', '::1', '100.64.0.7', '100.127.255.254', 'fd7a:115c:a1e0::7', '::ffff:100.64.0.7'):
+            with self.subTest(allowed=ip):
+                self.assertTrue(self.status({'X-Forwarded-For': ip})[1]['agent_spawn'])
+        for ip in ('203.0.113.9', '10.0.0.1', '192.168.1.5', '100.64.0.5, 203.0.113.9', 'not-an-ip', '100.64.0.7:443', ''):
+            with self.subTest(refused=ip):
+                self.assertFalse(self.status({'X-Forwarded-For': ip})[1]['agent_spawn'])
+                status, payload = self.post('/terminal/api/agents/spawn',
+                                            {'selector': fx.selector(), 'kind': 'claude', 'name': 'refused'},
+                                            headers={'X-Forwarded-For': ip})
+                self.assertEqual((status, payload['error']), (403, 'spawn_forbidden'))
+        # The peer (loopback in tests) is allowed without the Serve header; a tailnet client through Serve is allowed.
+        self.assertTrue(self.status()[1]['agent_spawn'])
+        status, payload = self.post('/terminal/api/agents/spawn', {'selector': fx.selector(), 'kind': 'codex', 'name': 'tailnet-one'},
+                                    headers={'X-Forwarded-For': '100.64.0.7'})
+        self.assertEqual(status, 200, payload)
+        before = len([e for e in self.log_entries() if 'argv' in e])
+        status, payload = self.post('/terminal/api/agents/spawn', {'selector': fx.selector(), 'kind': 'codex', 'name': 'far-one'},
+                                    headers={'X-Forwarded-For': '203.0.113.9'})
+        self.assertEqual((status, payload['error']), (403, 'spawn_forbidden'))
+        self.assertEqual(len([e for e in self.log_entries() if 'argv' in e]), before)
 
     # -- attach ---------------------------------------------------------------------
     def test_attach_shared_by_viewers_then_ended_after_grace(self):
@@ -391,6 +532,21 @@ class ConnectOffTests(unittest.TestCase):
                              {'Host': BOARD, 'Origin': ORIGIN, 'Tailscale-User-Login': 'ryu@example.test'})
             self.assertEqual(unknown.status, 400)
             unknown.close()
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+            conn.request('GET', '/terminal/api/status', headers={'Host': BOARD, 'Tailscale-User-Login': 'ryu@example.test'})
+            response = conn.getresponse()
+            status_payload = json.loads(response.read())
+            conn.close()
+            self.assertEqual((response.status, status_payload['agent_connect'], status_payload['agent_spawn']),
+                             (200, False, False))
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+            conn.request('POST', '/terminal/api/agents/spawn',
+                         json.dumps({'selector': fx.selector(), 'kind': 'claude'}),
+                         {'Host': BOARD, 'Origin': ORIGIN, 'Content-Type': 'application/json',
+                          'X-Requested-With': 'Bounty-Board', 'Tailscale-User-Login': 'ryu@example.test'})
+            response = conn.getresponse()
+            self.assertEqual((response.status, json.loads(response.read())['error']), (409, 'agent_connect_disabled'))
+            conn.close()
         finally:
             server.shutdown()
             server.server_close()

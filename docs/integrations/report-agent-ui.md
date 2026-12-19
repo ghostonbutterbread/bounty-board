@@ -47,7 +47,7 @@ Each block bar in the preview (play, Run, Checked) gets "Convert" before Checked
 
 ### Connect to running agents
 
-In the popover, under the start form or the live section: "Running agents on this program", loaded from `GET /api/agents/active?<selector>`, lane matches first, then program matches (stable within each). "Show all" (`aria-pressed`) reloads with `all=1` and the heading reads "All running agents"; because `all=1` carries no selector (its items all have `match: null`), the scoped list is fetched alongside and its matches are carried over, so lane and program agents still come first. Rows follow the Recent row: title and a muted monospace subline (`cwd_relative`, or "outside Shared") on the left; pills on the right on one line ("escaped" warning when `unsafe_chars`, agent kind Claude/OMP, status working/idle/blocked/done). Every string is set with `textContent`; escaped values are shown as the service escaped them. The copy says: "These are the agents' real sessions on Hoster, outside any sandbox. What you type goes straight to the agent." A connect tab's drawer heading reads "Hoster" (not "Sandbox") and its meta says "Real session on Hoster, no sandbox. Typing goes to the agent." With connect off the section is one muted line: "Connecting to running agents is off on this Board."
+In the popover, under the start form or the live section: "Agents on Hoster", loaded from `GET /api/agents/active?<selector>`, lane matches first, then program matches (stable within each). "Show all" (`aria-pressed`) reloads with `all=1` and the heading reads "All agents on Hoster"; because `all=1` carries no selector (its items all have `match: null`), the scoped list is fetched alongside and its matches are carried over, so lane and program agents still come first. Rows follow the Recent row: title and a muted monospace subline (`cwd_relative`, or "outside Shared") on the left; pills on the right on one line ("escaped" warning when `unsafe_chars`, agent kind Claude/OMP, status working/idle/blocked/done). Every string is set with `textContent`; escaped values are shown as the service escaped them. The copy says: "These are the agents' real sessions on Hoster, outside any sandbox. What you type goes straight to the agent." A connect tab's drawer heading reads "Hoster" (not "Sandbox") and its meta says "Real session on Hoster, no sandbox. Typing goes to the agent." With connect off the section is one muted line: "Connecting to running agents is off on this Board."
 
 ## Follow-up 2: Hoster's skills and end-to-end validation (backend and prompt only)
 
@@ -220,7 +220,7 @@ The full `npm test` was not run (about 40 files on a loaded box); the files abov
 
 Synthetic fixture data, 1280x900, checked by eye in light and dark (nothing cut off, no wrapped pills):
 
-- `docs/integrations/report-agent-ui-popover-{light,dark}.png`: the popover with the connect list.
+- `docs/integrations/report-agent-ui-popover-{light,dark}.png`: the popover with the connect list and the **+ Spawn** button.
 - `docs/integrations/report-agent-ui-settings-{light,dark}.png`: the Terminal card with the Agent section (custom model).
 - `docs/integrations/report-agent-ui-drawer-tabs-{light,dark}.png`: the drawer on the Agent tab, Working, the refused paste note.
 - `docs/integrations/report-agent-ui-convert-menu-{light,dark}.png`: Convert buttons in the side-by-side preview and the menu.
@@ -229,9 +229,18 @@ Synthetic fixture data, 1280x900, checked by eye in light and dark (nothing cut 
 - `docs/integrations/report-agent-ui-disabled-nologin-light.png`: the disabled button with its reason (no login, connect off).
 - `docs/integrations/report-agent-ui-login-field-{light,dark}.png`: the Sandbox login row with the field (follow-up).
 - `docs/integrations/report-agent-ui-login-saved-{light,dark}.png`: the row after Save, with Remove and Replace.
-- `docs/integrations/report-agent-ui-popover-outside-packet-{light,dark}.png`: the popover on a report outside a finding packet (running agents only).
+- `docs/integrations/report-agent-ui-popover-outside-packet-{light,dark}.png`: the popover on a report outside a finding packet (running agents only; the spawn line points to the Agents page).
+- `docs/integrations/report-agent-ui-agents-page-{light,dark}.png`: the Agents page with **Spawn agent** in the Agents on Hoster panel.
+- `docs/integrations/report-agent-ui-popover-spawn-{light,dark}.png`: the report popover with the Herdr spawn form open (No sandbox, opens in the report's folder).
+- `docs/integrations/report-agent-ui-agents-page-spawn-{light,dark}.png`: the Agents page with the "Spawn a Herdr agent" card open (No sandbox, lane picker, first prompt).
 
 Regenerate: `REPORT_AGENT_SCREENSHOT_DIR=$PWD/docs/integrations node --test --test-concurrency=1 static/tests/report-agent.synthetic.test.cjs`.
+
+### Spawn a non-sandbox Herdr agent (2026-12-19)
+
+- **Report popover.** The "Agents on Hoster" header has a **+ Spawn** button (only when `GET /api/status` says `agent_spawn: true` and the report is inside a finding folder). It replaces the agents list with a small form: Agent kind (Claude, Codex, OMP, OpenCode), optional Name (Herdr's `[a-z][a-z0-9_-]{0,31}`) and optional first prompt (8 KiB, the drawer's unsafe-character check); the hint says "No sandbox · runs in this report's folder." Cancel returns to the list. Spawn sends `POST /api/agents/spawn {selector, kind, name?, prompt?}`; the service creates the workspace in the report's finding packet folder. On success the popover closes and the drawer opens the new agent's connect tab, or a warning toast says the agent started but the first prompt was not sent. When the client is not on localhost or the tailnet, one muted line says "Spawning agents is only allowed from localhost or Tailscale addresses."; outside a finding folder another says to use the Agents page to spawn in a lane. The form is scrolled into view when it opens and hides the writer card and list while open so it fits without scrolling.
+- **Agents page.** The "Agents on Hoster" panel gets the same **Spawn agent** button and an inline card (title "Spawn a Herdr agent" + a "No sandbox" badge): Lane (family / program / lane from the Board data), Agent kind, optional Name and optional first prompt; the service creates the workspace in that lane folder. The new agent appears in the list after the refresh; a hint says to open a report in the lane to connect. While the form is open the 5-second poll skips painting so the select and focus are not disturbed. A far client sees the muted line and no button.
+- **Tests.** `tests/test_terminal_connect.py` covers the spawn route (report folder, lane, auto name, prompt warning, duplicate name + workspace close on start failure, validation, IP allowlist: loopback, `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, mapped IPv4, refused public/LAN/malformed headers, and the disabled hub). `static/tests/report-agent.synthetic.test.cjs` has "spawn non-sandbox agents…" (popover + Agents page; Herdr argv, connect tab, list row) and "spawn is hidden when the client is not on localhost or the tailnet (farip)" (`tests/terminal_browser_fixture.py` mode `farip` sets `X-Forwarded-For: 203.0.113.9`). `tests/fake_herdr.py` now implements `workspace create`, `workspace close`, `agent start` and `agent prompt`.
 
 ## Known gaps
 

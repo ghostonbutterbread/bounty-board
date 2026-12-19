@@ -5,6 +5,7 @@ Tailscale-Serve-like front proxy, all on 127.0.0.1 with synthetic data.
 
 MODE is a comma list:
   tailnet    the front proxy adds Tailscale-User-Login (allowlisted)
+  farip      the front proxy adds X-Forwarded-For: 203.0.113.9 (a non-local, non-tailnet client)
   login      no identity header: the password page is needed
   strip      strip /terminal before forwarding (Serve may or may not)
   noterm     the Board runs without --terminal-url
@@ -103,6 +104,9 @@ def front_proxy(port, board_port, term_port, modes):
                     target = target[len('/terminal'):] or '/'
                 if 'tailnet' in modes:
                     keep += ['Tailscale-User-Login: ryu@example.test', 'Tailscale-User-Name: Ryu']
+                if 'farip' in modes:
+                    keep = [h for h in keep if h.split(':', 1)[0].strip().lower() != 'x-forwarded-for']
+                    keep.append('X-Forwarded-For: 203.0.113.9')
             else:
                 upstream_port = board_port
                 # Stands in for --tailnet-host: the Board sees its own authority.

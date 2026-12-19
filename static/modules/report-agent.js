@@ -37,6 +37,9 @@
   const LOGIN_HELP = "Run claude setup-token on Hoster and paste the token here. It is stored on Hoster only, readable by the Board's user.";
   const UNSAFE_TEXT = 'The text contains control or invisible characters. Remove them and try again.';
   const CONNECT_COPY = 'These are the agents\' real sessions on Hoster, outside any sandbox. What you type goes straight to the agent.';
+  const SPAWN_KINDS = ['claude', 'codex', 'omp', 'opencode'];
+  const SPAWN_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+  const SPAWN_PROMPT_MAX = 8 * 1024;
 
   let ctx = null, base = null, sel = null, selKey = '';
   let config = null, configError = null, configAt = 0, configLoading = null;
@@ -45,6 +48,7 @@
   let pop = null, popAnchor = null, convertMenu = null;
   const form = {format: null, text: '', cli: null, model: null, custom: '', effort: null, permissions: null, busy: false, error: '', saved: ''};
   const agentsView = {all: false, loading: false, enabled: null, items: [], error: '', author: null, key: ''};
+  const spawnView = {open: false, kind: 'claude', name: '', prompt: '', busy: false, error: ''};
   const update = {busy: false, message: '', tone: ''};   // Update Claude (shared by Settings and the popover)
   const resumeForm = {model: null, effort: null, permissions: null, busy: false, error: '', key: ''};   // saved conversation
   const OPEN_AGENT = 'bounty-board-open-agent:v1';   // one-shot: the Agents page asks to open this report's Agent tab
@@ -243,6 +247,7 @@
     closeConvert();
     popAnchor = anchor;
     form.error = '';
+    spawnView.open = false; spawnView.error = ''; spawnView.busy = false;
     const cfgCli = config?.selected?.cli, ready = c => c?.sandbox_ready && c.id;
     if (!form.cli || !config?.clis?.some(c => c.id === form.cli && c.sandbox_ready)) {
       form.cli = ready(config?.clis?.find(c => c.id === cfgCli)) || ready(config?.clis?.find(c => c.sandbox_ready)) || cfgCli || null;
@@ -797,7 +802,16 @@
     return agentsView.items.find(item => item.author_match === 'session') || agentsView.items.find(item => item.author_match === 'pane') || null;
   }
   function connectSection() {
-    return h('section', {className: 'ra-connect', dataset: {agentConnect: ''}, 'aria-label': 'Running agents on this program'});
+    return h('section', {className: 'ra-connect', dataset: {agentConnect: ''}, 'aria-label': 'Agents on Hoster'});
+  }
+  function spawnOff(kind, text) {
+    return h('p', {className: 'hint ra-off ra-spawn-off', dataset: {agentSpawnOff: kind}, text});
+  }
+  function revealSpawnForm(form) {
+    if (!pop || !form) return;
+    const pr = pop.getBoundingClientRect(), fr = form.getBoundingClientRect();
+    if (fr.bottom > pr.bottom - 8) pop.scrollTop += fr.bottom - pr.bottom + 8;
+    else if (fr.top < pr.top + 8) pop.scrollTop -= pr.top + 8 - fr.top;
   }
   function paintConnect() {
     const host = pop?.querySelector('[data-agent-connect]');
@@ -807,11 +821,19 @@
       host.replaceChildren(h('p', {className: 'hint ra-off', dataset: {agentConnectOff: ''}, text: 'Connecting to running agents is off on this Board.'}));
       return;
     }
+    const mountBlocked = BT()?.mount?.()?.ok === false;
+    const canSpawn = status?.agent_spawn === true && !mountBlocked;
+    const spawnOpen = spawnView.open && canSpawn;
     const showAll = h('button', {type: 'button', className: 'button sm ghost ra-showall', dataset: {agentAction: 'show-all'}, 'aria-pressed': String(agentsView.all),
       title: agentsView.all ? 'Show only agents in this program' : 'Show every agent on Hoster',
       onclick: () => { agentsView.all = !agentsView.all; loadAgents(); }}, agentsView.all ? 'This program' : 'Show all');
     const refresh = h('button', {type: 'button', className: 'button sm ghost icon-only', dataset: {agentAction: 'refresh'}, 'aria-label': 'Refresh the list', title: 'Refresh the list', onclick: () => loadAgents()}, icon('refresh'));
-    const head = h('div', {className: 'ra-connect-head'}, h('h3', {text: agentsView.all ? 'All running agents' : 'Running agents on this program'}), h('span', {className: 'ra-connect-tools'}, refresh, showAll));
+    const spawnBtn = canSpawn ? h('button', {type: 'button', className: 'button sm ghost', dataset: {agentAction: 'spawn-open'},
+      title: 'Spawn a new Herdr agent on Hoster in this report\'s folder (no sandbox)',
+      onclick: () => { spawnView.open = true; spawnView.error = ''; paintConnect(); pop?.querySelector('[data-agent-spawn-form] select')?.focus({preventScroll: true}); }},
+      icon('plus'), ' Spawn') : null;
+    const tools = spawnOpen ? null : h('span', {className: 'ra-connect-tools'}, spawnBtn, refresh, showAll);
+    const head = h('div', {className: 'ra-connect-head'}, h('h3', {text: agentsView.all ? 'All agents on Hoster' : 'Agents on Hoster'}), tools);
     const body = [];
     const writer = writerItem();
     const rest = agentsView.items.filter(item => item !== writer);
@@ -819,8 +841,86 @@
     else if (agentsView.error) body.push(h('p', {className: 'hint ra-error', text: agentsView.error}));
     else if (!rest.length) body.push(h('p', {className: 'hint', text: writer ? 'No other agents are running in this program.' : agentsView.all ? 'No agents are running on Hoster.' : 'No agents are running in this program. Show all lists every agent.'}));
     else body.push(h('ul', {className: 'ra-agents', dataset: {agentList: ''}}, rest.map(agentRow)));
-    host.replaceChildren(...writerBlock(writer), head, h('p', {className: 'hint ra-copy', text: CONNECT_COPY}), ...body);
+    const copy = h('p', {className: 'hint ra-copy', text: CONNECT_COPY});
+    if (spawnOpen) {
+      const form = spawnForm();
+      host.replaceChildren(head, copy, form);
+      if (popAnchor) position(pop, popAnchor);
+      revealSpawnForm(form);
+      return;
+    }
+    const parts = [...writerBlock(writer), head, copy, ...body];
+    if (status?.agent_spawn === true && mountBlocked)
+      parts.push(spawnOff('outside-packet', 'Spawning here needs a report inside a finding folder. Use the Agents page to spawn in a lane.'));
+    else if (status?.agent_connect === true && status.agent_spawn === false)
+      parts.push(spawnOff('client-ip', 'Spawning agents is only allowed from localhost or Tailscale addresses.'));
+    host.replaceChildren(...parts);
     if (popAnchor) position(pop, popAnchor);
+  }
+  function spawnForm() {
+    const kind = spawnView.kind || 'claude';
+    const kindSelect = h('select', {name: 'spawn-kind', className: 'ra-select', 'aria-label': 'Agent kind',
+      onchange: event => { spawnView.kind = event.target.value; refresh(); }},
+      SPAWN_KINDS.map(id => h('option', {value: id, selected: id === kind}, KIND_LABEL[id] || id)));
+    const nameInput = h('input', {type: 'text', name: 'spawn-name', value: spawnView.name, maxlength: '32', placeholder: 'Name (optional, auto)',
+      autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Agent name',
+      oninput: event => { spawnView.name = event.target.value; refresh(); }});
+    const promptArea = h('textarea', {name: 'spawn-prompt', className: 'ra-ask', rows: 2, placeholder: 'First prompt (optional)',
+      'aria-label': 'First prompt', oninput: event => { spawnView.prompt = event.target.value; refresh(); }});
+    promptArea.value = spawnView.prompt;
+    const hint = h('p', {className: 'hint ra-hint', dataset: {agentSpawnHint: ''}, role: 'status'});
+    const spawnBtn = h('button', {type: 'button', className: 'button primary sm', dataset: {agentAction: 'spawn'}, onclick: () => doSpawn()},
+      icon('play'), ' Spawn');
+    const cancel = h('button', {type: 'button', className: 'button sm ghost', dataset: {agentAction: 'spawn-cancel'},
+      onclick: () => { spawnView.open = false; spawnView.error = ''; paintConnect(); pop?.querySelector('[data-agent-action="spawn-open"]')?.focus({preventScroll: true}); }}, 'Cancel');
+    const form = h('div', {className: 'ra-form ra-spawn-form', role: 'form', 'aria-label': 'Spawn a Herdr agent on Hoster', dataset: {agentSpawnForm: ''}},
+      h('div', {className: 'ra-models'},
+        h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Agent'}), kindSelect),
+        h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Name (optional)'}), nameInput)),
+      h('label', {className: 'ra-field ra-spawn-prompt'}, h('span', {className: 'ra-field-label', text: 'First prompt (optional)'}), promptArea),
+      hint,
+      h('div', {className: 'ra-actions'}, h('span', {className: 'ra-where hint', text: 'No sandbox · runs in this report\'s folder.'}), cancel, spawnBtn));
+    function problem() {
+      const name = spawnView.name.trim();
+      if (name && !SPAWN_NAME_RE.test(name)) return {bad: true, text: 'A name is 1-32 lowercase letters, digits, dashes or underscores, starting with a letter.'};
+      const prompt = spawnView.prompt.replace(/\r\n?/g, '\n');
+      if (prompt.trim()) {
+        if (unsafe(prompt)) return {bad: true, text: UNSAFE_TEXT};
+        if (bytes(prompt) > SPAWN_PROMPT_MAX) return {bad: true, text: 'The first prompt is too long (8 KiB at most).'};
+      }
+      return {bad: false, text: ''};
+    }
+    function refresh() {
+      const p = problem();
+      hint.textContent = spawnView.error || p.text;
+      hint.dataset.tone = spawnView.error || p.bad ? 'warn' : '';
+      spawnBtn.disabled = spawnView.busy || p.bad;
+      spawnBtn.lastChild.textContent = spawnView.busy ? ' Spawning' : ' Spawn';
+    }
+    async function doSpawn() {
+      if (spawnView.busy || problem().bad) return;
+      spawnView.busy = true; spawnView.error = ''; refresh();
+      const body = {selector: sel, kind: SPAWN_KINDS.includes(spawnView.kind) ? spawnView.kind : 'claude'};
+      const name = spawnView.name.trim();
+      if (name) body.name = name;
+      const prompt = spawnView.prompt.replace(/\r\n?/g, '\n');
+      if (prompt.trim()) body.prompt = prompt;
+      try {
+        const result = await api('api/agents/spawn', body);
+        spawnView.open = false; spawnView.busy = false; spawnView.error = '';
+        spawnView.name = ''; spawnView.prompt = ''; spawnView.kind = 'claude';
+        if (result.warning) window.BoardUI?.toast?.(result.warning, 'warning', {timeout: 8000});
+        else window.BoardUI?.toast?.(`Agent spawned: ${result.name}.`, 'success', {timeout: 3500});
+        const item = result.agent;
+        if (item && item.pane_id && item.terminal_id && item.session_ref) { openConnect(item); return; }
+        loadAgents();
+      } catch (error) {
+        spawnView.busy = false; spawnView.error = error.message || 'The agent could not be spawned.';
+        refresh();
+      }
+    }
+    refresh();
+    return form;
   }
   // "Wrote this report": the agent BBH recorded when it added the finding to the ledger.
   function writerBlock(writer) {
@@ -1232,6 +1332,7 @@
         sel = next; selKey = key;
         session = {state: 'none'}; sessionSig = ''; agentTab = null;
         agentsView.all = false; agentsView.items = []; agentsView.enabled = null;
+        spawnView.open = false; spawnView.name = ''; spawnView.prompt = ''; spawnView.error = ''; spawnView.busy = false;
         form.format = null; form.text = ''; form.error = ''; form.cli = null;   // each report starts from the saved default
         closePopover(); closeConvert();
         agentsView.author = null; agentsView.key = '';

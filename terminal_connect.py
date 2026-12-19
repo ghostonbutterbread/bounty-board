@@ -36,6 +36,7 @@ against Herdr exactly as for any other row.
 import json
 import os
 import re
+import secrets
 import signal
 import subprocess
 import threading
@@ -59,6 +60,13 @@ AUTHOR_KEYS = ('cli', 'id', 'herdr_session', 'pane_id', 'recorded_at')
 CLI_NAME_RE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 TEXT_LIMIT = 300
 LABEL_MAX = 80
+SPAWN_KINDS = ('claude', 'codex', 'omp', 'opencode')
+SPAWN_NAME_RE = re.compile(r'[a-z][a-z0-9_-]{0,31}')
+SPAWN_PROMPT_MAX = 8 * 1024
+SPAWN_UNSAFE = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u2028\u2029]')
+WORKSPACE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}')
+CREATE_TIMEOUT = 30
+START_TIMEOUT = 45
 # Same sets as recon_intel (UNSAFE_CHARS for the flag, DISPLAY_ESCAPE for display).
 UNSAFE_CHARS = re.compile('[\x00-\x1f\x7f-\x9f­؜​-‏‪-‮⁠-⁩  ﻿]')
 DISPLAY_ESCAPE = re.compile('[\x00-\x1f\x7f-\x9f­؜​‎‏‪-‮⁠-⁩  ﻿]')
@@ -120,6 +128,81 @@ class Herdr:
 
     def attach_argv(self, pane):
         return [self.binary, '--session', self.session, 'agent', 'attach', pane]  # never --takeover
+
+    def _call(self, args, timeout):
+        """One Herdr CLI request: (result, None) on success, (None, error_code) when Herdr reports an error."""
+        try:
+            result = subprocess.run([self.binary, '--session', self.session, *args], capture_output=True,
+                                    timeout=timeout, env=self.env, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ConnectError(502, 'herdr_failed', 'Herdr did not answer. Is the Herdr server running?') from None
+        if result.returncode != 0:
+            code = 'herdr_failed'
+            try:
+                data = json.loads(result.stderr.decode('utf-8'))
+                error = data.get('error') if isinstance(data, dict) else None
+                if isinstance(error, dict) and isinstance(error.get('code'), str):
+                    code = error['code']
+            except (ValueError, UnicodeError):
+                pass
+            return None, code
+        if len(result.stdout) > LIST_MAX:
+            return None, 'herdr_failed'
+        try:
+            data = json.loads(result.stdout.decode('utf-8'))
+            out = data.get('result')
+        except (ValueError, UnicodeError, AttributeError):
+            return None, 'herdr_failed'
+        return (out, None) if isinstance(out, dict) else (None, 'herdr_failed')
+
+    def create_workspace(self, cwd, label):
+        """(workspace_id, pane_id) of a new unfocused workspace whose root pane is a shell."""
+        result, code = self._call(['workspace', 'create', '--cwd', cwd, '--label', label, '--no-focus'], CREATE_TIMEOUT)
+        if code is not None:
+            raise ConnectError(502, 'spawn_failed', 'Herdr could not create a workspace for the agent.')
+        workspace, pane = result.get('workspace'), result.get('root_pane')
+        workspace_id = workspace.get('workspace_id') if isinstance(workspace, dict) else None
+        pane_id = pane.get('pane_id') if isinstance(pane, dict) else None
+        if not (isinstance(workspace_id, str) and WORKSPACE_RE.fullmatch(workspace_id)
+                and isinstance(pane_id, str) and PANE_RE.fullmatch(pane_id)):
+            raise ConnectError(502, 'herdr_failed', 'Herdr returned something unexpected.')
+        return workspace_id, pane_id
+
+    def close_workspace(self, workspace_id):
+        """Best effort: remove a workspace this service created when the agent could not start."""
+        if not isinstance(workspace_id, str) or not WORKSPACE_RE.fullmatch(workspace_id):
+            return
+        try:
+            self._call(['workspace', 'close', workspace_id], LIST_TIMEOUT)
+        except ConnectError:
+            pass
+
+    def start_agent(self, name, kind, pane_id):
+        """Start a supported interactive agent in the new workspace's shell pane; returns Herdr's AgentInfo."""
+        result, code = self._call(['agent', 'start', name, '--kind', kind, '--pane', pane_id], START_TIMEOUT)
+        if code is not None:
+            if code == 'agent_name_taken':
+                raise ConnectError(409, 'agent_name_taken', f'An agent named "{name}" is already running. Pick another name.')
+            if code == 'invalid_agent_name':
+                raise ConnectError(400, 'bad_name', 'That agent name is invalid.')
+            if code == 'unsupported_agent_kind':
+                raise ConnectError(400, 'bad_kind', 'Herdr does not support that agent kind.')
+            raise ConnectError(502, 'spawn_failed', 'Herdr could not start the agent in the new workspace.')
+        agent = result.get('agent')
+        if not isinstance(agent, dict) or not isinstance(agent.get('pane_id'), str) or not isinstance(agent.get('terminal_id'), str):
+            raise ConnectError(502, 'herdr_failed', 'Herdr returned something unexpected.')
+        return agent
+
+    def prompt_agent(self, name, text):
+        """Submit the first prompt after a successful start (does not wait for the turn to settle)."""
+        result, code = self._call(['agent', 'prompt', name, text], LIST_TIMEOUT)
+        if code is not None:
+            if code == 'agent_blocked':
+                raise ConnectError(409, 'agent_blocked', 'The agent is waiting at a prompt; open it and answer there first.')
+            if code == 'agent_not_found':
+                raise ConnectError(404, 'agent_gone', 'The agent is no longer running.')
+            raise ConnectError(502, 'prompt_failed', 'Herdr could not send the first prompt.')
+        return result
 
 
 def session_ref(agent):
@@ -240,12 +323,91 @@ class ConnectHub:
         return {'terminal_id': terminal_id, 'name': name}
 
     def handle_post(self, path, body):
-        if path != '/api/agents/label':
-            return None
         try:
-            return 200, self.set_label(body)
+            if path == '/api/agents/spawn':
+                return 200, self.spawn(body)
+            if path == '/api/agents/label':
+                return 200, self.set_label(body)
         except ConnectError as error:
             return error.status, error.payload()
+        return None
+
+    def _spawn_location(self, body):
+        """(cwd, lane): a report's finding packet folder, or a lane folder inside --root."""
+        if 'selector' in body:
+            try:
+                sel = sb.clean_selector(body['selector'])
+                mount = sb.resolve_mount(self.root, sel)
+            except sb.SandboxError as error:
+                status = {'bad_selector': 400, 'report_not_found': 404, 'not_in_packet': 409, 'unsafe_folder': 409}.get(error.code, 500)
+                raise ConnectError(status, error.code, error.message) from None
+            if not mount.still_valid():
+                raise ConnectError(409, 'report_gone', 'The report folder moved or changed. Refresh and try again.')
+            lane = os.path.join(self.root, sel['family'], sel['program'], sel['lane'])
+            return mount.path, lane
+        lane = body.get('lane')
+        if (not isinstance(lane, dict) or set(lane) != {'family', 'program', 'lane'}
+                or any(not isinstance(lane.get(k), str) for k in ('family', 'program', 'lane'))):
+            raise ConnectError(400, 'bad_lane', 'Send lane as {family, program, lane}.')
+        family, program, lane_name = lane['family'], lane['program'], lane['lane']
+        for value in (family, program, lane_name):
+            if not value or len(value) > 200 or value in ('.', '..') or '/' in value or '\\' in value or '\0' in value:
+                raise ConnectError(400, 'bad_lane', 'That lane name is invalid.')
+        try:
+            fd = ra.open_lane(self.root, family, program, lane_name)
+        except OSError:
+            raise ConnectError(404, 'lane_not_found', 'That lane folder was not found.') from None
+        os.close(fd)
+        path = os.path.join(self.root, family, program, lane_name)
+        return path, path
+
+    def spawn(self, body):
+        """POST /api/agents/spawn: create a Herdr workspace in a report's finding folder or a lane folder and
+        start an agent there (no sandbox). terminal_service enforces the client IP allowlist before this runs."""
+        if not self.enabled:
+            raise ConnectError(409, 'agent_connect_disabled', 'Agent connect is off (start the terminal service with --agent-connect).')
+        if self.herdr is None:
+            raise ConnectError(502, 'herdr_failed', 'Herdr is not configured on this service.')
+        allowed = {'selector', 'lane', 'kind', 'name', 'prompt'}
+        if (not isinstance(body, dict) or set(body) - allowed or 'kind' not in body
+                or ('selector' in body) == ('lane' in body)):
+            raise ConnectError(400, 'bad_request', 'Send kind and either selector or lane (name and prompt are optional).')
+        kind = body['kind']
+        if not isinstance(kind, str) or kind not in SPAWN_KINDS:
+            raise ConnectError(400, 'bad_kind', 'Pick claude, codex, omp or opencode.')
+        name = body.get('name')
+        if name is None:
+            name = f'board-{kind}-{secrets.token_hex(3)}'
+        elif not isinstance(name, str) or not SPAWN_NAME_RE.fullmatch(name):
+            raise ConnectError(400, 'bad_name', 'A name is 1-32 lowercase letters, digits, dashes or underscores, starting with a letter.')
+        prompt = body.get('prompt')
+        if prompt is not None:
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise ConnectError(400, 'bad_prompt', 'The first prompt is empty.')
+            try:
+                encoded = prompt.encode('utf-8')
+            except UnicodeError:
+                raise ConnectError(400, 'bad_prompt', 'The first prompt is not valid text.') from None
+            if len(encoded) > SPAWN_PROMPT_MAX:
+                raise ConnectError(400, 'bad_prompt', 'The first prompt is longer than 8 KiB.')
+            if SPAWN_UNSAFE.search(prompt):
+                raise ConnectError(400, 'unsafe_chars', 'The first prompt contains control or invisible characters.')
+        folder, lane = self._spawn_location(body)
+        workspace_id, pane_id = self.herdr.create_workspace(folder, name)
+        try:
+            started = self.herdr.start_agent(name, kind, pane_id)
+        except BaseException:
+            self.herdr.close_workspace(workspace_id)
+            raise
+        prompted, warning = False, None
+        if prompt is not None:
+            try:
+                self.herdr.prompt_agent(name, prompt)
+                prompted = True
+            except ConnectError as error:
+                warning = f'The agent started, but the first prompt was not sent: {error.message}'
+        item = self._row(started, lane=lane) or self._row(started)
+        return {'agent': item, 'name': name, 'workspace_id': workspace_id, 'prompted': prompted, 'warning': warning}
 
     # -- listing -----------------------------------------------------------------------
     def _relative(self, path):
@@ -266,34 +428,36 @@ class ConnectHub:
             return 'pane'
         return None
 
+    def _row(self, agent, lane=None, program=None, author=None):
+        """One public agent item (same shape everywhere), or None when it is outside ``lane``."""
+        cwd = _str(agent.get('foreground_cwd')) or _str(agent.get('cwd'))
+        real = os.path.realpath(cwd) if cwd and os.path.isabs(cwd) and '\0' not in cwd else None
+        match = None
+        wrote = self.author_match(agent, author)
+        if wrote:
+            match = 'author'
+        elif real is not None and lane is not None and inside(real, lane):
+            match = 'lane'
+        elif real is not None and program is not None and inside(real, program):
+            match = 'program'
+        if lane is not None and match is None:
+            return None
+        raw = [_str(agent.get('pane_id')), _str(agent.get('terminal_id')), session_ref(agent), _str(agent.get('agent')),
+               _str(agent.get('agent_status')), cwd, _str(agent.get('terminal_title_stripped')) or _str(agent.get('terminal_title'))]
+        seq = agent.get('state_change_seq')
+        relative = self._relative(real) if real is not None else None
+        return {
+            'pane_id': escape(raw[0]), 'terminal_id': escape(raw[1]), 'session_ref': escape(raw[2]),
+            'agent': escape(raw[3]), 'status': escape(raw[4]),
+            'cwd_relative': escape(relative) if relative is not None else None,
+            'title': escape(raw[6]), 'state_change_seq': seq if type(seq) is int else None, 'match': match,
+            'author_match': wrote, 'label': self.labels.get(raw[1] or '', ''),
+            'unsafe_chars': unsafe(*raw),
+            'connected': (raw[0], raw[1], raw[2]) in {(s.pane, s.terminal_id, s.ref) for s in self._live()},
+        }
+
     def items(self, lane=None, program=None, author=None):
-        agents = self.herdr.list_agents()
-        out = []
-        for agent in agents:
-            cwd = _str(agent.get('foreground_cwd')) or _str(agent.get('cwd'))
-            real = os.path.realpath(cwd) if cwd and os.path.isabs(cwd) and '\0' not in cwd else None
-            match = None
-            wrote = self.author_match(agent, author)
-            if wrote:
-                match = 'author'
-            elif real is not None and lane is not None and inside(real, lane):
-                match = 'lane'
-            elif real is not None and program is not None and inside(real, program):
-                match = 'program'
-            if lane is not None and match is None:
-                continue
-            raw = [_str(agent.get('pane_id')), _str(agent.get('terminal_id')), session_ref(agent), _str(agent.get('agent')),
-                   _str(agent.get('agent_status')), cwd, _str(agent.get('terminal_title_stripped')) or _str(agent.get('terminal_title'))]
-            seq = agent.get('state_change_seq')
-            out.append({
-                'pane_id': escape(raw[0]), 'terminal_id': escape(raw[1]), 'session_ref': escape(raw[2]),
-                'agent': escape(raw[3]), 'status': escape(raw[4]),
-                'cwd_relative': escape(self._relative(real)) if real is not None and self._relative(real) is not None else None,
-                'title': escape(raw[6]), 'state_change_seq': seq if type(seq) is int else None, 'match': match,
-                'author_match': wrote, 'label': self.labels.get(raw[1] or '', ''),
-                'unsafe_chars': unsafe(*raw),
-                'connected': (raw[0], raw[1], raw[2]) in {(s.pane, s.terminal_id, s.ref) for s in self._live()},
-            })
+        out = [row for row in (self._row(agent, lane, program, author) for agent in self.herdr.list_agents()) if row is not None]
         # The writer first (an exact session before a pane hint), then by status and recency.
         rank = {'session': 0, 'pane': 1}
         out.sort(key=lambda item: (rank.get(item['author_match'], 2), STATUS_ORDER.get(item['status'], 4),

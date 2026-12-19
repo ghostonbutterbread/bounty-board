@@ -20,3 +20,17 @@ a.ag-sub:hover{color:var(--accent-text)}
 .ag-actions a.button{text-decoration:none}
 .ag-row[data-ag-state="stopped"] .ag-title,.ag-row[data-ag-state="exited"] .ag-title{color:var(--text-2)}
 @media (max-width:900px){.ag-row{grid-template-columns:1fr}.ag-actions{justify-content:flex-start}}
+/* Spawn a non-sandbox Herdr agent in a lane. */
+.ag-spawn{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-2);margin-top:var(--space-3);padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2)}
+.ag-spawn-head{display:flex;align-items:center;gap:var(--space-2);flex:1 1 100%}
+.ag-spawn-title{font-size:var(--text-sm);font-weight:650}
+.ag-field{display:flex;flex-direction:column;gap:3px;flex:1 1 220px;min-width:150px}
+.ag-field-small{flex:1 1 140px}
+.ag-field-wide{flex:1 1 100%}
+.ag-field-label{font-size:var(--text-xs);font-weight:600;color:var(--text-3)}
+.ag-field select,.ag-field input,.ag-field textarea{width:100%;min-width:0;box-sizing:border-box}
+.ag-field textarea{min-height:48px;resize:vertical}
+.ag-spawn>p.hint{margin:0;flex:1 1 100%}
+.ag-spawn>p.hint[data-tone="warn"]{color:var(--warning)}
+.ag-spawn-actions{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-2);flex:1 1 100%}
+.ag-spawn-actions .hint{margin-right:auto}
