@@ -159,10 +159,7 @@ class PtyFanout:
             master = self.master if self.running else None
         if master is None:
             return
-        try:
-            os.write(master, data)
-        except OSError:
-            pass
+        sb.write_all(master, data)
 
     def resize(self, cols, rows):
         with self.lock:

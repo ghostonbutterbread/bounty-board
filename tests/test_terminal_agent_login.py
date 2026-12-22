@@ -223,8 +223,12 @@ class LoginServiceTests(unittest.TestCase):
                                            'saved_at': None, 'editable': True})
         status, payload = self.login('  ' + SENTINEL_A + '\n')   # stripped
         self.assertEqual(status, 200)
-        self.assertEqual(set(payload), {'login'})
+        self.assertEqual(set(payload), {'login', 'logins'})
         self.assertEqual(set(payload['login']), {'ready', 'reason', 'message', 'saved_at', 'editable'})
+        self.assertEqual(set(payload['logins']), {'claude', 'codex', 'omp', 'opencode'})
+        for cli_id in ('codex', 'omp', 'opencode'):
+            self.assertEqual((payload['logins'][cli_id]['ready'], payload['logins'][cli_id]['reason'], payload['logins'][cli_id]['editable']),
+                             (False, 'missing', True))
         self.assertTrue(payload['login']['ready'])
         self.assertAlmostEqual(payload['login']['saved_at'], time.time(), delta=5)
         self.assertNotIn('sk-ant', json.dumps(payload))

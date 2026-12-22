@@ -130,16 +130,104 @@
     return configLoading;
   }
 
-  // Why the agent cannot start for this report ('' when it can).
-  function unavailable() {
+  const cliSpec = id => (config?.clis || []).find(c => c.id === id) || null;
+  const loginState = id => (config?.logins && config.logins[id]) || (id === 'claude' ? config?.login : null) || {ready: false, reason: 'missing', editable: false};
+  const loginReady = id => !!loginState(id).ready;
+  function loginMessage(id) {
+    if (id === 'claude') return 'No sandbox login on Hoster yet.';
+    return `No ${cliSpec(id)?.label || id} sandbox login on Hoster yet.`;
+  }
+  // Why the report agent feature itself cannot start here (before the CLI login check).
+  function baseUnavailable() {
     if (!base) return 'The sandbox terminal is not enabled on this Board.';
     if (configError) return configError.status === 401 ? 'Sign in to the terminal to use the agent.' : 'Terminal service unavailable.';
     if (!config) return 'Checking the agent...';
     if (!config.enabled) return 'The report agent is off on this Board.';
     const mount = BT()?.mount?.();
     if (mount?.ok === false) return mount.message || 'This report is not inside a finding folder.';
-    if (!config.login?.ready) return 'No sandbox login on Hoster yet.';
     return '';
+  }
+  // Why the agent cannot start for this report ('' when it can). A missing
+  // per-CLI login is reported separately so the UI can offer Log in right there.
+  function unavailable(cliId = config?.selected?.cli) {
+    const baseReason = baseUnavailable();
+    if (baseReason) return baseReason;
+    if (cliId && cliSpec(cliId)?.sandbox_ready && !loginReady(cliId)) return loginMessage(cliId);
+    return '';
+  }
+  function loginPrompt(cliId) {
+    const spec = cliSpec(cliId);
+    if (!spec || !spec.sandbox_ready || loginReady(cliId)) return null;
+    if (cliId === 'claude') {
+      return h('p', {className: 'hint ra-login-needed', dataset: {agentLoginNeeded: 'claude'}},
+        h('a', {className: 'link-button', href: '#/settings', dataset: {agentLoginSettings: 'claude'}, onclick: () => closePopover()},
+          'Claude Code needs a sandbox login on Hoster — Open Settings'));
+    }
+    return h('p', {className: 'hint ra-login-needed', dataset: {agentLoginNeeded: cliId}},
+      h('button', {type: 'button', className: 'link-button', dataset: {agentLoginOpen: cliId}, onclick: () => openLogin(cliId)},
+        `${spec.label} needs a sandbox login on Hoster — Log in`));
+  }
+  let loginDialog = null;
+  function openLogin(cliId) {
+    if (cliId === 'claude') { closePopover(); location.hash = '#/settings'; return; }
+    const spec = cliSpec(cliId);
+    if (!spec || !BT()?.connectTerminal) { window.BoardUI?.toast?.('The terminal service is not available for login.', 'warning', {timeout: 5000}); return; }
+    if (loginDialog) loginDialog.close();
+    const host = h('div', {className: 'ra-login-term', dataset: {agentLoginTerm: cliId}});
+    const status = h('p', {className: 'hint ra-login-status', dataset: {agentLoginStatus: ''}, role: 'status', 'aria-live': 'polite', text: 'Starting login…'});
+    const dialog = h('dialog', {className: 'ledger-dialog ra-login-dialog', dataset: {agentLoginDialog: cliId}},
+      h('div', {className: 'ra-login-head'}, h('h2', {text: `Log in to ${spec.label}`}),
+        h('button', {type: 'button', className: 'button sm ghost', dataset: {agentLoginClose: ''}, onclick: () => dialog.close()}, 'Close')),
+      h('p', {className: 'hint', text: `Runs ${spec.label}'s normal login on Hoster in an isolated home. Finish it here; it is saved for sandbox agents.`}),
+      status, host);
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    let handle = null, finished = false, closed = false;
+    const notify = () => {
+      paintPopover(); paintButton();
+      updateListeners.forEach(fn => { try { fn(); } catch {} });
+      BT()?.refreshBlocks?.();
+    };
+    dialog.addEventListener('close', () => {
+      closed = true;
+      try { handle?.dispose(); } catch {}
+      dialog.remove();
+      if (loginDialog === dialog) loginDialog = null;
+    });
+    (async () => {
+      try {
+        handle = await BT().connectTerminal(host, wsUrl(`kind=login&cli=${encodeURIComponent(cliId)}`), {
+          open() { if (status.textContent === 'Starting login…') status.textContent = 'Complete the login in the terminal above. It ends when done.'; handle?.focus?.(); },
+          msg(message) {
+            if (closed) return;
+            if (message.type === 'error') { status.textContent = message.message || 'The login could not start.'; status.dataset.tone = 'warn'; }
+            else if (message.type === 'exit') {
+              if (message.code === 0 && !finished) {
+                finished = true; status.textContent = 'Login finished. Saving…';
+                setTimeout(async () => {
+                  let ready = false;
+                  for (let attempt = 0; attempt < 10 && !closed; attempt++) {
+                    await loadConfig(true);
+                    ready = loginReady(cliId);
+                    if (ready) break;
+                    await new Promise(resolve => setTimeout(resolve, 150));
+                  }
+                  if (closed) return;
+                  notify();
+                  status.textContent = ready ? 'Login saved on Hoster.' : 'Login ended without saved credentials.';
+                  status.dataset.tone = ready ? '' : 'warn';
+                }, 150);
+              } else if (message.code !== 0) { status.textContent = `Login ended (exit ${message.code}).`; status.dataset.tone = 'warn'; }
+            }
+          },
+          note(text) { if (!closed) { status.textContent = text; status.dataset.tone = 'warn'; } },
+          close() { if (!closed && !finished && status.textContent === 'Starting login…') { status.textContent = 'The login connection closed.'; status.dataset.tone = 'warn'; } },
+        });
+        if (closed) { try { handle.dispose(); } catch {} return; }
+        handle.focus?.();
+      } catch { if (!closed) { status.textContent = 'The login terminal could not open.'; status.dataset.tone = 'warn'; } }
+    })();
+    loginDialog = dialog;
   }
   // Agent connect needs no sandbox: it works for any report while the service flag is on.
   const connectAvailable = () => !!base && !configError && status?.agent_connect === true;
@@ -215,19 +303,27 @@
   function paintButton() {
     const button = document.querySelector('[data-agent-toggle]');
     if (!button) return;
-    const agentReason = unavailable();
-    // Disabled only when neither the report agent nor agent connect can be used here.
-    const reason = hasSession() || !agentReason || connectAvailable() ? '' : agentReason;
+    const baseReason = baseUnavailable();
+    const cli = config?.selected?.cli;
+    const loginNeeded = !baseReason && cli && cliSpec(cli)?.sandbox_ready && !loginReady(cli);
+    const agentReason = baseReason || (loginNeeded ? loginMessage(cli) : '');
+    // Disabled only for a feature blocker (never just a missing CLI login: the
+    // popover opens so Log in can be clicked right there).
+    const blocked = !hasSession() && !connectAvailable();
+    const reason = blocked && baseReason ? baseReason : '';
+    const visibleReason = reason || (blocked && loginNeeded ? agentReason : '');
     const loading = !configError && !config && !!base;
     button.disabled = !!reason;
     const writer = writerItem();
     button.title = reason || (hasSession() ? `Agent: ${STATE_LABEL[session.state] || session.state}. Open the session.`
       : writer ? 'The agent that wrote this report is running. Open it from here.'
-      : agentReason ? `Running agents on Hoster. ${agentReason}` : 'Report agent: change the PoC format or ask a question');
+      : baseReason ? `Running agents on Hoster. ${baseReason}`
+      : loginNeeded ? `Report agent: ${agentReason}`
+      : 'Report agent: change the PoC format or ask a question');
     const dot = button.querySelector('[data-agent-writer-live]');
     if (dot) dot.hidden = !writer || hasSession();
     const reasonEl = document.querySelector('[data-agent-reason]');
-    if (reasonEl) { reasonEl.textContent = loading ? '' : reason; reasonEl.hidden = loading || !reason; }
+    if (reasonEl) { reasonEl.textContent = loading ? '' : visibleReason; reasonEl.hidden = loading || !visibleReason; }
     const stateEl = button.querySelector('[data-agent-state]');
     stateEl.hidden = !hasSession();
     stateEl.dataset.state = session.state;
@@ -313,9 +409,10 @@
       hasSession() ? statePill(session.state) : null);
     const parts = [head];
     if (hasSession()) parts.push(liveSection());
-    // Without a usable report agent (outside a finding folder, no login, feature off) the
+    // Without a usable report agent (outside a finding folder, feature off) the
     // popover offers only the running agents, with one muted line saying why.
-    const startReason = unavailable();
+    // A missing CLI login is handled inside startForm with a clickable Log in.
+    const startReason = baseUnavailable();
     if (!live && !startReason && session.stored) parts.push(savedSection());
     if (!live) parts.push(startReason ? h('p', {className: 'hint ra-start-off', dataset: {agentStartOff: ''}, text: startReason}) : startForm());
     parts.push(connectSection());
@@ -348,7 +445,8 @@
   }
 
   function startForm() {
-    const reason = unavailable();
+    const baseReason = baseUnavailable();
+    const loginNeeded = !baseReason && form.cli && cliSpec(form.cli)?.sandbox_ready && !loginReady(form.cli);
     const chips = h('div', {className: 'ra-chips', role: 'group', 'aria-label': 'Change PoC format'},
       FORMATS.map(([id, label]) => h('button', {type: 'button', className: 'ra-chip', dataset: {agentFormat: id}, 'aria-pressed': String(form.format === id),
         onclick: () => { form.format = form.format === id ? null : id; form.error = ''; syncChips(); paintHint(); }}, label)));
@@ -385,6 +483,7 @@
       h('div', {className: 'ra-actions'}, h('span', {className: 'ra-where hint', text: 'Runs in this report\'s sandbox.'}), start));
     function paintHint() {
       const problem = formProblem();
+      const reason = baseReason || (loginNeeded ? loginMessage(form.cli) : '');
       hint.textContent = form.error || reason || problem.text;
       hint.dataset.tone = form.error || reason || problem.bad ? 'warn' : '';
       start.disabled = !!reason || problem.bad || form.busy || !problem.ready;
@@ -421,8 +520,11 @@
     const cliSelect = h('select', {name: `${prefix}-cli`, className: 'ra-select', 'aria-label': 'CLI',
       onchange: event => { state.cli = event.target.value; const next = clis.find(c => c.id === state.cli); state.model = next?.default_model || 'default'; state.custom = '';
         state.effort = next?.default_effort ?? null; if (!(next?.permissions || ['ask']).includes(state.permissions)) state.permissions = 'ask'; onChange(); }},
-    clis.map(c => h('option', {value: c.id, disabled: !c.sandbox_ready, selected: c.id === state.cli},
-      c.sandbox_ready ? `${c.label}${c.available ? '' : ' (not found on Hoster)'}` : `${c.label} (${NEEDS_LOGIN})`)));
+    clis.map(c => {
+      const login = c.sandbox_ready && !loginReady(c.id);
+      return h('option', {value: c.id, disabled: !c.sandbox_ready, selected: c.id === state.cli},
+        c.sandbox_ready ? `${c.label}${login ? ` (${NEEDS_LOGIN})` : ''}${c.available ? '' : ' (not found on Hoster)'}` : `${c.label} (${NEEDS_LOGIN})`);
+    }));
     const cli = clis.find(c => c.id === state.cli);
     const models = cli?.models || ['default'];
     if (state.model && state.model !== '__custom' && !models.includes(state.model)) { state.custom = state.model; state.model = cli?.custom_models ? '__custom' : (cli?.default_model || 'default'); }
@@ -453,6 +555,8 @@
         oninput: event => { state.custom = event.target.value.trim(); event.target.setAttribute('aria-invalid', String(!!state.custom && !CUSTOM_RE.test(state.custom))); onChange(true); }});
       out.push(h('label', {className: 'ra-field ra-field-custom'}, h('span', {className: 'ra-field-label', text: 'Model id'}), input));
     }
+    const prompt = state.cli && !String(prefix).startsWith('set-') && loginPrompt(state.cli);
+    if (prompt) out.push(prompt);
     return out;
   }
 
@@ -565,12 +669,18 @@
   async function startFromForm() {
     const problem = formProblem();
     if (!problem.ready || problem.bad || form.busy) return;
+    const spec = cliSpec(form.cli);
+    if (spec?.sandbox_ready && !loginReady(form.cli)) { openLogin(form.cli); return; }
     const text = form.text.replace(/\r\n?/g, '\n');
     const task = !form.format ? {kind: 'ask', text} : text.trim() ? {kind: 'poc_format', format: form.format, note: text} : {kind: 'poc_format', format: form.format};
     form.busy = true; form.error = ''; paintPopover();
     const error = await start(task, runChoice(form.cli, effectiveModel(form), form.permissions, form.effort));
     form.busy = false;
-    if (error) { form.error = error; form.errorCode = lastErrorCode; paintPopover(); return; }
+    if (error) {
+      form.error = error; form.errorCode = lastErrorCode; paintPopover();
+      if (lastErrorCode === 'login_missing' && form.cli) openLogin(form.cli);
+      return;
+    }
     form.errorCode = '';
     form.text = ''; form.format = null; form.cli = null;   // the next start begins from the saved default again
     closePopover();
@@ -1136,7 +1246,7 @@
 
   // -- Settings: Agent section ------------------------------------------------------
   function renderSettings(host) {
-    const state = {cli: null, model: null, custom: '', effort: null, permissions: null, saving: false, message: '', tone: '', replacing: false, loginBusy: false, loginMsg: '', loginTone: ''};
+    const state = {cli: null, model: null, custom: '', effort: null, permissions: null, saving: false, message: '', tone: '', replacing: false, loginBusy: false, loginMsg: '', loginTone: '', loginMsgKey: null};
     let alive = true;
     const isDirty = model => state.cli !== config.selected?.cli || model !== config.selected?.model
       || (state.permissions || 'ask') !== (config.selected?.permissions || 'ask') || (state.effort ?? null) !== (config.selected?.effort ?? null);
@@ -1164,6 +1274,7 @@
         parts.push(h('p', {className: `hint ra-set-msg${state.tone ? ` ${state.tone}` : ''}`, dataset: {agentSettingsMsg: ''}, role: 'status', 'aria-live': 'polite',
           text: state.message || (model === null ? 'Custom model ids use lowercase letters, digits, dots and dashes.' : '')}));
         parts.push(...loginRow());
+        parts.push(...providerLoginRows());
         parts.push(h('div', {className: 'set-row ra-cleanup-row'},
           h('div', {className: 'set-text'}, h('span', {className: 'set-label', text: 'Report agents'}),
             h('p', {className: 'hint', text: 'Stop every report agent and clear every saved conversation.'})),
@@ -1181,6 +1292,10 @@
           h('p', {className: 'hint', text: 'Set by the --agent-connect service flag.'}))));
       host.replaceChildren(...parts);
     };
+    const loginLayout = (left, controls, note, dataset) => [
+      h('div', {className: 'set-row ra-login-row', dataset: dataset || {}},
+        h('div', {className: 'set-text'}, left), h('div', {className: 'set-controls ra-login-controls'}, controls)),
+      note];
     // "Sandbox login (Claude)": saved on Hoster through POST /api/agent/login. The token
     // lives only in the password field until Save, which clears it whatever happens.
     function loginRow() {
@@ -1189,10 +1304,7 @@
         text: login.ready ? 'Sandbox login ready' : 'No sandbox login on Hoster yet'});
       // Layout: label (and a short status line) left, pill and buttons right, like the other rows;
       // the explanation is one full-width line under the row.
-      const row = (left, controls, note) => [
-        h('div', {className: 'set-row ra-login-row', dataset: {agentLoginRow: ''}},
-          h('div', {className: 'set-text'}, left), h('div', {className: 'set-controls ra-login-controls'}, controls)),
-        note];
+      const row = (left, controls, note) => loginLayout(left, controls, note, {agentLoginRow: ''});
       if (!login.editable) {
         return [h('div', {className: 'ra-login', dataset: {agentLoginBlock: ''}}, ...row([h('span', {className: 'set-label', text: 'Sandbox login'})], [pill],
           h('p', {className: 'hint ra-login-note', dataset: login.ready ? {} : {agentLoginHint: ''},
@@ -1215,8 +1327,49 @@
           h('button', {type: 'button', className: 'button sm primary', dataset: {agentLoginAction: 'save'}, disabled: state.loginBusy, onclick: saveLogin}, state.loginBusy ? 'Saving' : 'Save')];
       }
       const problem = !login.ready && login.reason && login.reason !== 'missing' ? login.message : '';
+      const rowMsg = state.loginMsgKey === 'claude' ? state.loginMsg : '';
+      const rowTone = state.loginMsgKey === 'claude' ? state.loginTone : '';
       return [h('div', {className: 'ra-login', dataset: {agentLoginBlock: ''}}, ...row(left, controls, note),
-        h('p', {className: `hint ra-set-msg${state.loginTone ? ` ${state.loginTone}` : ''}`, dataset: {agentLoginMsg: ''}, role: 'status', 'aria-live': 'polite', text: state.loginMsg || problem || ''}))];
+        h('p', {className: `hint ra-set-msg${rowTone ? ` ${rowTone}` : ''}`, dataset: {agentLoginMsg: ''}, role: 'status', 'aria-live': 'polite', text: rowMsg || problem || ''}))];
+    }
+    function providerLoginRows() {
+      const out = [];
+      for (const spec of (config?.clis || []).filter(c => c.id !== 'claude' && c.sandbox_ready)) {
+        const login = loginState(spec.id);
+        const pill = h('span', {className: `badge ${login.ready ? 'success' : 'warning'}`, dataset: {agentProviderLogin: login.ready ? 'ready' : 'missing'},
+          text: login.ready ? 'Sandbox login ready' : 'Not logged in'});
+        const left = [h('span', {className: 'set-label', text: `Sandbox login (${spec.label})`})];
+        if (login.ready && login.saved_at) left.push(h('p', {className: 'hint', dataset: {agentProviderLoginSaved: spec.id}, text: `Saved ${ago(login.saved_at)}`}));
+        const controls = login.ready
+          ? [pill,
+             h('button', {type: 'button', className: 'button sm subtle', dataset: {agentProviderLogout: spec.id}, disabled: state.loginBusy, onclick: () => removeProviderLogin(spec)}, 'Remove'),
+             h('button', {type: 'button', className: 'button sm', dataset: {agentProviderLoginOpen: spec.id}, disabled: state.loginBusy, onclick: () => openLogin(spec.id)}, 'Replace')]
+          : [pill,
+             h('button', {type: 'button', className: 'button sm primary', dataset: {agentProviderLoginOpen: spec.id}, disabled: state.loginBusy, onclick: () => openLogin(spec.id)}, 'Log in')];
+        const note = h('p', {className: 'hint ra-login-note', dataset: {agentProviderLoginHelp: spec.id},
+          text: `Runs ${spec.label}'s login on Hoster; copied into each sandbox at start.`});
+        const rowMsg = state.loginMsgKey === spec.id ? state.loginMsg : '';
+        const rowTone = state.loginMsgKey === spec.id ? state.loginTone : '';
+        out.push(h('div', {className: 'ra-login', dataset: {agentProviderLoginBlock: spec.id}},
+          ...loginLayout(left, controls, note, {agentProviderLoginRow: spec.id}),
+          h('p', {className: `hint ra-set-msg${rowTone ? ` ${rowTone}` : ''}`, dataset: {agentProviderLoginMsg: spec.id}, role: 'status', 'aria-live': 'polite',
+            text: rowMsg || (login.ready ? '' : (login.reason === 'missing' ? '' : login.message || ''))})));
+      }
+      return out;
+    }
+    async function removeProviderLogin(spec) {
+      const ok = await confirmDialog({title: `Remove the ${spec.label} login?`, confirm: 'Remove login', id: `logout-${spec.id}`,
+        lines: [`${spec.label} agents cannot start in a sandbox until a new login is saved.`, 'Only the isolated login files on Hoster are deleted; your own CLI configuration is untouched.']});
+      if (!ok) return;
+      state.loginBusy = true; paint();
+      try {
+        const result = await api('api/agent/logout', {cli: spec.id});
+        config = {...config, login: result.login || config.login, logins: result.logins || config.logins}; configAt = Date.now();
+        state.loginMsg = `${spec.label} login removed.`; state.loginTone = '';
+      } catch (error) { state.loginMsg = `Not removed: ${error.message}`; state.loginTone = 'ra-error'; }
+      state.loginMsgKey = spec.id;
+      state.loginBusy = false;
+      paint(); paintButton(); BT()?.refreshBlocks?.();
     }
     // The token field (review U1). A formless <input type=password> that disappears after a fetch is
     // what Chrome's password manager offers to save (it ignores autocomplete=off there), so the field
@@ -1239,15 +1392,16 @@
       if (!input || state.loginBusy) return;
       let value = input.value.trim();
       input.value = '';
+      state.loginMsgKey = 'claude';
       if (!value) { state.loginMsg = 'Paste the token first.'; state.loginTone = 'ra-error'; paint(); return; }
       if (!SETUP_TOKEN_RE.test(value)) {
         value = '';
         state.loginMsg = 'That is not a Claude setup token. Run claude setup-token on Hoster and paste the whole token.'; state.loginTone = 'ra-error'; paint(); return;
       }
-      state.loginBusy = true; state.loginMsg = ''; paint();
+      state.loginBusy = true; state.loginMsg = ''; state.loginMsgKey = 'claude'; paint();
       try {
         const result = await api('api/agent/login', {cli: 'claude', token: value});
-        config = {...config, login: result.login}; configAt = Date.now();
+        config = {...config, login: result.login, logins: result.logins || config.logins}; configAt = Date.now();
         state.replacing = false; state.loginMsg = 'Saved on Hoster.'; state.loginTone = '';
       } catch (error) { state.loginMsg = `Not saved: ${error.message}`; state.loginTone = 'ra-error'; }
       value = '';
@@ -1261,9 +1415,10 @@
       state.loginBusy = true; paint();
       try {
         const result = await api('api/agent/logout', {cli: 'claude'});
-        config = {...config, login: result.login}; configAt = Date.now();
+        config = {...config, login: result.login, logins: result.logins || config.logins}; configAt = Date.now();
         state.loginMsg = 'Login removed.'; state.loginTone = '';
       } catch (error) { state.loginMsg = `Not removed: ${error.message}`; state.loginTone = 'ra-error'; }
+      state.loginMsgKey = 'claude';
       state.loginBusy = false;
       paint(); paintButton(); BT()?.refreshBlocks?.();
     }

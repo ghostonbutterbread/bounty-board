@@ -2,14 +2,13 @@
 
 Each entry has a label, the host binary (``--report-agent-cli ID=PATH``,
 resolved through symlinks on the host when a session starts), the model
-choices, and a sandbox adapter. Only Claude Code has an adapter in this phase:
-it talks to the model relay (``terminal_relay``), so the login never enters
-the container. The others are listed with ``sandbox_ready: false`` and reason
-``needs_sandbox_login``.
+choices, and a sandbox adapter. Claude Code talks to the model relay
+(``terminal_relay``), so its login never enters the container. Codex, OMP and
+OpenCode use their normal login files copied into the sandbox HOME at start
+(see ``terminal_agent_login.py``); their adapters do not use the relay.
 
-Adding Codex later is one ``CliSpec`` with an adapter (argv, env, HOME files)
-plus its relay rule (``terminal_relay.RelayRule``: methods, paths, upstream
-host, how the real credential is set).
+Add a provider by adding a ``CliSpec`` with an adapter (argv, env, HOME files)
+and a login command in ``terminal_agent_login.py``.
 """
 import json
 import os
@@ -216,6 +215,85 @@ class ClaudeAdapter:
         return files, links
 
 
+# The non-Claude adapters use the provider logins copied into the sandbox HOME;
+# they do not talk through the Claude model relay.
+DENY_RULE = terminal_relay.RelayRule(methods=set(), paths=set())
+
+
+class OmpAdapter:
+    """OMP (oh-my-pi) in a report sandbox, using its normal login files."""
+
+    rule = DENY_RULE
+
+    def argv(self, binary, model, permissions=DEFAULT_PERMISSIONS, effort=None, *, resume=False, prompt=INITIAL_PROMPT):
+        args = [binary]
+        if resume:
+            args.append('--continue')
+        if model and model != 'default':
+            args += ['--model', model]
+        if effort:
+            args += ['--thinking', effort]
+        args += ['--approval-mode', {'ask': 'always-ask', 'auto': 'write', 'bypass': 'yolo'}.get(permissions, 'always-ask')]
+        if prompt:
+            args.append(prompt)
+        return args
+
+    def env(self):
+        return {}
+
+    def home_files(self, skills, version=None, conversation=False):
+        return {}, {}
+
+
+class CodexAdapter:
+    """Codex in a report sandbox, using its normal login files."""
+
+    rule = DENY_RULE
+
+    def argv(self, binary, model, permissions=DEFAULT_PERMISSIONS, effort=None, *, resume=False, prompt=INITIAL_PROMPT):
+        args = [binary]
+        if model and model != 'default':
+            args += ['--model', model]
+        if permissions == 'bypass':
+            args += ['--dangerously-bypass-approvals-and-sandbox']
+        else:
+            # The container is already the sandbox; keep Codex's approval prompts.
+            args += ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request']
+        if resume:
+            args += ['resume', '--last']
+        if prompt:
+            args.append(prompt)
+        return args
+
+    def env(self):
+        return {}
+
+    def home_files(self, skills, version=None, conversation=False):
+        return {}, {}
+
+
+class OpenCodeAdapter:
+    """OpenCode in a report sandbox, using its normal login files."""
+
+    rule = DENY_RULE
+
+    def argv(self, binary, model, permissions=DEFAULT_PERMISSIONS, effort=None, *, resume=False, prompt=INITIAL_PROMPT):
+        args = [binary]
+        if resume:
+            args.append('--continue')
+        if permissions == 'bypass':
+            args.append('--auto')
+        if prompt:
+            args += ['--prompt', prompt]
+        return args
+
+    def env(self):
+        return {}
+
+    def home_files(self, skills, version=None, conversation=False):
+        return {}, {}
+
+
 class CliSpec:
     """``models``: ids, or (id, label) pairs shown in Settings and the popover. ``update_args``: the
     fixed arguments that update the CLI on Hoster (None: no update from the Board)."""
@@ -258,9 +336,11 @@ REGISTRY = {spec.id: spec for spec in (
     CliSpec('claude', 'Claude Code', CLAUDE_MODELS, default_model='claude-opus-5-5', custom_models=True,
             adapter=ClaudeAdapter(), permission_modes=PERMISSION_IDS, efforts=EFFORT_IDS, default_effort=DEFAULT_EFFORT,
             update_args=('update',)),
-    CliSpec('codex', 'Codex', ('default',), reason='needs_sandbox_login'),
-    CliSpec('omp', 'OMP', ('default',), reason='needs_sandbox_login'),
-    CliSpec('opencode', 'OpenCode', ('default',), reason='needs_sandbox_login'),
+    CliSpec('codex', 'Codex', ('default',), custom_models=True, adapter=CodexAdapter(),
+            permission_modes=('ask', 'bypass')),
+    CliSpec('omp', 'OMP', ('default',), custom_models=True, adapter=OmpAdapter(),
+            permission_modes=PERMISSION_IDS, efforts=EFFORT_IDS, default_effort=DEFAULT_EFFORT),
+    CliSpec('opencode', 'OpenCode', ('default',), adapter=OpenCodeAdapter(), permission_modes=('ask', 'bypass')),
 )}
 DEFAULT_CLI = 'claude'
 

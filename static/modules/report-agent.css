@@ -139,3 +139,12 @@
 .ra-spawn-form .ra-ask{min-height:56px}
 .ra-spawn-form .ra-where{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ra-spawn-off{margin:var(--space-2) 0 0}
+/* Per-CLI login prompt in the popover/Settings and the interactive login dialog. */
+.ra-login-needed{flex:1 0 100%;margin:var(--space-1) 0 0}
+.ra-login-needed .link-button{font-weight:600}
+.ra-login-dialog{width:min(820px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:var(--space-4) var(--space-5)}
+.ra-login-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);margin-bottom:var(--space-2)}
+.ra-login-head h2{margin:0}
+.ra-login-status{margin:var(--space-1) 0 var(--space-2);min-height:1.2em}
+.ra-login-status[data-tone="warn"]{color:var(--warning)}
+.ra-login-term{position:relative;height:320px;width:100%;box-sizing:border-box;padding:6px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2);overflow:hidden}

@@ -199,6 +199,17 @@ class ServiceTests(unittest.TestCase):
         a.close()
         b.close()
 
+    def test_large_pasted_input_reaches_the_shell(self):
+        sel = fx.selector(fx.THIRD)
+        client = self.ws(sel)
+        client.pump_until(lambda c: any(m['type'] == 'hello' for m in c.controls))
+        # One 80 KiB input message used to be silently ignored (64 KiB cap); a
+        # pasted block arrives whole and its command still runs.
+        pasted = '#' + 'x' * (80 * 1024) + '\necho BIG-INPUT-$((6*7))\r'
+        client.send_json({'t': 'in', 'd': pasted})
+        client.wait_output('BIG-INPUT-42')
+        client.close()
+
     def test_mount_endpoint_reports_the_folder_or_why_not(self):
         def mount(path):
             status, _, payload = self.request('GET', '/terminal/api/mount?' + urlencode(fx.selector(path)))

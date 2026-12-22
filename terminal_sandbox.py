@@ -37,6 +37,19 @@ from pathlib import Path
 import report_artifacts as ra
 
 SCROLLBACK_BYTES = 256 * 1024
+def write_all(fd, data):
+    """Write every byte to a PTY master; a large paste may need several writes."""
+    view = memoryview(data)
+    while view:
+        try:
+            written = os.write(fd, view)
+        except InterruptedError:
+            continue
+        except OSError:
+            return
+        if written <= 0:
+            return
+        view = view[written:]
 TRANSCRIPT_BYTES = 2 * 1024 * 1024
 EVIDENCE_BYTES = 1024 * 1024
 LABEL = 'org.bountyboard.terminal'
@@ -707,10 +720,7 @@ class Session:
                     self._spawn_shell()
                 return
             master = self.master
-        try:
-            os.write(master, data)
-        except OSError:
-            pass
+        write_all(master, data)
 
     def resize(self, cols, rows):
         with self.lock:

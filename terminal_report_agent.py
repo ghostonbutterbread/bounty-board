@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 
 import terminal_agent_cli as cli
+import terminal_agent_login as agent_login
 import terminal_ports
 import terminal_pty
 import terminal_relay
@@ -315,7 +316,13 @@ def home_archive(files, links, task_text):
     now = int(time.time())
     with tarfile.open(fileobj=out, mode='w', format=tarfile.PAX_FORMAT) as archive:
         dirs = {'.report-agent', '.claude'}  # ~/.claude/skills is one link to the skills tree
+        for name in [*files, *links]:
+            parts = name.split('/')[:-1]
+            for index in range(1, len(parts) + 1):
+                dirs.add('/'.join(parts[:index]))
         for name in sorted(dirs):
+            if not name or name.startswith('/') or '..' in name.split('/'):
+                continue
             info = tarfile.TarInfo(name)
             info.type, info.mode, info.mtime = tarfile.DIRTYPE, 0o700, now
             archive.addfile(info)
@@ -563,6 +570,9 @@ class ReportAgentHub:
         self.relay_paths = {}
         self.agent_root = Path(state_dir) / 'report-agent'
         self.store = ConversationStore(self.agent_root / 'conversations')
+        self.logins = agent_login.AgentLogins(self.agent_root / 'logins', enabled=self.enabled)
+        self.login_lock = threading.Lock()
+        self.login_sessions = {}
         # One generated tree of stripped skill copies for every sandbox (skills_tree).
         self.tree = None          # (digest, path, names) of the current tree
         self.tree_refused = None  # digest of a source set over the total cap (not retried until it changes)
@@ -570,12 +580,24 @@ class ReportAgentHub:
         self.tree_lock = threading.Lock()
         if self.enabled:
             self._prepare_agent_root()
+            self.logins.prepare()
             self.relay = terminal_relay.ModelRelay(self.token, upstream=relay_upstream, ssl_context=relay_ssl_context,
                                                    log=self.log, **(relay_limits or {}))
         self.lock = threading.Lock()
         self.update_lock = threading.Lock()
 
     def close(self):
+        with self.login_lock:
+            entries = list(self.login_sessions.values())
+            self.login_sessions.clear()
+        for entry in entries:
+            if entry.get('timer') is not None:
+                entry['timer'].cancel()
+            try:
+                if entry['pty'].running:
+                    entry['pty'].stop(grace=0.5)
+            except OSError:
+                pass
         if self.relay is not None:
             self.relay.close()
 
@@ -775,21 +797,35 @@ class ReportAgentHub:
                          'efforts': list(spec.efforts), 'default_effort': spec.default_effort,
                          'version': cli.binary_version(real), 'updatable': spec.update_args is not None and real is not None})
         cli_id, model = self.selected()
+        logins = {spec.id: self.login_state(spec.id) for spec in cli.REGISTRY.values()}
         return {'enabled': self.enabled, 'clis': clis,
                 'permission_modes': [{'id': mode, 'label': label} for mode, label in cli.PERMISSION_MODES],
                 'effort_levels': [{'id': level, 'label': label} for level, label in cli.EFFORT_LEVELS],
                 'selected': {'cli': cli_id, 'model': model, 'permissions': self.selected_permissions(cli_id),
                              'effort': self.selected_effort(cli_id)},
-                'login': self.login_state()}
+                'login': logins['claude'], 'logins': logins}
 
-    def login_state(self):
-        """{ready, reason, message, saved_at, editable}. Never the token or any part of it."""
+    def login_state(self, cli_id='claude'):
+        """{ready, reason, message, saved_at, editable}. Never a token or any part of it."""
+        if cli_id != 'claude':
+            if cli_id not in cli.REGISTRY:
+                return {'ready': False, 'reason': 'unknown', 'message': None, 'saved_at': None, 'editable': False}
+            return self.logins.state(cli_id)
         ready, reason = self.token.status()
         editable = self.token.path is not None
         if not editable:
             reason = 'no_token_file_flag'
         message = None if ready else LOGIN_MESSAGES.get(reason) or terminal_relay.TOKEN_REASONS.get(reason)
         return {'ready': ready, 'reason': reason, 'message': message, 'saved_at': self.token.saved_at(), 'editable': editable}
+
+    def _require_login(self, cli_id):
+        state = self.login_state(cli_id)
+        if state['ready']:
+            return
+        reason = state.get('reason')
+        message = (terminal_relay.TOKEN_REASONS.get(reason, 'No login.') if cli_id == 'claude'
+                   else state.get('message') or f'{cli.REGISTRY[cli_id].label} is not logged in.')
+        raise AgentError(409, 'login_missing', message, reason=reason)
 
     # -- login from the Settings page -------------------------------------------------
     def _login_gate(self, body, keys):
@@ -812,18 +848,30 @@ class ReportAgentHub:
             raise AgentError(409 if error.code != 'write_failed' else 500, 'login_not_saved',
                              terminal_relay.TOKEN_REASONS.get(error.code, 'The login could not be saved.'), reason=error.code) from None
         self.log('sandbox login saved from Settings')
-        return {'login': self.login_state()}
+        return {'login': self.login_state(), 'logins': {spec.id: self.login_state(spec.id) for spec in cli.REGISTRY.values()}}
 
     def remove_login(self, body):
-        """POST /api/agent/logout {cli}: removes the login file (a regular file owned by this user only)."""
-        self._login_gate(body, {'cli'})
-        try:
-            self.token.remove()
-        except terminal_relay.TokenError as error:
-            raise AgentError(409 if error.code != 'write_failed' else 500, 'login_not_removed',
-                             terminal_relay.TOKEN_REASONS.get(error.code, 'The login could not be removed.'), reason=error.code) from None
-        self.log('sandbox login removed from Settings')
-        return {'login': self.login_state()}
+        """POST /api/agent/logout {cli}: removes Claude's token or the isolated provider login folder."""
+        if not isinstance(body, dict) or set(body) != {'cli'} or not isinstance(body['cli'], str):
+            raise AgentError(400, 'bad_request', 'Send exactly cli.')
+        if not self.enabled:
+            raise AgentError(409, 'report_agent_disabled', 'The report agent is off (start the terminal service with --report-agent).')
+        cli_id = body['cli']
+        if cli_id == 'claude':
+            if self.token.path is None:
+                raise AgentError(409, 'no_token_file_flag', LOGIN_MESSAGES['no_token_file_flag'])
+            try:
+                self.token.remove()
+            except terminal_relay.TokenError as error:
+                raise AgentError(409 if error.code != 'write_failed' else 500, 'login_not_removed',
+                                 terminal_relay.TOKEN_REASONS.get(error.code, 'The login could not be removed.'), reason=error.code) from None
+            self.log('sandbox login removed from Settings')
+        elif cli_id in cli.REGISTRY and self.logins.supports(cli_id):
+            self.logins.remove(cli_id)
+            self.log('provider login removed from Settings')
+        else:
+            raise AgentError(400, 'bad_request', 'Unknown CLI.')
+        return {'login': self.login_state(), 'logins': {spec.id: self.login_state(spec.id) for spec in cli.REGISTRY.values()}}
 
     # -- update the CLI on Hoster -----------------------------------------------------------
     def update_cli(self, body):
@@ -1036,9 +1084,7 @@ class ReportAgentHub:
         real, problem = self.cli_available(cli_id)
         if real is None:
             raise AgentError(409, 'cli_unavailable', f'{spec.label} is not available on Hoster ({problem}).')
-        ready, reason = self.token.status()
-        if not ready:
-            raise AgentError(409, 'login_missing', terminal_relay.TOKEN_REASONS.get(reason, 'No login.'), reason=reason)
+        self._require_login(cli_id)
         mount = sb.resolve_mount(self.root, sel)
         inner = self._report_inside(mount, sel)
         self._mode_check(manager.get(sel), sel, permissions)   # before a sandbox is made for nothing
@@ -1108,9 +1154,7 @@ class ReportAgentHub:
         real, problem = self.cli_available(agent.cli_id)
         if real is None:
             raise AgentError(409, 'cli_unavailable', f'{spec.label} is not available on Hoster ({problem}).')
-        ready, reason = self.token.status()
-        if not ready:
-            raise AgentError(409, 'login_missing', terminal_relay.TOKEN_REASONS.get(reason, 'No login.'), reason=reason)
+        self._require_login(agent.cli_id)
         inner = self._report_inside(sb.resolve_mount(self.root, sel), sel)
         with session.lock:
             if session.closed or session.agent is not agent:
@@ -1272,6 +1316,8 @@ class ReportAgentHub:
         version = os.path.basename(real) if re.fullmatch(r'\d+\.\d+\.\d+', os.path.basename(real)) else None
         files, links = spec.adapter.home_files(getattr(session, 'agent_mounts', {}).get('skills', sorted(self.skills)),
                                                version=version, conversation=executor.conversation(self, session))
+        if spec.id != 'claude':
+            files = {**self.logins.files(spec.id), **files}
         prompt = render_prompt(self.template, inner, task, agent.permissions)
         executor.write_home(session, home_archive(files, links, prompt))
         if spec.id == 'claude':
@@ -1367,6 +1413,85 @@ class ReportAgentHub:
         if session.relay is not None and self.relay is not None:
             self.relay.cancel(session.relay)  # in-flight model requests end with the agent
 
+    # -- interactive provider login (Codex, OMP, OpenCode) ----------------------------
+    def login_attach(self, cli_id, viewer):
+        """Attach a host PTY running the CLI's own login command in its isolated HOME."""
+        if not self.enabled:
+            raise AgentError(409, 'report_agent_disabled', 'The report agent is off (start the terminal service with --report-agent).')
+        if cli_id == 'claude':
+            raise AgentError(400, 'bad_request', 'Claude Code uses the setup-token field in Settings.')
+        if cli_id not in cli.REGISTRY or not self.logins.supports(cli_id):
+            raise AgentError(400, 'bad_request', 'That CLI has no interactive login.')
+        real, problem = self.cli_available(cli_id)
+        if real is None:
+            raise AgentError(409, 'cli_unavailable', f'{cli.REGISTRY[cli_id].label} is not available on Hoster ({problem}).')
+        try:
+            home = self.logins.prepare_cli(cli_id)
+            argv = self.logins.command(cli_id, real)
+            env = self.logins.env(cli_id)
+        except ValueError:
+            raise AgentError(409, 'login_dir_unsafe', 'The login folder on Hoster is not a private real directory.') from None
+        with self.login_lock:
+            entry = self.login_sessions.get(cli_id)
+            if entry is not None and entry['pty'].running:
+                if entry.get('timer') is not None:
+                    entry['timer'].cancel()
+                    entry['timer'] = None
+                entry['pty'].attach(viewer, {'type': 'hello', 'kind': 'login', 'event': 'attached', 'cli': cli_id})
+                return LoginTarget(self, cli_id, entry, viewer)
+            if len([e for e in self.login_sessions.values() if e['pty'].running]) >= 2:
+                raise AgentError(503, 'too_many_logins', 'Two provider logins are already open. Close one and try again.')
+            pty = terminal_pty.PtyFanout(argv, env=env, cwd=str(home), size=(100, 30), clock=self.clock,
+                                         on_exit=lambda code, cli_id=cli_id: self._login_exit(cli_id, code),
+                                         name=f'bbterm-login-{cli_id}')
+            entry = {'pty': pty, 'timer': None}
+            self.login_sessions[cli_id] = entry
+            hello = {'type': 'hello', 'kind': 'login', 'event': 'attached', 'cli': cli_id}
+            try:
+                # Attach before start so an immediately failing login cannot
+                # broadcast its exit before this viewer exists.
+                pty.attach(viewer, hello)
+                pty.start()
+            except OSError:
+                self.login_sessions.pop(cli_id, None)
+                pty.detach(viewer)
+                raise AgentError(502, 'login_failed', f'{cli.REGISTRY[cli_id].label} could not be started for login.') from None
+        return LoginTarget(self, cli_id, entry, viewer)
+
+    def _login_exit(self, cli_id, code):
+        with self.login_lock:
+            entry = self.login_sessions.get(cli_id)
+            if entry is not None and entry.get('timer') is not None:
+                entry['timer'].cancel()
+                entry['timer'] = None
+        if code == 0:
+            try:
+                if self.logins.mark(cli_id, code):
+                    self.log(f'{cli_id} login saved from Settings')
+            except OSError:
+                self.log(f'{cli_id} login could not be recorded')
+
+    def _login_detach(self, cli_id, entry, viewer):
+        pty = entry['pty']
+        left = pty.detach(viewer)
+        if left:
+            return
+        with self.login_lock:
+            if self.login_sessions.get(cli_id) is not entry:
+                return
+            if entry.get('timer') is None:
+                def end():
+                    with self.login_lock:
+                        if self.login_sessions.get(cli_id) is not entry:
+                            return
+                        self.login_sessions.pop(cli_id, None)
+                        entry['timer'] = None
+                    if pty.running:
+                        pty.stop(grace=0.5)
+                entry['timer'] = threading.Timer(3.0, end)
+                entry['timer'].daemon = True
+                entry['timer'].start()
+
     # -- WebSocket ---------------------------------------------------------------------
     def attach(self, manager, sel, viewer):
         if not self.enabled:
@@ -1407,3 +1532,22 @@ class AgentTarget:
         with self.session.lock:
             if not self.session.viewer_count():
                 self.session.left_at = self.manager.clock()
+
+
+class LoginTarget:
+    """What the WebSocket loop talks to for ``kind=login``."""
+
+    def __init__(self, hub, cli_id, entry, viewer):
+        self.hub, self.cli_id, self.entry, self.viewer = hub, cli_id, entry, viewer
+
+    def alive(self):
+        return self.entry['pty'].running
+
+    def write(self, data):
+        self.entry['pty'].write(data)
+
+    def resize(self, cols, rows):
+        self.entry['pty'].resize(cols, rows)
+
+    def detach(self):
+        self.hub._login_detach(self.cli_id, self.entry, self.viewer)

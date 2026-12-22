@@ -30,7 +30,12 @@ class Client:
         mask = os.urandom(4)
         header = bytes([0x81])
         n = len(payload)
-        header += bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack('!H', n)
+        if n < 126:
+            header += bytes([0x80 | n])
+        elif n < 1 << 16:
+            header += bytes([0x80 | 126]) + struct.pack('!H', n)
+        else:
+            header += bytes([0x80 | 127]) + struct.pack('!Q', n)
         self.sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
 
     def _read(self, n):

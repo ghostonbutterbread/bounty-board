@@ -37,6 +37,7 @@ from tests import terminal_fixture as fx  # noqa: E402
 from tests.terminal_browser_fixture import free_port, front_proxy  # noqa: E402
 
 FAKE_CLI = ROOT / 'tests' / 'fake_agent_cli.py'
+FAKE_PROVIDER = ROOT / 'tests' / 'fake_provider_cli.py'
 FAKE_HERDR = ROOT / 'tests' / 'fake_herdr.py'
 FAKE_TOKEN = 'sk-ant-oat01-FAKE-browser-fixture-token-abcdefghijklmnop'
 
@@ -90,7 +91,9 @@ def main():
         cert, key = fu.make_cert(target / 'tls')
         upstream = fu.FakeUpstream(cert, key)
         if 'agentoff' not in modes:
-            hub = ra.ReportAgentHub(enabled=True, root=root, state_dir=target / 'term-state', clis={'claude': str(FAKE_CLI)},
+            hub = ra.ReportAgentHub(enabled=True, root=root, state_dir=target / 'term-state',
+                                    clis={'claude': str(FAKE_CLI), 'codex': str(FAKE_PROVIDER),
+                                          'omp': str(FAKE_PROVIDER), 'opencode': str(FAKE_PROVIDER)},
                                     token_file=None if 'notokenflag' in modes else token, relay_upstream=('127.0.0.1', upstream.port),
                                     relay_ssl_context=fu.client_context(cert), stop_grace=1.0)
         if 'noconnect' not in modes:

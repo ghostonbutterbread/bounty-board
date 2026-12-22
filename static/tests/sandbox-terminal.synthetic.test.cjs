@@ -484,16 +484,29 @@ test('clipboard: copy on select, Ctrl+C copies or interrupts, Ctrl+V pastes, uns
       window.__sent=[];
       const bad=fire('echo x‮; touch paste-marker\n');const sentBad=window.__sent.length;
       fire('echo crlf-$((1+2))\r\n');
-      return {bad,sentBad,sent:window.__sent.join('')};
+      return {bad,sentBad,sent:window.__sent.join(''),count:window.__sent.length};
     });
     assert.equal(routed.bad,true);
     assert.equal(routed.sentBad,0,'xterm never received the unsafe paste');
     assert.match(routed.sent,/echo crlf-\$\(\(1\+2\)\)/);
+    assert.equal(routed.count,1,'one paste is one data event, never chunks');
     // Bracketed paste: the pasted line waits for Enter, as one line.
     await waitScreen(page,l=>l.some(x=>/sandbox\$ echo crlf-\$\(\(1\+2\)\)$/.test(x)),'CRLF paste typed as one line');
     await page.locator('[data-term-screen] textarea').focus();
     await page.keyboard.press('Enter');
     await waitScreen(page,l=>l.some(x=>x.trim()==='crlf-3'),'CRLF paste runs');
+    assert.equal(fs.existsSync(marker),false);
+    // Mouse-reporting programs (full-screen agents) take the mouse; Shift+drag
+    // selects and copy on select copies it just like a plain drag in the shell.
+    await page.evaluate(()=>window.BoardTerminal.term.write('\x1b[?1000h\r\nMOUSE-COPY-88\r\n'));
+    await waitScreen(page,l=>l.some(x=>x.trim()==='MOUSE-COPY-88'),'mouse-mode line');
+    await setClipboard(page,'sentinel-mouse');
+    const mouseAt=await cellOf(page,'MOUSE-COPY-88',0);
+    await page.keyboard.down('Shift');
+    await page.mouse.move(mouseAt.x,mouseAt.y);await page.mouse.down();await page.mouse.move(mouseAt.x+78,mouseAt.y,{steps:5});await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await page.waitForFunction(async()=>(await navigator.clipboard.readText()).startsWith('MOUSE-COPY-'),null,{timeout:5000});
+    assert.equal(await page.locator('[data-term-flash]').textContent(),'Copied');
     assert.equal(fs.existsSync(marker),false);
     assert.deepEqual([...page.errors,...settings.errors],[]);
   });

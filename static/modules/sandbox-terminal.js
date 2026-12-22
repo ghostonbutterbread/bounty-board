@@ -238,6 +238,8 @@
   // newline here. A lone CR is still refused, and nothing is ever stripped.
   const unsafePaste = text => unsafeText(String(text).replace(/\r\n/g, '\n'));
   const PASTE_REFUSED = 'Paste refused: the clipboard text contains control characters.';
+  const PASTE_TOO_LARGE = 'Paste is too large (4 MiB at most).';
+  const PASTE_MAX_BYTES = 4 * 1024 * 1024;
   const MULTILINE_REFUSED = 'Multi-line text must be pasted with Ctrl+V.';
   const INSERT_TYPES = new Set(['insertText', 'insertFromPaste', 'insertReplacementText', 'insertFromDrop']);
 
@@ -286,7 +288,7 @@
   // so the typing filter has exactly one implementation (unsafeText).
   const OSC52_MAX = 4 * 1024 * 1024;    // base64 characters
   const OSC52_WINDOW_MS = 3000;          // a clipboard write must follow the user's own action this closely
-  function makeTerm(screenEl, {onData, onResize, note: noteFn} = {}) {
+  function makeTerm(screenEl, {onData, onResize, note: noteFn, independent = false} = {}) {
     // macOptionClickForcesSelection: on a Mac, Option+drag selects text even when the program uses the
     // mouse (Shift+drag elsewhere, xterm's default), like a desktop terminal.
     const t = new window.Terminal({convertEol: false, cursorBlink: true, fontSize: 13, scrollback: 5000, theme: themeColors(),
@@ -303,8 +305,12 @@
     if (onData) t.onData(onData);
     if (onResize) t.onResize(({cols, rows}) => onResize(cols, rows));
     // Copy on select: when a mouse selection (drag, double or triple click) ends.
+    // Capture phase: full-screen agents (Claude Code, OMP through Herdr) enable mouse
+    // reporting, and xterm handles those mouse events before they bubble; only a
+    // capture listener still sees the user's mousedown/mouseup and copies the
+    // Shift+drag selection.
     let selecting = false;
-    screenEl.addEventListener('mousedown', event => { if (event.button === 0) selecting = true; }, {signal});
+    screenEl.addEventListener('mousedown', event => { if (event.button === 0) selecting = true; }, capture);
     // OSC 52 clipboard writes. Programs that take the mouse (Claude Code's full-screen view) select text
     // themselves and copy it with OSC 52; without a handler the copy silently went nowhere (Ryu: "copying
     // from the agent terminal doesn't work"). Accepted only right after Ryu's own mouse or key action in
@@ -331,15 +337,31 @@
       // user activation still allows the clipboard write a moment later.
       setTimeout(() => { if (prefs.copyOnSelect && t.hasSelection()) copySelection(t, false); }, 0);
     };
-    document.addEventListener('mouseup', onUp, {signal});
-    // Paste guard: every paste (keys, context menu, middle click) reaches
-    // xterm's own listeners below this element, so a capture listener here sees
-    // it first and stops unsafe text before xterm can send it.
-    screenEl.addEventListener('paste', event => {
-      if (!unsafePaste(event.clipboardData?.getData('text/plain') ?? '')) return;
+    document.addEventListener('mouseup', onUp, capture);
+    // Browser Copy (context menu, Cmd+C) knows only DOM selection; xterm keeps
+    // its selection in its own model, so hand that text to the clipboard event.
+    screenEl.addEventListener('copy', event => {
+      const text = t.getSelection();
+      if (!text) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      say(PASTE_REFUSED);
+      try { event.clipboardData?.setData('text/plain', text); } catch {}
+      flash('Copied', 'ok');
+    }, capture);
+    // Paste: every paste (keys, context menu, middle click) goes through xterm's
+    // paste routine once for the whole clipboard text, as one bracketed paste
+    // when the app enabled it. Calling term.paste here (instead of letting the
+    // browser paste through xterm's textarea listener) guarantees one data event
+    // for the whole paste, never one per chunk. The same filter still runs first.
+    screenEl.addEventListener('paste', event => {
+      const raw = event.clipboardData?.getData('text/plain') ?? '';
+      if (!raw) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (unsafePaste(raw)) { say(PASTE_REFUSED); return; }
+      if (new TextEncoder().encode(raw).length + 16 > PASTE_MAX_BYTES) { say(PASTE_TOO_LARGE); return; }
+      acted();
+      t.paste(raw);
     }, capture);
     // Text can also arrive as input events (phone keyboards' clipboard chips,
     // IME commits, drops), which xterm sends as they are, without bracketed
@@ -371,7 +393,7 @@
     screenEl.addEventListener('compositionend', scrubArea, capture);
     screenEl.addEventListener('input', scrubArea, capture);
     // Fit only while visible: a hidden tab keeps its size until it shows again.
-    const refitThis = () => { if (screenEl.isConnected && screenEl.offsetParent !== null && drawer && !drawer.hidden) { try { f.fit(); } catch {} } };
+    const refitThis = () => { if (screenEl.isConnected && screenEl.offsetParent !== null && (independent || (drawer && !drawer.hidden))) { try { f.fit(); } catch {} } };
     const resizeObserver = new ResizeObserver(() => refitThis());
     resizeObserver.observe(screenEl);
     const themeObserver = new MutationObserver(() => { t.options.theme = themeColors(); });
@@ -1423,6 +1445,47 @@
   }
   window.BoardSettings?.register?.({id: 'terminal', group: 'terminal', title: 'Terminal', order: 0, render: renderSettings});
 
+  // A standalone terminal (provider login dialog) sharing the drawer's key
+  // handler, copy/paste guard, OSC 52 handling, fit and theme code.
+  async function connectTerminal(container, url, handlers = {}) {
+    await loadXterm();
+    let ws = null, closed = false;
+    const send = message => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(message)); };
+    const made = makeTerm(container, {independent: true,
+      onData: data => send({t: 'in', d: data}),
+      onResize: (cols, rows) => send({t: 'resize', cols, rows}),
+      note: text => handlers.note?.(text),
+    });
+    const open = () => {
+      if (closed) return;
+      const socket = new WebSocket(url);
+      socket.binaryType = 'arraybuffer';
+      ws = socket;
+      socket.onopen = () => {
+        if (ws !== socket) return;
+        made.refit();
+        send({t: 'resize', cols: made.term.cols, rows: made.term.rows});
+        handlers.open?.();
+      };
+      socket.onmessage = event => {
+        if (ws !== socket) return;
+        if (typeof event.data !== 'string') { made.term.write(new Uint8Array(event.data)); return; }
+        let message; try { message = JSON.parse(event.data); } catch { return; }
+        if (message.type === 'hello') made.term.reset();
+        handlers.msg?.(message);
+      };
+      socket.onclose = () => {
+        if (ws !== socket) return;
+        ws = null;
+        if (!closed) handlers.close?.();
+      };
+      socket.onerror = () => {};
+    };
+    open();
+    return {term: made.term, refit: made.refit, focus: () => made.term.focus(),
+      dispose() { closed = true; const old = ws; ws = null; try { old?.close(); } catch {} made.dispose(); }};
+  }
+
   // Public API. slot/on/off/selector/session are for other feature modules
   // (documented in docs/integrations/terminal-ux.md); the rest is for synthetic
   // browser tests and diagnostics only.
@@ -1431,7 +1494,7 @@
     slot, on, off, selector: () => (sel ? {...sel} : null), session: () => (sel && info && drawer && !drawer.hidden ? info : null),
     // Report agent seams (docs/integrations/report-agent-ui.md): drawer tabs, code-block
     // actions and the /api/mount answer ('mount' event too).
-    registerTab, updateTab, removeTab, openTab, registerBlockAction, refreshBlocks: () => schedule(),
+    registerTab, updateTab, removeTab, openTab, registerBlockAction, refreshBlocks: () => schedule(), connectTerminal,
     activeTab: () => activeTab, tabs: () => [...tabs.keys()], mount: () => (mount ? {...mount} : null),
     // Per-report layout: the tab this report had, and "nothing more to restore" for modules that know.
     rememberedTab, settleRestore,

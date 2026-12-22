@@ -77,7 +77,11 @@ import terminal_ws
 
 PREFIX = '/terminal'
 MAX_BODY = 64 * 1024
-MAX_INPUT = 64 * 1024
+# A pasted clipboard may be several MiB (e.g. a large file-like paste into a CLI
+# that turns it into a local file). One JSON WebSocket message can hold it;
+# the frame/message cap leaves room for JSON escaping.
+MAX_INPUT = 4 * 1024 * 1024
+MAX_WS_MESSAGE = 16 * 1024 * 1024
 VIEWER_QUEUE_BYTES = 4 * 1024 * 1024
 PING_INTERVAL = 20
 MAX_CONNECTIONS = 64   # identified requests and WebSockets in progress (each viewer holds one)
@@ -563,6 +567,12 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
                     terminal_connect.ConnectHub.check_params(query)
                 except terminal_connect.ConnectError as error:
                     return self.reply(error.status, error.payload())
+            elif kind == 'login':
+                cli_id = query.get('cli')
+                if (set(query) != {'cli'} or not isinstance(cli_id, str)
+                        or cli_id not in terminal_report_agent.cli.REGISTRY or cli_id == 'claude'):
+                    return self.reply(400, {'error': 'bad_request',
+                                            'message': 'Send kind=login with cli=codex, omp or opencode.'})
             else:
                 return self.reply(400, {'error': 'bad_kind'})
             try:
@@ -580,13 +590,15 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
             # this thread in sendall(), and a silent one (no pongs) is dropped.
             self.connection.settimeout(peer_timeout)
             _, method = self.identity()
-            ws = terminal_ws.WebSocket(self.rfile, self.connection, max_frame=256 * 1024, max_message=256 * 1024)
+            ws = terminal_ws.WebSocket(self.rfile, self.connection, max_frame=MAX_WS_MESSAGE, max_message=MAX_WS_MESSAGE)
             viewer = Viewer(ws)
             try:
                 if kind == 'shell':
                     target = ShellTarget(sel, manager.attach(sel, viewer), viewer)
                 elif kind == 'agent':
                     target = agent_hub.attach(manager, sel, viewer)
+                elif kind == 'login':
+                    target = agent_hub.login_attach(query['cli'], viewer)
                 else:
                     target = connect_hub.attach(query, viewer)
             except Exception as error:
@@ -633,8 +645,10 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
                         continue
                     if not target.alive():
                         break  # the session was closed (idle, evicted, stopped)
-                    if command.get('t') == 'in' and isinstance(command.get('d'), str) and len(command['d']) <= MAX_INPUT:
-                        target.write(command['d'].encode('utf-8', 'replace'))
+                    if command.get('t') == 'in' and isinstance(command.get('d'), str):
+                        data = command['d'].encode('utf-8', 'replace')
+                        if len(data) <= MAX_INPUT:
+                            target.write(data)
                     elif command.get('t') == 'resize':
                         cols, rows = command.get('cols'), command.get('rows')
                         if type(cols) is int and type(rows) is int and 2 <= cols <= 500 and 2 <= rows <= 300:

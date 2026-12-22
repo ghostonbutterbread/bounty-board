@@ -134,7 +134,13 @@ test('settings: Agent section loads and saves the CLI and model; login and conne
     const options=await section.locator('select[name="set-agent-cli"] option').evaluateAll(os=>os.map(o=>({v:o.value,t:o.textContent,d:o.disabled})));
     assert.deepEqual(options.map(o=>o.v),['claude','codex','omp','opencode'],'every CLI is listed');
     assert.equal(options[0].d,false);
-    for(const o of options.slice(1)){assert.equal(o.d,true,`${o.v} disabled`);assert.match(o.t,/Needs a sandbox login on Hoster/);}
+    for(const o of options.slice(1)){assert.equal(o.d,false,`${o.v} selectable for its login flow`);assert.match(o.t,/Needs a sandbox login on Hoster/);}
+    for(const id of ['codex','omp','opencode']){
+      const row=section.locator(`[data-agent-provider-login-block="${id}"]`);
+      assert.equal(await row.locator('[data-agent-provider-login]').textContent(),'Not logged in');
+      assert.equal(await row.locator(`[data-agent-provider-login-open="${id}"]`).textContent(),'Log in');
+      assert.match(await row.locator(`[data-agent-provider-login-help="${id}"]`).textContent(),/login on Hoster; copied into each sandbox at start/);
+    }
     // Named models, no "Default model" (Ryu); labels name the version.
     assert.deepEqual(await section.locator('select[name="set-agent-model"] option').evaluateAll(os=>os.map(o=>o.value)),
       ['claude-opus-5-5','claude-opus-5','opus','claude-fable-5-2','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5-5','__custom']);
@@ -294,6 +300,69 @@ test('settings: sandbox login saved from Settings; Replace, Remove; the token ne
   });
 });
 
+test('provider login: click from the spawn prompt or Settings, finish in the host terminal, saved and removed',{timeout:180000},async()=>{
+  await withFixture('nologin',async({base,newPage})=>{
+    const page=await newPage();
+    await openReport(page,base);
+    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled&&/No sandbox login/.test(b.title);},null,{timeout:20000});
+    await barToTop(page);
+    await agentButton(page).click();
+    const pop=popover(page);
+    await pop.locator('select[name="agent-cli"]').selectOption('omp');
+    await pop.locator('[data-agent-login-needed="omp"]').waitFor();
+    assert.match(await pop.locator('[data-agent-login-needed="omp"]').textContent(),/OMP needs a sandbox login on Hoster — Log in/);
+    assert.equal(await pop.locator('[data-agent-action="start"]').isDisabled(),true);
+    assert.match(await pop.locator('[data-agent-hint]').textContent(),/No OMP sandbox login on Hoster yet\./);
+    await pop.locator('[data-agent-login-open="omp"]').click();
+    const dialog=page.locator('[data-agent-login-dialog="omp"]');
+    await dialog.waitFor();
+    await dialog.locator('[data-agent-login-term="omp"] textarea').waitFor({timeout:15000});
+    await page.waitForFunction(()=>document.querySelector('[data-agent-login-status]')?.textContent.startsWith('Complete the login'),null,{timeout:15000});
+    await dialog.locator('[data-agent-login-term="omp"] textarea').focus();
+    await page.keyboard.type('finish');
+    await page.keyboard.press('Enter');
+    await dialog.locator('[data-agent-login-status]').filter({hasText:'Login saved on Hoster.'}).waitFor({timeout:20000});
+    assert.notEqual(await dialog.locator('[data-agent-login-status]').getAttribute('data-tone'),'warn');
+    await dialog.locator('[data-agent-login-close]').click();
+    await dialog.waitFor({state:'detached'});
+    assert.equal(await pop.locator('[data-agent-login-needed="omp"]').count(),0,'the spawn prompt clears once logged in');
+    await pop.locator('textarea[name="agent-ask"]').fill('Check the login');
+    assert.equal(await pop.locator('[data-agent-action="start"]').isDisabled(),false);
+    await page.keyboard.press('Escape');
+    await page.goto(`${base}/#/settings`);
+    const section=page.locator('[data-settings-group="terminal"] [data-settings-section="agent"]');
+    const ompRow=section.locator('[data-agent-provider-login-block="omp"]');
+    await ompRow.waitFor({timeout:15000});
+    await page.waitForFunction(()=>document.querySelector('[data-agent-provider-login-block="omp"] [data-agent-provider-login]')?.textContent==='Sandbox login ready',null,{timeout:15000});
+    assert.equal(await ompRow.locator('[data-agent-provider-login]').textContent(),'Sandbox login ready');
+    assert.equal(await ompRow.locator('[data-agent-provider-login-open="omp"]').textContent(),'Replace');
+    // Remove asks first; Cancel keeps it, Remove deletes only OMP's isolated login.
+    await ompRow.locator('[data-agent-provider-logout="omp"]').click();
+    const confirm=page.locator('dialog.ledger-dialog');
+    await confirm.waitFor();
+    assert.match(await confirm.locator('h2').textContent(),/Remove the OMP login\?/);
+    await confirm.getByRole('button',{name:'Cancel'}).click();
+    assert.equal(await ompRow.locator('[data-agent-provider-login]').textContent(),'Sandbox login ready');
+    await ompRow.locator('[data-agent-provider-logout="omp"]').click();
+    await confirm.getByRole('button',{name:'Remove login'}).click();
+    await page.waitForFunction(()=>document.querySelector('[data-agent-provider-login-block="omp"] [data-agent-provider-login]')?.textContent==='Not logged in',null,{timeout:15000});
+    assert.equal(await ompRow.locator('[data-agent-provider-login-open="omp"]').textContent(),'Log in');
+    // Settings has its own Log in button for a provider.
+    await ompRow.locator('[data-agent-provider-login-open="omp"]').click();
+    const again=page.locator('[data-agent-login-dialog="omp"]');
+    await again.waitFor();
+    await again.locator('[data-agent-login-term="omp"] textarea').waitFor({timeout:15000});
+    await page.waitForFunction(()=>document.querySelector('[data-agent-login-status]')?.textContent.startsWith('Complete the login'),null,{timeout:15000});
+    await again.locator('[data-agent-login-term="omp"] textarea').focus();
+    await page.keyboard.type('finish');
+    await page.keyboard.press('Enter');
+    await again.locator('[data-agent-login-status]').filter({hasText:'Login saved on Hoster.'}).waitFor({timeout:20000});
+    await again.locator('[data-agent-login-close]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-agent-provider-login-block="omp"] [data-agent-provider-login]')?.textContent==='Sandbox login ready',null,{timeout:15000});
+    assert.equal(page.errors.length,0,JSON.stringify(page.errors));
+  });
+});
+
 test('Agent button: disabled only when neither the agent nor connect can be used; outside a packet it offers running agents only',{timeout:300000},async()=>{
   const reasonOf=async page=>{
     const button=agentButton(page);
@@ -346,16 +415,23 @@ test('Agent button: disabled only when neither the agent nor connect can be used
     await page.waitForFunction(()=>!window.BoardTerminal.open,null,{timeout:5000});
     assert.deepEqual(page.errors,[]);
   });
-  // No login, connect on: enabled, the popover says why it cannot start.
-  await withFixture('nologin',async({base,newPage})=>{
-    const page=await newPage();
-    await openReport(page,base);
-    await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled&&/No sandbox login/.test(b.title);},null,{timeout:20000});
-    await agentButton(page).click();
-    await popover(page).locator('[data-agent-start-off]').filter({hasText:'No sandbox login on Hoster yet.'}).waitFor();
-    assert.deepEqual(page.errors,[]);
-  });
-  for(const [mode,reason] of [['nologin,noconnect','No sandbox login on Hoster yet.'],['agentoff,noconnect','The report agent is off on this Board.'],['down','Terminal service unavailable.']]){
+  // No login, connect on or off: the button stays clickable so the popover can offer Log in.
+  for(const mode of ['nologin','nologin,noconnect']){
+    await withFixture(mode,async({base,newPage})=>{
+      const page=await newPage();
+      await openReport(page,base);
+      await page.waitForFunction(()=>{const b=document.querySelector('[data-agent-toggle]');return b&&!b.disabled&&/Report agent: No sandbox login/.test(b.title);},null,{timeout:20000});
+      await agentButton(page).click();
+      const pop=popover(page);
+      await pop.locator('[data-agent-login-needed="claude"]').waitFor();
+      assert.equal(await pop.locator('[data-agent-start-off]').count(),0,'missing login is not a feature-off blocker');
+      assert.equal(await pop.locator('[data-agent-login-settings="claude"]').textContent(),'Claude Code needs a sandbox login on Hoster — Open Settings');
+      assert.equal(await pop.locator('[data-agent-action="start"]').isDisabled(),true);
+      if(mode==='nologin,noconnect')await shot(page,'disabled-nologin-light',page.locator('#live-report-host .live-bar'));
+      assert.deepEqual(page.errors,[]);
+    });
+  }
+  for(const [mode,reason] of [['agentoff,noconnect','The report agent is off on this Board.'],['down','Terminal service unavailable.']]){
     await withFixture(mode,async({base,newPage})=>{
       const page=await newPage();
       await openReport(page,base);
@@ -363,7 +439,6 @@ test('Agent button: disabled only when neither the agent nor connect can be used
       const r=await reasonOf(page);
       assert.equal(r.disabled,true,`${mode}: disabled`);
       assert.equal(r.text,reason,`${mode}: visible reason`);
-      if(mode==='nologin,noconnect')await shot(page,'disabled-nologin-light',page.locator('#live-report-host .live-bar'));
       assert.deepEqual(page.errors,[]);
     });
   }

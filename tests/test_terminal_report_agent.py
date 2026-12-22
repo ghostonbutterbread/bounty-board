@@ -166,10 +166,14 @@ class CliRegistryTests(unittest.TestCase):
             self.assertFalse(claude.valid_model(model), model)
         for other in ('codex', 'omp', 'opencode'):
             spec = cli.REGISTRY[other]
-            self.assertFalse(spec.sandbox_ready)
-            self.assertEqual(spec.reason, 'needs_sandbox_login')
-            self.assertFalse(spec.valid_model('opus'))
-            self.assertEqual((spec.permission_modes, spec.efforts), (('ask',), ()))
+            self.assertTrue(spec.sandbox_ready)
+            self.assertIsNone(spec.reason)
+            self.assertEqual(spec.valid_model('opus'), other != 'opencode')
+            self.assertFalse(spec.valid_model('Bad Model'))
+        self.assertEqual(cli.REGISTRY['codex'].permission_modes, ('ask', 'bypass'))
+        self.assertEqual((cli.REGISTRY['omp'].permission_modes, cli.REGISTRY['omp'].efforts),
+                         (('ask', 'auto', 'bypass'), ('low', 'medium', 'high', 'xhigh', 'max')))
+        self.assertEqual(cli.REGISTRY['opencode'].permission_modes, ('ask', 'bypass'))
 
     def test_flags(self):
         self.assertEqual(cli.parse_cli_flags(['claude=/usr/bin/x']), {'claude': '/usr/bin/x'})
@@ -274,11 +278,12 @@ class SettingsTests(unittest.TestCase):
                          {'cli': 'claude', 'model': 'Bad Model'}, {'cli': 1, 'model': 'opus'},
                          {'cli': 'claude', 'model': 'opus', 'permissions': 'yolo'},
                          {'cli': 'claude', 'model': 'opus', 'effort': 'ultra'},
-                         {'cli': 'codex', 'model': 'default', 'permissions': 'bypass'},
                          {'cli': 'codex', 'model': 'default', 'effort': 'high'}):
                 with self.assertRaises(ra.AgentError) as caught:
                     again.set_config(body)
                 self.assertEqual(caught.exception.status, 400)
+            saved = again.set_config({'cli': 'codex', 'model': 'default', 'permissions': 'bypass'})
+            self.assertEqual(saved['selected'], {'cli': 'codex', 'model': 'default', 'permissions': 'bypass', 'effort': None})
         finally:
             again.close()
 
@@ -476,7 +481,10 @@ class AgentServiceTests(unittest.TestCase):
         self.assertEqual([e['id'] for e in payload['effort_levels']], ['low', 'medium', 'high', 'xhigh', 'max'])
         self.assertEqual(payload['selected'], {'cli': 'claude', 'model': 'claude-opus-5-5', 'permissions': 'ask', 'effort': 'high'})
         self.assertEqual((clis['codex']['available'], clis['codex']['sandbox_ready'], clis['codex']['reason']),
-                         (False, False, 'needs_sandbox_login'))
+                         (False, True, None))
+        self.assertEqual(set(payload['logins']), {'claude', 'codex', 'omp', 'opencode'})
+        self.assertTrue(payload['logins']['claude']['ready'])
+        self.assertFalse(payload['logins']['omp']['ready'])
         self.assertEqual(self.request('GET', '/terminal/api/agent/config', tailnet=False)[0], 401)
         body = {'cli': 'claude', 'model': 'sonnet'}
         self.assertEqual(self.request('POST', '/terminal/api/agent/config', body, origin=False)[0], 403)
@@ -576,7 +584,7 @@ class AgentServiceTests(unittest.TestCase):
         self.assertTrue(reply.startswith(b'HTTP/1.1 403'), reply[:60])
 
     def test_refusals(self):
-        self.assertEqual(self.start(cli='codex')[1]['error'], 'cli_not_sandbox_ready')
+        self.assertEqual(self.start(cli='codex')[1]['error'], 'cli_unavailable')
         self.assertEqual(self.start(cli='claude', model='Bad Model')[0], 400)
         self.assertEqual(self.start(task={'kind': 'ask', 'text': 'hi\x1b[201~'})[1]['error'], 'unsafe_chars')
         self.assertEqual(self.start(path=fx.LEGACY)[1]['error'], 'report_outside_folder')
