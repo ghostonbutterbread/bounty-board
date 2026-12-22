@@ -21,7 +21,7 @@
  * loaded finding row when its HTML changes, so a change made here or
  * anywhere else shows at once.
  *
- * A fixed bottom-left status dock (#report-status-dock) mirrors the live
+ * A fixed bottom-right status dock (#report-status-dock) mirrors the live
  * editor's save state (updated by live-editor.js) and the finding's
  * submission state and severity while a long report scrolls. It is hidden
  * outside report views and on generated navigation.
@@ -62,7 +62,7 @@
     return field('Report', na.toggleHtml({program: program.id, lane: lane.name, path: String(report.path), na: report.na === true, label: String(report.name || report.path)}));
   }
 
-  // Persistent bottom-left status dock. Save state is mirrored from the live
+  // Persistent bottom-right status dock. Save state is mirrored from the live
   // editor's status pill by live-editor.js's paint().
   function dockHost() {
     let el = document.getElementById('report-status-dock');
@@ -74,7 +74,18 @@
       el.hidden = true;
       document.body.append(el);
     }
+    if (!el.__watched && typeof ResizeObserver === 'function') {
+      el.__watched = true;
+      new ResizeObserver(() => {
+        if (!el.hidden) document.documentElement.style.setProperty('--report-dock-height', `${el.offsetHeight}px`);
+      }).observe(el);
+    }
     return el;
+  }
+  function setDockOpen(dock, open) {
+    document.documentElement.classList.toggle('report-dock-open', open);
+    if (open) document.documentElement.style.setProperty('--report-dock-height', `${dock.offsetHeight}px`);
+    else document.documentElement.style.removeProperty('--report-dock-height');
   }
   function dockHtml(found) {
     const parts = [];
@@ -191,6 +202,7 @@
       const host = ctx.app.querySelector('#report-finding-host');
       if (!host || !FA()) {
         if (!dock.hidden || dock.__html) { dock.hidden = true; dock.innerHTML = ''; dock.__html = ''; }
+        setDockOpen(dock, false);
         return;
       }
       const where = place(host), found = findingFor(where);
@@ -207,6 +219,7 @@
       const docked = found.skip ? '' : dockHtml(found);
       if (dock.__html !== docked) { dock.innerHTML = docked; dock.__html = docked; }
       dock.hidden = !docked;
+      setDockOpen(dock, !!docked);
     },
   });
 })();

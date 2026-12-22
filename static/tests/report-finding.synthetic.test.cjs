@@ -200,11 +200,19 @@ test('lane report rows and the fixed status dock show submission and severity',{
   assert.doesNotMatch(await meta(F001),/Registered/i);
   await until(async()=>/CRITICAL/.test(await meta(F002)) && /submitted/i.test(await meta(F002)) && /valid/i.test(await meta(F002)),'F002 row shows CRITICAL / Submitted valid');
   await until(async()=>/No finding/.test(await meta(UNLINKED)),'unlinked row says No finding');
-  // The dock is fixed bottom-left and shows the save state plus the finding status.
+  // The dock is fixed bottom-right and shows the save state plus the finding status.
   await dock.waitFor();
   assert.equal(await dock.evaluate(el=>getComputedStyle(el).position),'fixed');
-  const atTop=await dock.boundingBox();
-  assert.ok(atTop && atTop.x>=0 && atTop.y+atTop.height<=await page.evaluate(()=>innerHeight),'dock is inside the bottom of the viewport');
+  const atTop=await dock.boundingBox(), view=await page.evaluate(()=>({w:innerWidth,h:innerHeight}));
+  assert.ok(atTop && atTop.x>=0 && atTop.y+atTop.height<=view.h,'dock is inside the viewport');
+  assert.ok(view.w-(atTop.x+atTop.width)<=20,'dock is anchored to the right edge');
+  // A terminal docked on the right shrinks the content column; the dock stays clear of it.
+  await page.evaluate(()=>{document.documentElement.classList.add('term-drawer-open','term-dock-right');document.documentElement.style.setProperty('--term-space-right','380px');});
+  await page.waitForTimeout(50);
+  const withTerm=await dock.boundingBox();
+  assert.ok(withTerm.x+withTerm.width<=view.w-380,'dock clears a right-docked terminal');
+  await page.evaluate(()=>{document.documentElement.classList.remove('term-drawer-open','term-dock-right');document.documentElement.style.setProperty('--term-space-right','0px');});
+  await page.waitForTimeout(50);
   await until(async()=>/^Saved\b/.test((await dock.innerText()).trim()) && /Not submitted/.test(await dock.innerText()) && /HIGH/.test(await dock.innerText()),'dock shows Saved, submission and severity');
   // Changes from the finding bar update the list row and the dock together.
   await pick(page,'severity').click();
@@ -219,10 +227,11 @@ test('lane report rows and the fixed status dock show submission and severity',{
   await until(async()=>await page.locator('[data-dock-save]').textContent()===(await page.locator('[data-live-status]').textContent()),'dock save pill matches the live bar');
   await until(async()=>/^Saved$/.test((await page.locator('[data-dock-save]').textContent()).trim()),'dock returns to Saved');
   // Fixed positioning keeps it in the viewport when the page scrolls a long report.
+  const beforeScroll=await dock.boundingBox();
   await page.evaluate(()=>window.scrollTo(0, document.documentElement.scrollHeight));
   const scrolled=await dock.boundingBox();
-  assert.equal(Math.round(scrolled.y),Math.round(atTop.y),'dock stays at the same viewport bottom while scrolling');
-  assert.equal(Math.round(scrolled.x),Math.round(atTop.x),'dock stays at the same viewport left while scrolling');
+  assert.equal(Math.round(scrolled.y),Math.round(beforeScroll.y),'dock stays at the same viewport bottom while scrolling');
+  assert.equal(Math.round(scrolled.x+scrolled.width),Math.round(beforeScroll.x+beforeScroll.width),'dock stays at the same viewport right while scrolling');
   // Leaving Reports hides it.
   await page.goto(`${url}#/programs/web_bounty%2Forchard/web/findings`);
   await page.locator('.tabs').waitFor();
