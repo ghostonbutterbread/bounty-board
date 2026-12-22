@@ -307,8 +307,8 @@ test('report picker identifies paths and backend-supplied ownership without gues
   await page.route('**/api/data',route=>route.fulfill({json:data}));await openReport(page);
   const options=await page.locator('#report-select option').allTextContents();
   assert.match(options[0],/findings\/one\/final\.md/);assert.match(options[1],/findings\/two\/final\.md/);
-  assert.match(await page.locator('#app').innerText(),/Registered report/i);
-  assert.match(await page.locator('#app').innerText(),/SYN-1/);
+  assert.doesNotMatch(await page.locator('#app').innerText(),/Registered report/i);
+  assert.match(await page.locator('#app').innerText(),/Finding owner IDs: SYN-1/);
   await page.locator('#report-select').selectOption('findings/two/final.md');
   assert.match(await page.locator('#app').innerText(),/Unregistered/i);
   await page.locator('#report-select').selectOption('raw/index.md');
@@ -565,7 +565,7 @@ test('coverage and report ownership remain readable across themes on mobile', as
     await setTheme(page,themeName);
     assert.equal(await page.locator('html').getAttribute('data-theme'),themeName);
     await page.getByRole('link',{name:'Coverage',exact:true}).click();assert.ok(await page.getByText('Mapped inventory').isVisible());
-    await page.getByRole('link',{name:'Reports',exact:true}).click();assert.ok(await page.getByText(/Registered report/).isVisible());
+    await page.getByRole('link',{name:'Reports',exact:true}).click();assert.ok(await page.getByText(/Finding owner IDs: F01/).isVisible());
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,themeName);
   }
   await page.close();

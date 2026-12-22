@@ -180,10 +180,53 @@ test('legacy, unlinked and navigation reports; N/A from the bar',{timeout:120000
   await na.click();
   await page.locator('.toast').filter({hasText:'Marked N/A'}).waitFor();
   await until(async()=>await page.locator('#report-finding-host [data-na-toggle]').getAttribute('aria-pressed')==='true','N/A on');
-  // Generated navigation: no bar.
+  // The persistent status dock says no finding is linked.
+  await until(async()=>(await page.locator('#report-status-dock').innerText()).includes('Not linked'),'dock shows not linked');
+  // Generated navigation: no bar and no dock.
   await page.goto(`${url}#/programs/web_bounty%2Forchard/web/reports/active.md`);
   await page.locator('#live-report-host').waitFor();
   assert.equal(await page.locator('#report-finding-host').isHidden(),true);
+  await until(async()=>await page.locator('#report-status-dock').evaluate(el=>el.hidden),'dock hidden on generated navigation');
+}));
+
+test('lane report rows and the fixed status dock show submission and severity',{timeout:120000},()=>withBoard('writer-live',async({page,open,finding,url})=>{
+  await open(REPORT);
+  await bar(page).waitFor();
+  const F001='f001-stored-xss/orchard.example-xss-f001.md', F002='f002-invoice-idor/billing.orchard.example-idor-f002.md', UNLINKED='scratch/unmapped-notes.md';
+  const meta=path=>(page.locator(`[data-report-row][data-search*="${path}"]`).locator('.report-link-meta').innerText());
+  const dock=page.locator('#report-status-dock');
+  // The list replaces the report kind with the mapped finding's severity and submission state.
+  await until(async()=>/HIGH/.test(await meta(F001)) && /Not submitted/.test(await meta(F001)),'F001 row shows HIGH / Not submitted');
+  assert.doesNotMatch(await meta(F001),/Registered/i);
+  await until(async()=>/CRITICAL/.test(await meta(F002)) && /submitted/i.test(await meta(F002)) && /valid/i.test(await meta(F002)),'F002 row shows CRITICAL / Submitted valid');
+  await until(async()=>/No finding/.test(await meta(UNLINKED)),'unlinked row says No finding');
+  // The dock is fixed bottom-left and shows the save state plus the finding status.
+  await dock.waitFor();
+  assert.equal(await dock.evaluate(el=>getComputedStyle(el).position),'fixed');
+  const atTop=await dock.boundingBox();
+  assert.ok(atTop && atTop.x>=0 && atTop.y+atTop.height<=await page.evaluate(()=>innerHeight),'dock is inside the bottom of the viewport');
+  await until(async()=>/^Saved\b/.test((await dock.innerText()).trim()) && /Not submitted/.test(await dock.innerText()) && /HIGH/.test(await dock.innerText()),'dock shows Saved, submission and severity');
+  // Changes from the finding bar update the list row and the dock together.
+  await pick(page,'severity').click();
+  await page.getByRole('menu',{name:'Change severity'}).getByRole('menuitemradio',{name:'Critical'}).click();
+  await until(()=>finding('F001').severity==='CRITICAL','CRITICAL saved');
+  await until(async()=>/CRITICAL/.test(await dock.innerText()) && /CRITICAL/.test(await meta(F001)),'dock and row show CRITICAL');
+  await pick(page,'submission').click();
+  await page.getByRole('menu',{name:'Submission'}).getByRole('menuitemradio',{name:'Submitted',exact:true}).click();
+  await until(async()=>/submitted/i.test(await dock.innerText()) && /submitted/i.test(await meta(F001)),'dock and row show Submitted');
+  // Typing mirrors the live save pill into the dock and back to Saved.
+  await page.locator('#live-report-host .CodeMirror').evaluate(el=>{const cm=el.CodeMirror;cm.focus();cm.setValue(cm.getValue()+'\n\nDock sync line.\n');});
+  await until(async()=>await page.locator('[data-dock-save]').textContent()===(await page.locator('[data-live-status]').textContent()),'dock save pill matches the live bar');
+  await until(async()=>/^Saved$/.test((await page.locator('[data-dock-save]').textContent()).trim()),'dock returns to Saved');
+  // Fixed positioning keeps it in the viewport when the page scrolls a long report.
+  await page.evaluate(()=>window.scrollTo(0, document.documentElement.scrollHeight));
+  const scrolled=await dock.boundingBox();
+  assert.equal(Math.round(scrolled.y),Math.round(atTop.y),'dock stays at the same viewport bottom while scrolling');
+  assert.equal(Math.round(scrolled.x),Math.round(atTop.x),'dock stays at the same viewport left while scrolling');
+  // Leaving Reports hides it.
+  await page.goto(`${url}#/programs/web_bounty%2Forchard/web/findings`);
+  await page.locator('.tabs').waitFor();
+  await until(async()=>await dock.evaluate(el=>el.hidden),'dock hidden outside Reports');
 }));
 
 test('without the BBH writer the bar shows values and the pickers explain why they are off',{timeout:120000},()=>withBoard('readonly-live',async({page,open})=>{

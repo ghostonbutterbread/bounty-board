@@ -864,6 +864,14 @@
     const pill = s.el.querySelector('[data-live-status]');
     if (pill.textContent !== label) pill.textContent = label;
     pill.dataset.state = state;
+    // Keep the report status dock (report-finding.js) in step with the bar.
+    if (s.el.isConnected) {
+      const dockPill = document.querySelector('#report-status-dock [data-dock-save]');
+      if (dockPill) {
+        if (dockPill.textContent !== label) dockPill.textContent = label;
+        dockPill.dataset.state = state;
+      }
+    }
     const banners = [];
     if (s.recovered) banners.push(`<div class="message" role="status">Recovered unsaved text from this browser and merged it with the saved report. <button type="button" class="button" data-live-dismiss="recovered">Dismiss</button></div>`);
     if (!s.editable && s.ready) banners.push(`<div class="message" role="status">${s.reason === 'generated_navigation' ? 'Generated navigation is read-only.' : 'This report is read-only.'}</div>`);

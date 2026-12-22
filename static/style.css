@@ -599,9 +599,13 @@ a.link-button:hover{text-decoration:underline}
 .report-link[aria-current="page"]{box-shadow:inset 2px 0 0 var(--accent);padding-left:6px}
 .report-link-title{font-size:var(--text-md);font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .report-link-path{font-family:var(--font-mono);font-size:var(--text-xs);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.report-link-meta{flex:none;display:flex;align-items:center;gap:6px;font-size:var(--text-xs);color:var(--text-3)}
+.report-link-meta{flex:none;display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:4px 6px;font-size:var(--text-xs);color:var(--text-3)}
 .report-link-meta .id{margin:0}
-@media(max-width:760px){.report-link-meta .badge{display:none}}
+.report-link-meta .sev,.report-link-meta .badge{margin:0}
+.report-link-sub{display:inline-flex;align-items:center;gap:4px}
+/* Submission and severity are the row's key status; only time gives way on
+   narrow screens. */
+@media(max-width:760px){.report-link-meta time{display:none}}
 /* Phone top bar: three navigation items size to their labels (Recent reports added). */
 @media(max-width:650px){.app .nav a,.app.sidebar-collapsed .nav a{width:auto;flex:none;padding:6px}.nav{min-width:0;overflow-x:auto}}
 

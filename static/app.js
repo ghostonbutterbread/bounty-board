@@ -1428,11 +1428,18 @@
     const naCount=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && r.na===true).length;
     const items=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && !(hideNa && r.na===true)).sort((a,b)=>(typeof b.modified==='number'?b.modified:-1)-(typeof a.modified==='number'?a.modified:-1) || String(a.path??a.id).localeCompare(String(b.path??b.id)));
     const open=readStore('bounty-board-report-list-open',true)!==false;
-    const kinds={registered_report:'Registered',generated_report:'Generated',generated_navigation:'Navigation',unregistered:'Unregistered'};
+    // Rows show the mapped finding's submission state and severity instead of
+    // the report kind (see report-finding.js / report_packets.map_finding).
+    const lane=currentLane(), findings=Array.isArray(lane?.findings)?lane.findings:null;
     const rowsHtml=items.map(r=>{
       const name=String(r.title || r.name || r.id), path=String(r.path ?? ''), owners=Array.isArray(r.owner_fids) ? r.owner_fids.map(String) : [];
       const when=relativeTime(r.modified);
-      return `<li data-report-row${r.na===true?' class="is-na"':''} data-search="${esc([name,path,...owners].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''}><span class="report-link-title na-title">${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${owners.length?`<span class="id">${esc(owners[0])}</span>`:''}${kinds[r.kind]?`<span class="badge outline">${esc(kinds[r.kind])}</span>`:''}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?naModule.toggleHtml({program:program.id,lane:state.lane,path,na:r.na===true,label:name}):''}</span></li>`;
+      const finding=findings && r.finding_fid!=null ? findings.find(f=>String(f.id ?? f.fid)===String(r.finding_fid)) : null;
+      const fid=finding ? finding.id : owners[0];
+      const submission=finding ? `<span class="report-link-sub">${submissionBadge(finding)}</span>`
+        : findings ? r.finding_fid!=null ? `<span class="hint report-link-unlinked" title="Finding ${esc(r.finding_fid)} is not in the loaded ledger">Finding unavailable</span>` : '<span class="hint report-link-unlinked">No finding</span>'
+          : '';
+      return `<li data-report-row${r.na===true?' class="is-na"':''} data-search="${esc([name,path,...owners].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''}><span class="report-link-title na-title">${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${fid?`<span class="id">${esc(fid)}</span>`:''}${finding?sevBadge(finding.severity):''}${submission}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?naModule.toggleHtml({program:program.id,lane:state.lane,path,na:r.na===true,label:name}):''}</span></li>`;
     }).join('');
     return `<details class="report-browser" data-report-browser data-na-scope="report-list"${open?' open':''}><summary>Reports in this lane <span class="count">${items.length}</span></summary><div class="report-browser-tools"><div class="input-icon">${icon('search')}<input id="report-filter" type="search" aria-label="Filter report list by name, path or finding" placeholder="Filter by name, path or finding" value="${esc(state.filters.reports||'')}" autocomplete="off"></div>${navCount?`<label class="report-nav-toggle"><input type="checkbox" id="report-nav-toggle"${showNav?' checked':''}> Show generated navigation (${navCount})</label>`:''}${naModule?`<label class="na-hide-toggle"><input type="checkbox" id="report-hide-na"${hideNa?' checked':''}> Hide N/A</label>${hideNa && naCount?`<span class="na-hidden-note">${naCount} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-report-show-na>Show</button></span>`:''}`:''}<span class="hint num" id="report-filter-count"></span></div>${items.length?`<ul class="report-links" aria-label="Report links">${rowsHtml}</ul>`:''}<p class="state" id="report-filter-empty"${items.length?' hidden':''}>${items.length?'No reports match this filter.':hideNa && naCount?'Every report here is marked N/A.':'Only generated navigation in this lane.'}</p><p class="hint">Middle-click or Ctrl/Cmd+click a report to open it in a new tab.</p></details>`;
   }
@@ -1461,12 +1468,15 @@
     // A packet file is opened only by its own route; the default is a listed report.
     if(!all.some(r=>String(r.id)===state.report)) state.report=String((listed[0]||all[0]).id??'');
     const report=reportById(state.report); if(!report || report.id==null)return '<section class="panel panel-pad"><h2>Reports</h2><div class="state">Reports need stable IDs before they can be opened.</div></section>';
-    const kindNames={registered_report:'Registered report',generated_report:'Generated report',generated_navigation:'Generated navigation',unregistered:'Unregistered artifact',unknown:'Ownership unknown',packet_file:'Packet file'};
-    const kind=report.kind == null ? 'Ownership not provided' : (kindNames[report.kind] || String(report.kind));
+    const kindNames={generated_report:'Generated report',generated_navigation:'Generated navigation',unregistered:'Unregistered artifact',unknown:'Ownership unknown',packet_file:'Packet file'};
+    // Registered reports no longer carry a kind label; the finding status is
+    // shown in the list and the finding bar. Other kinds stay identified.
+    const kind=report.kind === 'registered_report' ? '' : report.kind == null ? 'Ownership not provided' : (kindNames[report.kind] || String(report.kind));
     const owner=Array.isArray(report.owner_fids) && report.owner_fids.length ? `Finding owner IDs: ${report.owner_fids.map(display).join(', ')}` : '';
+    const detail=[kind,owner,report.path?`Path: ${report.path}`:''].filter(Boolean).join(' | ');
     // The picker lists main reports only; on a packet file its main report is selected.
     const selected=listedIdFor(report.id);
-    const picker=`<label class="hint" for="report-select">Report</label><br><select id="report-select" class="report-picker">${listed.filter(r=>r.id!=null).map(r=>opt(r.id,r.path || r.title || r.id,String(r.id)===selected)).join('')}</select><p class="hint record-value">${esc(kind)}${owner ? ` | ${esc(owner)}` : ''}${report.path ? ` | Path: ${esc(report.path)}` : ''}</p>${reportBrowser(listed)}${packetSwitcher(report,all)}`;
+    const picker=`<label class="hint" for="report-select">Report</label><br><select id="report-select" class="report-picker">${listed.filter(r=>r.id!=null).map(r=>opt(r.id,r.path || r.title || r.id,String(r.id)===selected)).join('')}</select><p class="hint record-value">${esc(detail)}</p>${reportBrowser(listed)}${packetSwitcher(report,all)}`;
     if(state.data?.capabilities?.live_edit){
       // The live editor module owns this host; it persists across renders.
       const program=currentProgram();

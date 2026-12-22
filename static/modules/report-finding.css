@@ -20,3 +20,22 @@
 .fbar-class{font-family:var(--font-mono);text-transform:none}
 .fbar-more{margin-left:calc(-1 * var(--space-2))}
 .finding-bar .na-toggle{margin:0}
+/* Persistent report status dock (report-finding.js): fixed bottom-left so the
+   save state and the finding's submission/severity stay visible while a long
+   report scrolls. Clears the sidebar, a docked terminal and narrow layouts. */
+.report-status-dock{position:fixed;z-index:35;left:calc(var(--sidebar-w) + var(--space-4) + var(--term-space-left,0px));bottom:calc(var(--space-4) + var(--term-space-bottom,0px));display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;max-width:min(660px,calc(100vw - var(--sidebar-w) - var(--space-8) - var(--term-space-left,0px) - var(--term-space-right,0px)));padding:5px 10px;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--surface-raised);box-shadow:var(--shadow-lg);font-size:var(--text-xs);color:var(--text-2)}
+.report-status-dock[hidden]{display:none}
+.app.sidebar-collapsed ~ .report-status-dock{left:calc(var(--sidebar-rail) + var(--space-4) + var(--term-space-left,0px))}
+.report-status-dock .live-pill{flex:none}
+.report-status-dock .dock-sep{flex:none;width:1px;height:16px;background:var(--border)}
+.report-status-dock .dock-field{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.report-status-dock .dock-key{color:var(--text-3);font-size:var(--text-xs);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+.report-status-dock .dock-fid{color:var(--accent-text);font-size:var(--text-xs);font-weight:600;text-decoration:none}
+.report-status-dock .dock-fid:hover{text-decoration:underline}
+.report-status-dock .sev,.report-status-dock .badge{margin:0}
+@media (max-width:900px){
+  .report-status-dock,.app.sidebar-collapsed ~ .report-status-dock{left:calc(var(--sidebar-rail) + var(--space-4) + var(--term-space-left,0px));max-width:min(660px,calc(100vw - var(--sidebar-rail) - var(--space-8) - var(--term-space-left,0px) - var(--term-space-right,0px)))}
+}
+@media (max-width:650px){
+  .report-status-dock,.app.sidebar-collapsed ~ .report-status-dock{left:calc(12px + var(--term-space-left,0px));bottom:calc(12px + var(--term-space-bottom,0px));max-width:calc(100vw - 24px - var(--term-space-left,0px) - var(--term-space-right,0px))}
+}

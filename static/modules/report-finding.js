@@ -20,6 +20,11 @@
  * restores focus to a [data-fbar] control. The bar is repainted from the
  * loaded finding row when its HTML changes, so a change made here or
  * anywhere else shows at once.
+ *
+ * A fixed bottom-left status dock (#report-status-dock) mirrors the live
+ * editor's save state (updated by live-editor.js) and the finding's
+ * submission state and severity while a long report scrolls. It is hidden
+ * outside report views and on generated navigation.
  */
 (() => {
   'use strict';
@@ -55,6 +60,40 @@
     const na = NA();
     if (!na || !report?.path) return '';
     return field('Report', na.toggleHtml({program: program.id, lane: lane.name, path: String(report.path), na: report.na === true, label: String(report.name || report.path)}));
+  }
+
+  // Persistent bottom-left status dock. Save state is mirrored from the live
+  // editor's status pill by live-editor.js's paint().
+  function dockHost() {
+    let el = document.getElementById('report-status-dock');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'report-status-dock';
+      el.className = 'report-status-dock';
+      el.setAttribute('aria-label', 'Report status');
+      el.hidden = true;
+      document.body.append(el);
+    }
+    return el;
+  }
+  function dockHtml(found) {
+    const parts = [];
+    const live = document.querySelector('#live-report-host [data-live-status]');
+    if (live) parts.push(`<span class="live-pill" data-dock-save data-state="${esc(live.dataset.state || 'opening')}">${esc(live.textContent || '')}</span>`);
+    if (found.pending) {
+      parts.push(`<span class="hint">${icon('circle-o-notch fa-spin')} Loading finding…</span>`);
+    } else if (found.none) {
+      parts.push(`<span class="dock-field"><span class="dock-key">Finding</span><span class="badge outline"${found.missing ? ` title="Finding ${esc(found.missing)} is not in this lane's ledger"` : ''}>${found.missing ? 'Unavailable' : 'Not linked'}</span></span>`);
+    } else if (found.entry) {
+      const {program, lane, row} = found.entry;
+      const fid = String(row.id);
+      const findingHref = ctx.hrefFor({program: program.id, lane: lane.name, section: 'findings', finding: fid});
+      const sub = ctx.ui.submissionLabel(row);
+      parts.push(`<a class="dock-fid id" href="${esc(findingHref)}" title="Open finding ${esc(fid)} in the Findings ledger">${esc(fid)}</a>`);
+      parts.push(`<span class="dock-field"><span class="dock-key">Submission</span><span title="Submission: ${esc(sub)}">${ctx.ui.submissionBadge(row)}</span></span>`);
+      parts.push(`<span class="dock-field"><span class="dock-key">Severity</span>${ctx.ui.severityBadge(row.severity)}</span>`);
+    }
+    return parts.join('<span class="dock-sep" aria-hidden="true"></span>');
   }
 
   function barHtml(place, found) {
@@ -148,8 +187,12 @@
     name: 'report-finding',
     afterRender(context) {
       ctx = context;
+      const dock = dockHost();
       const host = ctx.app.querySelector('#report-finding-host');
-      if (!host || !FA()) return;
+      if (!host || !FA()) {
+        if (!dock.hidden || dock.__html) { dock.hidden = true; dock.innerHTML = ''; dock.__html = ''; }
+        return;
+      }
       const where = place(host), found = findingFor(where);
       const html = found.skip ? '' : barHtml(where, found);
       if (host.__html !== html) {
@@ -161,6 +204,9 @@
       }
       host.hidden = !html;
       host.onclick = onClick;
+      const docked = found.skip ? '' : dockHtml(found);
+      if (dock.__html !== docked) { dock.innerHTML = docked; dock.__html = docked; }
+      dock.hidden = !docked;
     },
   });
 })();
