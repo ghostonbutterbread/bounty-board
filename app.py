@@ -1802,11 +1802,12 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                           'severity': ({k for k, _ in finding_facets.SEVERITIES}, len(finding_facets.SEVERITIES)),
                           'duplicate_risk': ({k for k, _ in finding_facets.DUPLICATE_RISKS}, len(finding_facets.DUPLICATE_RISKS)),
                           'class': ({k for k, _ in finding_facets.class_options()}, len(finding_facets.class_options())),
-                          'submission': ({k for k, _ in finding_facets.SUBMISSIONS}, len(finding_facets.SUBMISSIONS))}
+                          'submission': ({k for k, _ in finding_facets.SUBMISSIONS}, len(finding_facets.SUBMISSIONS)),
+                          'order': (None, len(finding_facets.ORDER_COLUMNS))}
             try:
                 params = parse_qs(url.query, keep_blank_values=True, strict_parsing=bool(url.query),
                                   encoding='utf-8', errors='strict', max_num_fields=200)
-                allowed = {'limit', 'offset', 'within', 'q', 'order', 'nav', 'hide_na', *repeatable}
+                allowed = {'limit', 'offset', 'within', 'q', 'nav', 'hide_na', *repeatable}
                 if not set(params) <= allowed or any(len(v) != 1 for k, v in params.items() if k not in repeatable):
                     raise ValueError('invalid parameters')
                 for name, (values, most) in repeatable.items():
@@ -1830,11 +1831,11 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 query = params.get('q', [''])[0]
                 if len(query) > MAX_QUERY or '\0' in query:
                     raise ValueError('invalid query')
-                order = params.get('order', ['newest'])[0]
+                order = finding_facets.parse_order(params.get('order', []))
                 nav = params.get('nav', ['0'])[0]
                 hide_na = params.get('hide_na', ['0'])[0]
-                if order not in ('newest', 'oldest', 'focus', 'severity', 'class') or nav not in ('0', '1') or hide_na not in ('0', '1'):
-                    raise ValueError('invalid order')
+                if nav not in ('0', '1') or hide_na not in ('0', '1'):
+                    raise ValueError('invalid flag')
             except (ValueError, UnicodeError):
                 return self.reply(400, {'error': 'invalid_recent_reports', 'message': 'Invalid recent report parameters.'})
             if not search_slots.acquire(blocking=False):

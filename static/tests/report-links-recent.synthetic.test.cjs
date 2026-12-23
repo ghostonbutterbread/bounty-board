@@ -194,7 +194,7 @@ test('Recent reports view: newest first across programs, filters, sort, links; d
   await rowsSettled(['Globex SQLi report', 'Stored XSS report', 'Initech APK notes', 'Invoice IDOR report', 'API token report', 'Acme working notes', 'Globex old draft']);
   assert.match(await page.locator('.recent-status').innerText(), /Showing 1 to 7 of 7 reports/);
   const row = page.locator('tr[data-recent-row][data-path="confirmed/stored xss.md"]');
-  assert.match(await row.innerText(), /acme-cloud[\s\S]*web[\s\S]*AC-1[\s\S]*HIGH[\s\S]*2 h ago/);
+  assert.match(await row.innerText(), /AC-1[\s\S]*acme-cloud[\s\S]*web[\s\S]*HIGH[\s\S]*2 h ago/);
   assert.ok(await row.locator('time').getAttribute('title'), 'absolute time on hover');
   assert.equal(await row.locator('a.recent-link').getAttribute('href'), reportRoute('web_bounty/acme-cloud', 'web', 'confirmed/stored xss.md'));
   // Time windows.

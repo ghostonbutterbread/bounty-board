@@ -61,12 +61,13 @@ def is_meta(rel):
 
 def counts_for_time(rel):
     """True when a file inside a packet moves the packet's time: regular files
-    except dot names, ``*.tmp`` and anything under ``_meta/``."""
+    except dot names, ``*.tmp``, Python bytecode (running a PoC writes it; nobody
+    edited the packet) and anything under ``_meta/``."""
     parts = rel.split('/')
     if len(parts) < 2:
         return False
     return (not any(p.startswith('.') for p in parts[1:]) and not parts[-1].lower().endswith('.tmp')
-            and '_meta' not in parts[1:-1])
+            and '_meta' not in parts[1:-1] and '__pycache__' not in parts[1:-1] and not parts[-1].lower().endswith('.pyc'))
 
 
 def tier(name, fid):

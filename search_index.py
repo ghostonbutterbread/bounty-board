@@ -576,11 +576,11 @@ class SearchIndex:
         Facet counts for programs, lanes, severities, duplicate risks, classes
         and submissions each ignore their own filter.
 
-        `order`: newest, oldest, severity (highest first, ties by duplicate
-        risk then newest, no linked finding last), focus (what to work on:
-        finding_facets.focus_rank, then newest) or class (category label A to
-        Z, Unclassified then no linked finding last, ties by severity then
-        newest).
+        `order`: newest, oldest, focus (what to work on:
+        finding_facets.focus_rank, then newest), or one or more columns, most
+        significant first, "-" reversing one (finding_facets.ORDER_COLUMNS).
+        Ties: severity highest first, duplicate risk lowest first, then newest.
+        Rows without a value in a column come last in either direction.
 
         `na_keys` is the set of Board N/A marks ("family/program/lane/path"),
         or None when that store is unavailable. With `hide_na`, marked reports
@@ -589,6 +589,7 @@ class SearchIndex:
         falls within the returned page's span.
         """
         started = time.perf_counter()
+        order = finding_facets.parse_order([order] if isinstance(order, str) else order)
         snapshot = self._activate(fresh_wait, keep_alive=False)
         now = time.time()
         since = now - within if within is not None else None
@@ -636,7 +637,7 @@ class SearchIndex:
                     every = all(ok.values())
                     if na and hiding:
                         if every:
-                            hidden.append(((r['mtime'], pid, l['lane'], rel), sev, cls, None, focus))
+                            hidden.append(((r['mtime'], pid, l['lane'], rel), sev, cls, None, focus, (dup, sub, r['title_low'])))
                         continue
                     present.add(cls)  # after the N/A check: hidden reports add no class option
                     for facet, key in (('program', pid), ('lane', l['lane']), ('sev', sev), ('dup', dup), ('cls', cls),
@@ -644,18 +645,30 @@ class SearchIndex:
                         if all(v for k, v in ok.items() if k != facet):
                             counts[facet][key] = counts[facet].get(key, 0) + 1
                     if every:
-                        matches.append(((r['mtime'], pid, l['lane'], rel), sev, cls, (r, owner, na), focus))
+                        matches.append(((r['mtime'], pid, l['lane'], rel), sev, cls, (r, owner, na), focus, (dup, sub, r['title_low'])))
         all_class_labels = dict(finding_facets.class_options())
 
+        column_value = {'severity': lambda m: m[1], 'class': lambda m: m[2], 'duplicate_risk': lambda m: m[5][0],
+                        'submission': lambda m: m[5][1], 'title': lambda m: m[5][2],
+                        'program': lambda m: names[m[0][1]][0], 'lane': lambda m: m[0][2]}
+
         def order_rows(rows):
-            rows.sort(key=lambda m: m[0], reverse=order != 'oldest')
-            if order == 'severity':
-                rows.sort(key=lambda m: m[4][1:])
-            elif order == 'focus':
+            rows.sort(key=lambda m: m[0], reverse=order != ['oldest'])
+            if order == ['focus']:
                 rows.sort(key=lambda m: m[4])
-            elif order == 'class':
-                rows.sort(key=lambda m: (finding_facets.class_sort(m[2], all_class_labels.get(m[2], m[2])),
-                                         finding_facets.SEVERITY_RANK[m[1]]))
+            elif order[0] not in finding_facets.SOLO_ORDERS:
+                # Stable sorts, least significant column first.
+                for token in reversed(finding_facets.order_with_ties(order)):
+                    column, reverse = token.removeprefix('-'), token.startswith('-')
+                    value = column_value[column]
+
+                    def key(m):
+                        return finding_facets.order_key(column, reverse, value(m), all_class_labels)
+                    if reverse and column in ('class', 'program', 'lane', 'title'):
+                        rows.sort(key=lambda m: key(m)[1], reverse=True)
+                        rows.sort(key=lambda m: key(m)[0])
+                    else:
+                        rows.sort(key=key)
             return rows
         order_rows(matches)
         page_hidden = 0
@@ -674,7 +687,7 @@ class SearchIndex:
                 run = 0
                 visible += 1
         items = []
-        for (mtime, pid, lane_name, rel), sev, cls, (r, owner, na), _ in matches[offset:offset + limit]:
+        for (mtime, pid, lane_name, rel), sev, cls, (r, owner, na), _, _ in matches[offset:offset + limit]:
             finding = None
             if owner is not None:
                 finding = {'fid': owner['fid'], 'title': owner['title'], 'severity': owner['severity'],
@@ -699,7 +712,7 @@ class SearchIndex:
             return [{'key': k, 'label': label, 'count': counts[name].get(k, 0)} for k, label in options
                     if shown is None or k in shown]
         return {'index_state': self.state(), 'root_instance': self._instance, 'now': now,
-                'total': len(matches), 'total_reports': total_reports, 'offset': offset, 'limit': limit, 'order': order,
+                'total': len(matches), 'total_reports': total_reports, 'offset': offset, 'limit': limit, 'order': ','.join(order),
                 'items': items, 'na_available': na_keys is not None, 'na_hidden': len(hidden),
                 'na_hidden_page': page_hidden,
                 'facets': {'programs': sorted(({'id': pid, 'name': names[pid][0], 'family': names[pid][1], 'count': n}

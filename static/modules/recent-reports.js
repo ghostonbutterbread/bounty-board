@@ -27,9 +27,11 @@
  * defaults. Filters are dropdowns along the top (filter-bar.js): Submission,
  * Severity, Duplicate risk, Class, Modified, Program, Lane, Options, with counts from the
  * server's facets (each ignoring its own filter). URL keys sub, sev, dup, class
- * and lane repeat; order is newest, oldest, focus (what to work on first:
- * finding_facets.focus_rank), severity or class. A Class column shows
- * the normalized category. A row a pill edit moved out of the filter stays,
+ * and lane repeat. A Class column shows the normalized category.
+ * Sorting (sort-stack.js): every column header sorts, and columns combine in the
+ * order they are clicked. order is newest, oldest or focus (what to work on
+ * first: finding_facets.focus_rank), or repeats once per column, "-" for the
+ * flipped direction: order=severity&order=-duplicate_risk. The server sorts. A row a pill edit moved out of the filter stays,
  * dimmed with "No longer matches", until a filter change or "Refresh list". */
 (() => {
   'use strict';
@@ -40,16 +42,38 @@
   const DEFAULT_WINDOW = '7d';
   const MAX_PAGE = 20000; // the server accepts offsets up to 1,000,000
   let ctx = null;
-  const ORDERS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['focus', 'Focus: work on first'], ['severity', 'Severity'], ['class', 'Class']];
+  // One-click orders in the Sort menu; the column headers reach every other one.
+  const ORDERS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['focus', 'Focus: work on first'], ['severity', 'Severity, high first'], ['duplicate_risk', 'Duplicate risk, low first'], ['class', 'Class']];
+  const BS = () => window.BoardSort;
+  const AZ = {asc: 'A to Z', desc: 'Z to A'};
+  const COLUMNS = {
+    title: {label: 'Report', name: 'title', solo: true, ...AZ}, class: {label: 'Class', ...AZ}, program: {label: 'Program', ...AZ}, lane: {label: 'Lane', ...AZ},
+    severity: {label: 'Severity', asc: 'high first', desc: 'low first', inverted: true}, duplicate_risk: {label: 'Dup risk', name: 'duplicate risk', asc: 'low first', desc: 'high first'},
+    submission: {label: 'Submission', asc: 'not submitted first', desc: 'closed first'},
+    modified: {label: 'Modified', name: 'modified', first: 'desc', desc: 'newest first', asc: 'oldest first', solo: true}, focus: {label: 'Focus', solo: true, asc: 'work on first', desc: 'work on first'}};
+  // The order as the API and the link spell it (["severity", "-duplicate_risk"]) and as sort-stack.js steps.
+  const NAMED = {newest: {key: 'modified', dir: 'desc'}, oldest: {key: 'modified', dir: 'asc'}, focus: {key: 'focus', dir: 'asc'}};
+  const stepsOf = order => order.map(t => NAMED[t] || {key: t.replace(/^-/, ''), dir: t.startsWith('-') ? 'desc' : 'asc'});
+  const orderOf = steps => !steps.length ? ['newest'] : steps.map(s => s.key === 'modified' ? (s.dir === 'desc' ? 'newest' : 'oldest') : s.key === 'focus' ? 'focus' : `${s.dir === 'desc' ? '-' : ''}${s.key}`);
+  // A link or a stored preference: anything unknown, repeated or wrongly combined is newest first.
+  function validOrder(value) {
+    const order = (Array.isArray(value) ? value : [value]).filter(v => typeof v === 'string');
+    if (order.length === 1 && Object.hasOwn(NAMED, order[0])) return order;
+    const keys = order.map(t => t.replace(/^-/, ''));
+    const ok = order.length && new Set(keys).size === keys.length && keys.every(k => Object.hasOwn(COLUMNS, k) && !['modified', 'focus'].includes(k) && (keys.length === 1 || !COLUMNS[k].solo));
+    return ok ? order : ['newest'];
+  }
   const FB = () => window.BoardFilterBar;
-  const panel = {data: null, at: 0, source: null, loading: false, error: '', seq: 0, waitTimer: 0, waited: 0, retry: 0, showNa: false};
+  const panel = {data: null, at: 0, source: null, loading: false, error: '', seq: 0, waitTimer: 0, waited: 0, retry: 0, showNa: false, order: 'newest'};
   // #recon-reports-host (Recon program page): the same rows, one program and lane.
   const scoped = {data: null, at: 0, key: '', loading: false, error: '', seq: 0, retry: 0, showNa: false};
   const SCOPED_LIMIT = 20;
   // Which list a row or button belongs to: the dashboard panel, the Recon reports panel or the view.
   const scopeOf = node => node.closest('#dashboard-recent-host') ? '#dashboard-recent-host' : node.closest('#recon-reports-host') ? '#recon-reports-host' : node.closest('#submissions-host') ? '#submissions-host' : '#recent-reports-host';
   const PANEL_NA = 'bounty-board-recent-panel-show-na'; // per browser, like the view's filters
+  const PANEL_ORDER = 'bounty-board-recent-panel-order';
   try { panel.showNa = (window.BoardPreferences?.get(PANEL_NA) ?? localStorage.getItem(PANEL_NA)) === '1'; } catch {}
+  try { if ((window.BoardPreferences?.get(PANEL_ORDER) ?? localStorage.getItem(PANEL_ORDER)) === 'focus') panel.order = 'focus'; } catch {}
   // Rows for mapped findings that are not in the loaded workspace data yet
   // (cold start): one shared object per finding, so the view and the panel
   // show the same values after a save.
@@ -116,9 +140,10 @@
     LA().setDraggedEntry(entry);
   });
   const naHtml = item => NA() ? NA().toggleHtml({program: item.program, lane: item.lane, path: item.path, na: item.na === true, label: item.title || item.name, disabled: item.naAvailable === false ? true : null}) : '';
-  const findingCell = item => item.finding
-    ? `<span class="recent-finding-cell"><a class="link-button id-link" href="${esc(ctx.hrefFor({program: item.program, lane: item.lane, section: 'findings', finding: item.finding.fid}))}" title="${esc(item.finding.title || '')}">${esc(item.finding.fid)}</a>${pickHtml(item, 'sev')}${pickHtml(item, 'dup')}${pickHtml(item, 'sub')}</span>`
-    : (item.owner_fids && item.owner_fids.length ? `<span class="id">${esc(item.owner_fids[0])}</span>` : '<span class="hint">None</span>');
+  // The finding's ID, before the path under the report title; its values have their own columns.
+  const fidHtml = item => item.finding
+    ? `<a class="link-button id-link" href="${esc(ctx.hrefFor({program: item.program, lane: item.lane, section: 'findings', finding: item.finding.fid}))}" title="${esc(`Open finding ${item.finding.fid}: ${item.finding.title || ''}`)}">${esc(item.finding.fid)}</a>`
+    : item.owner_fids && item.owner_fids.length ? `<span class="recent-owner">${esc(item.owner_fids[0])}</span>` : '';
   // Class column: normalized category, subclass muted, raw class in the tooltip.
   const classCell = item => {
     const c = item.finding?.class;
@@ -148,14 +173,16 @@
     const row = el.closest('[data-recent-row]');
     const which = el.matches('[data-na-toggle]') ? '[data-na-toggle]' : el.dataset.recentPick ? `[data-recent-pick="${el.dataset.recentPick}"]`
       : el.matches('a.recent-link') ? 'a.recent-link' : el.matches('a.id-link') ? 'a.id-link'
-        : el.dataset.facetOpen ? `[data-facet-open="${CSS.escape(el.dataset.facetOpen)}"]` : el.id ? `#${CSS.escape(el.id)}`
+        : el.dataset.recentSort ? `[data-recent-sort="${el.dataset.recentSort}"]` : el.dataset.facetOpen ? `[data-facet-open="${CSS.escape(el.dataset.facetOpen)}"]` : el.id ? `#${CSS.escape(el.id)}`
           : ['data-recent-refresh', 'data-recent-panel-na', 'data-recent-scoped-na', 'data-recent-show-na'].map(a => el.hasAttribute(a) ? `[${a}]` : null).find(Boolean)
+            || (el.dataset.recentPanelOrder ? `[data-recent-panel-order="${el.dataset.recentPanelOrder}"]` : null)
             || (el.dataset.recentPage ? `[data-recent-page="${el.dataset.recentPage}"]` : null);
     return which ? {host: `#${host.id}`, which, row: row ? {path: row.dataset.path, program: row.dataset.program, lane: row.dataset.lane} : null} : null;
   }
   function findMark(box, mark) {
     if (!box || !mark) return null;
-    if (!mark.row) return box.querySelector(mark.which);
+    // Narrow lists show the sort buttons as a bar instead of the header: take the visible one.
+    if (!mark.row) { const all = [...box.querySelectorAll(mark.which)]; return all.find(el => el.offsetParent !== null) || all[0] || null; }
     const again = [...box.querySelectorAll('[data-recent-row]')].find(r => r.dataset.path === mark.row.path && r.dataset.program === mark.row.program && r.dataset.lane === mark.row.lane);
     return again?.querySelector(mark.which) || null;
   }
@@ -193,9 +220,10 @@
   // defaults. Submissions is Recent with the submission filter fixed to the
   // submitted buckets (submitted, valid, duplicate; none checked = all three).
   function createList(cfg) {
-    const L = {window: cfg.defaultWindow, programs: [], lanes: [], subs: [], sevs: [], dups: [], classes: [], q: '', order: 'newest', nav: false, hideNa: true, offset: 0,
+    const L = {window: cfg.defaultWindow, programs: [], lanes: [], subs: [], sevs: [], dups: [], classes: [], q: '', order: ['newest'], nav: false, hideNa: true, offset: 0,
       data: null, at: 0, source: null, loading: false, error: '', seq: 0, controller: null, retry: 0, timer: 0, qTimer: 0, keep: true, taxWaited: false};
     const P = cfg.id; // id prefix for controls (#recent-filter, #submissions-filter, ...)
+    const columns = {...COLUMNS, submission: {...COLUMNS.submission, ...cfg.submissionWords}};
     const subKeys = () => new Set(cfg.subOptions().map(([k]) => k));
     const sevOptions = () => (FB()?.SEVERITIES || []).filter(([k]) => cfg.withNone || k !== FB().NONE);
     const dupOptions = () => (FB()?.DUPLICATE_RISKS || []).filter(([k]) => cfg.withNone || k !== FB().NONE);
@@ -206,7 +234,7 @@
       const saved = JSON.parse(window.BoardPreferences?.get(cfg.prefs) ?? localStorage.getItem(cfg.prefs) ?? 'null');
       if (saved && typeof saved === 'object') {
         if (WINDOWS.some(([k]) => k === saved.window)) L.window = saved.window;
-        if (ORDERS.some(([k]) => k === saved.order)) L.order = saved.order;
+        L.order = validOrder(saved.order);
         L.nav = saved.nav === true;
         L.hideNa = saved.hideNa !== false;
         const strings = value => Array.isArray(value) ? value.filter(v => typeof v === 'string').slice(0, 100) : [];
@@ -217,7 +245,7 @@
       }
     } catch {} }
     restorePrefs();
-    const snapshot = () => ({window: L.window, order: L.order, nav: L.nav, hideNa: L.hideNa, programs: L.programs, lanes: L.lanes, subs: L.subs, sevs: L.sevs, dups: L.dups, classes: L.classes});
+    const snapshot = () => ({window: L.window, order: L.order.length === 1 ? L.order[0] : L.order, nav: L.nav, hideNa: L.hideNa, programs: L.programs, lanes: L.lanes, subs: L.subs, sevs: L.sevs, dups: L.dups, classes: L.classes});
     let shared = JSON.parse(JSON.stringify(snapshot()));
     const savePrefs = () => {
       const next = snapshot(), raw = JSON.stringify(next);
@@ -244,7 +272,7 @@
       for (const p of L.programs) params.append('program', p);
       for (const l of L.lanes) params.append('lane', l);
       if (L.q.trim()) params.set('q', L.q.trim().slice(0, 200));
-      params.set('order', L.order);
+      for (const t of L.order) params.append('order', t);
       if (L.nav) params.set('nav', '1');
       if (!L.hideNa) params.set('na', 'show');
       const page = Math.floor(L.offset / PAGE) + 1;
@@ -262,7 +290,7 @@
       L.subs = params.getAll('sub').slice(0, 20); L.sevs = params.getAll('sev').slice(0, 20); L.dups = params.getAll('dup').slice(0, 20); L.classes = params.getAll('class').slice(0, 40);
       validateFacets();
       L.q = clean(params.get('q') || '').slice(0, 200);
-      L.order = ORDERS.some(([k]) => k === params.get('order')) ? params.get('order') : 'newest';
+      L.order = validOrder(params.getAll('order'));
       L.nav = params.get('nav') === '1';
       L.hideNa = params.get('na') !== 'show';
       const page = /^[0-9]{1,6}$/.test(params.get('page') || '') ? Number(params.get('page')) : 1;
@@ -301,7 +329,8 @@
 
     // ---- loading -------------------------------------------------------------
     function params() {
-      const out = new URLSearchParams({limit: String(PAGE), offset: String(L.offset), order: L.order});
+      const out = new URLSearchParams({limit: String(PAGE), offset: String(L.offset)});
+      for (const t of L.order) out.append('order', t);
       const seconds = WINDOWS.find(([k]) => k === L.window)?.[2];
       if (seconds) out.set('within', String(seconds));
       for (const p of L.programs) out.append('program', p);
@@ -400,10 +429,24 @@
         anchor: () => inHost(`[data-facet-open="${CSS.escape(key)}"]`)});
     }
 
+    // ---- sorting ---------------------------------------------------------------
+    const preset = () => L.order.length === 1 && ORDERS.some(([k]) => k === L.order[0]) ? L.order[0] : '';
+    // "By columns" stands for an order made with the headers; it cannot be picked.
+    const orderOptions = () => `${preset() ? '' : '<option value="" selected disabled>By columns</option>'}${ORDERS.map(([k, label]) => `<option value="${k}"${k === preset() ? ' selected' : ''}>${esc(label)}</option>`).join('')}`;
+    function setOrder(order) { L.order = order; changed(); paint(); }
+    // The whole order in words, with the ties the server settles (finding_facets.order_with_ties).
+    function sortText() {
+      if (L.order.length === 1 && ['newest', 'oldest'].includes(L.order[0])) return '';
+      if (L.order[0] === 'focus') return 'Focus order: open findings first, by severity (high first), then duplicate risk (low first), then newest';
+      const steps = stepsOf(L.order);
+      for (const key of ['severity', 'duplicate_risk']) if (!steps.some(s => s.key === key)) steps.push({key, dir: 'asc'});
+      return `Sorted by ${BS().describe(steps, columns)}, then newest`;
+    }
+
     // ---- rendering ---------------------------------------------------------------
     function controlsHtml() {
       const m = FB() ? model() : null;
-      const sort = `<label class="recent-sort"><span>Sort</span><select id="${P}-order" aria-label="Sort">${ORDERS.map(([k, label]) => `<option value="${k}"${k === L.order ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
+      const sort = `<label class="recent-sort"><span>Sort</span><select id="${P}-order" aria-label="Sort">${orderOptions()}</select></label>`;
       return `<div class="recent-toolbar facet-toolbar"><div class="facet-bar-host" data-facet-bar>${m ? FB().barHtml(m) : ''}</div>
         <div class="input-icon recent-filter">${icon('search')}<input id="${P}-filter" type="search" aria-label="${esc(cfg.searchLabel)}" placeholder="Filter by title or path" value="${esc(L.q)}" autocomplete="off"></div>
         ${sort}
@@ -423,8 +466,9 @@
         if (stale) bits.push(`${stale} ${stale === 1 ? 'row no longer matches' : 'rows no longer match'} the filters and ${stale === 1 ? 'stays' : 'stay'} until you change a filter or refresh the list`);
       }
       if (L.loading) bits.push(d ? 'updating' : `Loading ${cfg.noun.toLowerCase()}`);
+      const sorted = sortText() ? ` <span class="recent-sorted">${esc(sortText())}. <button type="button" class="link-button" data-recent-sort-reset>Reset sort</button></span>` : '';
       const hidden = L.hideNa && d?.na_hidden > 0 ? ` <span class="na-hidden-note">${d.na_hidden} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-recent-show-na>Show</button></span>` : '';
-      return `${esc(bits.join('. '))}${bits.length ? '.' : ''}${hidden}${L.error ? ` <span class="recent-error">${esc(L.error)}</span>` : ''}`;
+      return `${esc(bits.join('. '))}${bits.length ? '.' : ''}${sorted}${hidden}${L.error ? ` <span class="recent-error">${esc(L.error)}</span>` : ''}`;
     }
     function resultsHtml() {
       const d = L.data;
@@ -436,17 +480,22 @@
       const rows = d.items.map(item => {
         const stale = item.kept || !matchesNow(item);
         return `<tr data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na || stale ? ` class="${[item.na ? 'is-na' : '', stale ? 'is-stale' : ''].filter(Boolean).join(' ')}"` : ''}${stale ? ' data-stale="true"' : ''}>
-        <td class="recent-report"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-path">${esc(item.path)}</span>${updatedHtml(item)}${stale ? '<span class="stale-note">No longer matches</span>' : ''}</td>
+        <td class="recent-report"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-sub">${fidHtml(item)}<span class="recent-path" title="${esc(item.path)}">${esc(item.path)}</span></span>${updatedHtml(item)}${stale ? '<span class="stale-note">No longer matches</span>' : ''}</td>
         <td class="recent-class">${classCell(item)}</td>
         <td class="recent-program"><a class="link-button" href="${esc(programHref(item))}">${esc(item.program_name)}</a><span class="id">${esc(item.family)}</span></td>
         <td class="recent-lane-cell">${esc(item.lane)}</td>
-        <td class="recent-finding">${findingCell(item)}</td>
+        <td class="recent-sev">${pickHtml(item, 'sev')}</td>
+        <td class="recent-dup">${pickHtml(item, 'dup')}</td>
+        <td class="recent-subm">${pickHtml(item, 'sub')}</td>
         <td class="date">${timeCell(item.modified, d)}</td>
         <td class="recent-na">${naHtml(item)}</td></tr>`;
       }).join('');
       const page = Math.floor(d.offset / PAGE) + 1, pages = Math.max(1, Math.ceil(d.total / PAGE));
       const pager = pages > 1 ? `<nav class="recent-pager" aria-label="${esc(cfg.noun)} pages"><button type="button" class="button sm" data-recent-page="-1"${d.offset ? '' : ' disabled'}>${icon('angle-left')}<span>Previous</span></button><span class="hint num">Page ${page} of ${pages}</span><button type="button" class="button sm" data-recent-page="1"${d.offset + PAGE < d.total ? '' : ' disabled'}><span>Next</span>${icon('angle-right')}</button></nav>` : '';
-      return `<div class="table-wrap"><table class="recent-table"><thead><tr><th>Report</th><th class="recent-class">Class</th><th class="recent-program">Program</th><th class="recent-lane-cell">Lane</th><th class="recent-finding">Finding</th><th class="date">Modified</th><th class="recent-na"><span class="sr-only">N/A</span></th></tr></thead><tbody>${rows}</tbody></table></div>${pager}`;
+      const steps = stepsOf(L.order), head = (key, cls) => BS().headerHtml(key, steps, columns, 'data-recent-sort', cls ? `class="${cls}"` : '');
+      // Narrow lists are cards without a header (recent-reports.css): the same buttons as a bar.
+      const bar = BS().barHtml(['severity', 'duplicate_risk', 'submission', 'class', 'program', 'lane', 'modified', 'title'], steps, columns, 'data-recent-sort');
+      return `<div class="recent-sort-bar">${bar}</div><div class="table-wrap"><table class="recent-table"><thead><tr>${head('title')}${head('class', 'recent-class')}${head('program', 'recent-program')}${head('lane', 'recent-lane-cell')}${head('severity', 'recent-sev')}${head('duplicate_risk', 'recent-dup')}${head('submission', 'recent-subm')}${head('modified', 'date')}<th class="recent-na"><span class="sr-only">N/A</span></th></tr></thead><tbody>${rows}</tbody></table></div>${pager}`;
     }
     function paintControls() {
       const m = FB() ? model() : null;
@@ -454,7 +503,7 @@
       if (bar && m) FB().paintBar(bar, m);
       const chips = inHost('[data-facet-chips]');
       if (chips) { const html = chipsHtml(m); if (chips.innerHTML !== html) { const focused = chips.contains(document.activeElement); chips.innerHTML = html; if (focused) (chips.querySelector('[data-facet-remove]') || inHost(`#${P}-filter`))?.focus(); } }
-      const order = inHost(`#${P}-order`); if (order && order.value !== L.order) order.value = L.order;
+      const order = inHost(`#${P}-order`); if (order) { const html = orderOptions(); if (order.__html !== html) { order.innerHTML = html; order.__html = html; } order.value = preset(); }
       if (m) FB().refresh(m);
     }
     function paintStatus() { const box = inHost('[data-recent-status]'); if (box) { const html = statusHtml(); if (box.innerHTML !== html) box.innerHTML = html; } }
@@ -484,6 +533,8 @@
       const t = event.target.closest('button'); if (!t) return;
       if (t.dataset.recentPick) return openPick(t);
       if (t.dataset.facetOpen) return openFacet(t);
+      if (t.dataset.recentSort) return setOrder(orderOf(BS().click(stepsOf(L.order), t.dataset.recentSort, columns)));
+      if (t.hasAttribute('data-recent-sort-reset')) { setOrder(['newest']); inHost(`#${P}-order`)?.focus(); return; }
       if (t.hasAttribute('data-recent-show-na')) { L.hideNa = false; changed(); inHost('[data-facet-open="opts"]')?.focus(); return; }
       if (t.hasAttribute('data-recent-refresh')) fresh();
       else if (t.hasAttribute('data-recent-clear')) clearFilters(null);
@@ -494,7 +545,7 @@
       }
     }
     function onChange(event) {
-      if (event.target.id === `${P}-order`) { L.order = ORDERS.some(([k]) => k === event.target.value) ? event.target.value : 'newest'; changed(); }
+      if (event.target.id === `${P}-order`) setOrder(validOrder(event.target.value));
     }
     function onInput(event) {
       if (event.target.id !== `${P}-filter`) return;
@@ -508,7 +559,9 @@
       restorePrefs(); shared=JSON.parse(JSON.stringify(snapshot()));
       if(ctx?.state?.view===cfg.view && host()){writeUrl();paintControls();fresh();}
     });
-    return {L, cfg, mount, load, paint, host, get data() { return L.data; }};
+    // Row menu "Show only": this facet becomes the one value, the other filters stay.
+    const showOnly = (group, value) => { L[FIELD[group]] = [value]; changed(); };
+    return {L, cfg, mount, load, paint, host, showOnly, get data() { return L.data; }};
   }
   const SUBMITTED = ['submitted', 'valid', 'duplicate'];
   const lists = {
@@ -519,10 +572,10 @@
     // Submissions: reports whose finding is submitted (awaiting a result), valid or
     // duplicate. Dropped findings are not submissions.
     submissions: createList({id: 'submissions', view: 'submissions', host: '#submissions-host', stateKey: 'submissionsQuery', prefs: 'bounty-board-submissions', defaultWindow: 'all',
-      subOptions: () => [['submitted', 'Awaiting result'], ['valid', 'Valid'], ['duplicate', 'Duplicate']], baseSubs: SUBMITTED, withNone: false,
+      subOptions: () => [['submitted', 'Awaiting result'], ['valid', 'Valid'], ['duplicate', 'Duplicate']], baseSubs: SUBMITTED, withNone: false, submissionWords: {asc: 'awaiting result first', desc: 'duplicates first'},
       subNote: 'None checked shows all three.', noun: 'Submitted reports', listLabel: 'Submitted reports list', naScope: 'submissions-view',
       searchLabel: 'Filter submitted reports by title or path', emptyDefault: 'No submitted reports yet',
-      footnote: 'Reports whose finding is submitted, valid or duplicate; dropped findings are not listed. Newest first by the packet\'s newest file.'}),
+      footnote: 'Reports whose finding is submitted, valid or duplicate; dropped findings are not listed. Newest first by the packet\'s newest file unless sorted otherwise.'}),
   };
 
   // ---- dashboard panel ---------------------------------------------------
@@ -530,7 +583,7 @@
     const mine = ++panel.seq;
     panel.loading = true; panel.source = ctx.state.data;
     try {
-      const body = await fetchRecent(new URLSearchParams({limit: '8', order: 'newest', ...(panel.showNa ? {} : {hide_na: '1'})}));
+      const body = await fetchRecent(new URLSearchParams({limit: '8', order: panel.order, ...(panel.showNa ? {} : {hide_na: '1'})}));
       if (mine !== panel.seq) return;
       panel.data = body; panel.at = Date.now(); panel.error = '';
       if (body.index_state === 'building' && panel.retry++ < 120) setTimeout(() => { if (mine === panel.seq) loadPanel(); }, 1000);
@@ -546,14 +599,14 @@
   // The Recent row (reference row design), shared by the dashboard and Recon panels.
   const dashRow = (item, d) => `<li data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na ? ' class="is-na"' : ''}><span class="recent-dash-main"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-where">${esc(item.program_name)} / ${esc(item.lane)}${item.finding ? ` · ${esc(item.finding.fid)}` : ''}${classText(item) ? ` · <span class="recent-class-label" title="${esc(`Recorded class: ${item.finding.class.raw ?? ''}`)}">${esc(classText(item))}</span>` : ''}${item.updated_file ? ` · <span class="recent-updated">Updated ${esc(item.updated_file)}</span>` : ''}</span></span><span class="frow-sev">${pickHtml(item, 'sev')}</span><span class="frow-dup">${pickHtml(item, 'dup')}</span><span class="frow-subm">${pickHtml(item, 'sub')}</span><span class="recent-when">${timeCell(item.modified, d)}</span><span class="recent-na">${naHtml(item)}</span></li>`;
   function panelHtml() {
-    const d = panel.data;
+    const d = panel.data, focus = panel.order === 'focus';
     const row = item => dashRow(item, d);
     const body = !d ? `<div class="state">${panel.error ? esc(panel.error) : 'Loading recent reports…'}</div>`
       : !d.items.length ? `<div class="state">${d.index_state === 'building' ? 'Indexing reports…' : d.na_hidden ? 'Every recent report is marked N/A.' : 'No reports found.'}</div>`
         : `<ul class="recent-dash-list">${d.items.map(row).join('')}</ul>`;
     const hidden = !d ? '' : panel.showNa ? '<span class="na-hidden-note"><button type="button" class="link-button" data-recent-panel-na="hide">Hide N/A</button></span>'
       : d.na_hidden_page > 0 || (!d.items.length && d.na_hidden > 0) ? `<span class="na-hidden-note">${d.na_hidden_page || d.na_hidden} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-recent-panel-na="show">show</button></span>` : '';
-    return `<section class="panel recent-dash" aria-label="Recently updated reports" data-na-scope="recent-panel"><div class="panel-head"><div><h2>Recently updated reports</h2><p class="hint">Newest first across all programs${d?.index_state === 'building' ? '; the report index is still building' : ''}.${hidden ? ' ' : ''}${hidden}</p></div><a class="button sm" href="${esc(ctx.hrefFor({view: 'recent', query: `within=${DEFAULT_WINDOW}&order=newest`}))}">${icon('clock-o')}<span>View all</span></a></div>${body}</section>`;
+    return `<section class="panel recent-dash" aria-label="Recently updated reports" data-na-scope="recent-panel"><div class="panel-head"><div><h2>${focus ? 'Work on first' : 'Recently updated reports'}</h2><p class="hint">${focus ? 'Open findings across all programs: highest severity, then lowest duplicate risk' : 'Newest first across all programs'}${d?.index_state === 'building' ? '; the report index is still building' : ''}.${hidden ? ' ' : ''}${hidden}</p></div><div class="recent-dash-actions"><div class="segmented" role="group" aria-label="Order of this list"><button type="button" data-recent-panel-order="newest" aria-pressed="${!focus}">Newest</button><button type="button" data-recent-panel-order="focus" aria-pressed="${focus}" title="What to work on first">Focus</button></div><a class="button sm" href="${esc(ctx.hrefFor({view: 'recent', query: focus ? 'within=all&order=focus' : `within=${DEFAULT_WINDOW}&order=newest`}))}">${icon('clock-o')}<span>View all</span></a></div></div>${body}</section>`;
   }
   function paintPanel() { const host = ctx.app.querySelector('#dashboard-recent-host'); if (host) { const html = panelHtml(); keepFocus(host, () => { host.innerHTML = html; }, html); } }
 
@@ -625,6 +678,14 @@
       loadScoped(host.dataset.program, host.dataset.lane).then(() => ctx.app.querySelector('#recon-reports-host [data-recent-scoped-na]')?.focus());
       return;
     }
+    if (t.dataset.recentPanelOrder) {
+      if (panel.order === t.dataset.recentPanelOrder) return;
+      panel.order = t.dataset.recentPanelOrder; panel.retry = 0; panel.data = null;
+      try { localStorage.setItem(PANEL_ORDER, panel.order); } catch {}
+      window.BoardPreferences?.set(PANEL_ORDER, panel.order);
+      paintPanel(); loadPanel();
+      return;
+    }
     if (t.dataset.recentPanelNa) {
       panel.showNa = t.dataset.recentPanelNa === 'show'; panel.retry = 0;
       try { localStorage.setItem(PANEL_NA, panel.showNa ? '1' : '0'); } catch {}
@@ -675,6 +736,19 @@
         {label: 'Submission…', icon: 'paper-plane-o', disabled: !fidWritable || !fa?.canSubmit(), onSelect: () => fa.submissionPills(at(), [entry], refocus(pickSelector(item, 'sub', scope)))},
         {label: 'Copy ID', icon: 'clipboard', onSelect: () => fa.copyIds([entry])});
       if (!fa?.canEdit('severity')) items.splice(1, 0, {heading: fa?.OFF_HINT || ''});
+    }
+    // Filter shortcuts, in the full lists only (the panels have no filters).
+    const list = Object.values(lists).find(l => l.cfg.host === scope);
+    if (list) {
+      const only = (group, value, label) => items.push({label: `Show only ${label}`, icon: 'filter', onSelect: () => list.showOnly(group, value)});
+      items.push({separator: true});
+      only('program', String(item.program), item.program_name);
+      if (entry && FB()) {
+        const keys = FB().keys, named = (options, key) => (options.find(([k]) => k === key) || [])[1] || key;
+        if (classText(item)) only('class', item.finding.class.category, classText(item));
+        only('sev', keys.severity(entry.row), `severity ${named(FB().SEVERITIES, keys.severity(entry.row)).toLowerCase()}`);
+        only('dup', keys.duplicateRisk(entry.row), `duplicate risk ${named(FB().DUPLICATE_RISKS, keys.duplicateRisk(entry.row)).toLowerCase()}`);
+      }
     }
     items.push({separator: true}, {label: item.na ? 'Unmark N/A' : 'Mark N/A', icon: 'check', disabled: naOff,
       onSelect: () => NA().set(item.program, item.lane, item.path, !item.na, {focusKey: scope === '#dashboard-recent-host' ? 'recent-panel' : scope === '#recon-reports-host' ? 'recon-reports' : scope === '#submissions-host' ? 'submissions-view' : 'recent-view'})});

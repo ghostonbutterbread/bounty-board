@@ -10,6 +10,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 import app
+from user_preferences import validate
 
 
 class UserPreferencesTests(unittest.TestCase):
@@ -192,6 +193,19 @@ class UserPreferencesTests(unittest.TestCase):
             self.assertEqual(self.request('POST', {'set': {key: value}})[0], 200)
         for key, value in (('bounty-board-finding-sort', '{"key":"dups","dir":"asc"}'), ('list.recent.order', '"popular"'), ('list.recent.dups', '"low"')):
             self.assertEqual(self.request('POST', {'set': {key: value}})[0], 400)
+
+    def test_combined_sorts_are_accepted(self):
+        good = {'bounty-board-finding-sort': '{"key":"severity","dir":"asc","then":[{"key":"duplicate_risk","dir":"desc"}]}',
+                'bounty-board-program-sort': '{"key":"not_submitted","dir":"desc"}', 'bounty-board-report-list-sort': '{"key":"","dir":"asc"}',
+                'bounty-board-recent-panel-order': 'focus', 'list.recent.order': '["severity","-duplicate_risk"]'}
+        self.assertEqual(validate(good), good)
+        for key, value in (('bounty-board-finding-sort', '{"key":"severity","dir":"asc","then":[{"key":"severity","dir":"desc"}]}'),
+                           ('bounty-board-finding-sort', '{"key":"severity","dir":"asc","then":[{"key":"","dir":"asc"}]}'),
+                           ('bounty-board-finding-sort', '{"key":["severity"],"dir":"asc"}'), ('bounty-board-finding-sort', '{"key":"severity","dir":"asc","then":"class"}'),
+                           ('bounty-board-program-sort', '{"key":"first_seen","dir":"asc"}'), ('bounty-board-recent-panel-order', 'severity'),
+                           ('list.recent.order', '[]'), ('list.recent.order', '["severity","severity"]'), ('list.recent.order', '["newest","class"]'), ('list.recent.order', '[1]')):
+            with self.assertRaises(ValueError, msg=(key, value)):
+                validate({key: value})
 
     def test_symlink_directory_is_not_followed(self):
         outside = Path(self.temp.name) / 'elsewhere'

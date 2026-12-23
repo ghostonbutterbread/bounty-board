@@ -715,6 +715,38 @@ class DuplicateRiskTests(unittest.TestCase):
         self.assertEqual(self.ids(order='severity'), ['F102', 'F101', 'O301', 'A201', 'F103', 'F105', 'F104', 'notes', 'scratch'])
         self.assertEqual(self.ids(), ['A201', 'F101', 'F102', 'F103', 'F104', 'F105', 'notes', 'O301', 'scratch'], 'default order unchanged')
 
+    def test_columns_combine_and_reverse(self):
+        rows = {PATH[i['path']]: i for i in self.index.recent(limit=200)['items']}
+        severity = ('exceptional', 'critical', 'high', 'medium', 'low', 'info')
+
+        def values(order):
+            return [(rows[k]['finding'] or {}).get('severity_key', 'none') for k in self.ids(order=order)]
+        for order, scale in ((['severity', 'duplicate_risk'], severity), (['-severity', 'duplicate_risk'], severity[::-1])):
+            known = [v for v in values(order) if v in severity]
+            self.assertEqual(known, sorted(known, key=scale.index), order)
+            tail = values(order)[len(known):]
+            self.assertEqual(tail, sorted(tail, key=('unknown', 'none').index), 'no value comes last in both directions')
+        # The severity order already settles ties by lowest duplicate risk; naming the column allows flipping it.
+        self.assertEqual(self.ids(order=['severity', 'duplicate_risk']), self.ids(order='severity'))
+        flipped = self.ids(order=['severity', '-duplicate_risk'])
+        self.assertNotEqual(flipped, self.ids(order='severity'))
+        risk = [rows[k]['finding']['duplicate_risk_key'] for k in self.ids(order='-duplicate_risk') if rows[k]['finding']]
+        self.assertEqual(risk, sorted(risk, key={'high': 0, 'medium': 1, 'low': 2, 'unknown': 3, 'not_set': 3}.get))
+        self.assertEqual(self.ids(order='-duplicate_risk')[-2:], ['notes', 'scratch'], 'reports with no finding stay last')
+        # Text columns: names reversed, ties unchanged; Unclassified and no finding last either way.
+        programs = [rows[k]['program_name'] for k in self.ids(order='-program')]
+        self.assertEqual(programs, sorted(programs, reverse=True))
+        self.assertEqual(self.ids(order='-class')[-2:], ['notes', 'scratch'])
+        titles = [rows[k]['title'].lower() for k in self.ids(order='title')]
+        self.assertEqual(titles, sorted(titles))
+        paged = [PATH[i['path']] for off in range(0, 9, 4)
+                 for i in self.index.recent(order=['severity', '-duplicate_risk'], limit=4, offset=off)['items']]
+        self.assertEqual(paged, flipped)
+        self.assertEqual(self.index.recent(order=['severity', '-duplicate_risk'])['order'], 'severity,-duplicate_risk')
+        for bad in (['severity', '-severity'], ['newest', 'class'], ['focus', 'class'], ['-newest'], ['--class'], ['popular'], ['']):
+            with self.assertRaises(ValueError, msg=bad):
+                self.index.recent(order=bad)
+
     def test_hidden_na_rows_keep_their_place_in_focus_order(self):
         key = 'web_bounty/facetco/api/' + FID['A201']
         out = self.index.recent(na_keys={key}, hide_na=True, order='focus', limit=1, offset=1)
@@ -753,6 +785,10 @@ class FacetAPITests(unittest.TestCase):
         self.assertEqual((status, [PATH[i['path']] for i in body['items']][:3]), (200, ['A201', 'F101', 'F102']))
         self.assertEqual(self.get({'lane': 'api'})[1]['total'], 1, 'single lane still accepted')
         self.assertEqual(self.get('within=604800&order=newest')[0], 200, 'canonical link parameters unchanged')
+        status, body = self.get({'order': ['class', '-severity']})
+        self.assertEqual((status, body['order']), (200, 'class,-severity'))
+        for bad in ('order=severity&order=severity', 'order=newest&order=class', 'order=-focus', 'order='):
+            self.assertEqual(self.get(bad)[0], 400, bad)
 
     def test_strict_parsing(self):
         for bad in ('severity=urgent', 'severity=HIGH', 'severity=', 'class=bogus', 'class=XSS', 'submission=pending',

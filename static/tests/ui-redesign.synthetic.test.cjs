@@ -134,13 +134,13 @@ test('multi-select filters, chips, persisted sort and row actions', {timeout: 60
   assert.equal(await page.locator('tr[data-finding-id]').count(), 5);
   // Severity sort ranks by the severity scale and persists across reloads.
   await page.locator('[data-sort="severity"]').click();
-  assert.equal(await page.locator('th[aria-sort="ascending"]').count(), 1);
+  assert.equal(await page.locator('th[aria-sort="descending"]').count(), 1, 'high first reads as descending');
   assert.equal(await page.locator('tr[data-finding-id]').first().getAttribute('data-finding-id'), 'AC-102');
   await page.locator('[data-sort="severity"]').click();
   assert.equal(await page.locator('tr[data-finding-id]').first().getAttribute('data-finding-id'), 'AC-104');
   await page.reload();
   await page.locator('tr[data-finding-id]').first().waitFor();
-  assert.equal(await page.locator('th[aria-sort="descending"]').count(), 1);
+  assert.equal(await page.locator('th[aria-sort="ascending"]').count(), 1);
   assert.equal(await page.locator('tr[data-finding-id]').first().getAttribute('data-finding-id'), 'AC-104');
   // Row action menu is keyboard operable and opens the owned report.
   const kebab = page.getByRole('button', {name: 'Actions for Stored XSS in project description renders for invited members'});

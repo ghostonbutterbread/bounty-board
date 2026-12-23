@@ -6,20 +6,40 @@ import secrets
 import stat
 from pathlib import Path
 
+from finding_facets import parse_order
+
 # Keys correspond to existing browser preferences. Terminal Settings are stored
 # individually so a stale tab changing a shortcut cannot reset another setting.
 KEYS = frozenset({
     'bounty-board-theme', 'bounty-board-show-archived', 'bounty-board-show-unconfirmed', 'bounty-board-sidebar-collapsed',
-    'bounty-board-finding-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
+    'bounty-board-finding-sort', 'bounty-board-program-sort', 'bounty-board-report-list-sort', 'bounty-board-dashboard-work', 'bounty-board-class-group',
     'bounty-board-report-list-hide-na', 'bounty-board-report-list-open',
     'bounty-board-recent-programs', 'bounty-board-last-program',
-    'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links', 'bounty-board-hunt-set', 'bounty-board-hunt-recent',
+    'bounty-board-recent-panel-show-na', 'bounty-board-recent-panel-order', 'bounty-board-engagement-links', 'bounty-board-hunt-set', 'bounty-board-hunt-recent',
     'terminal.copyOnSelect', 'terminal.ctrlCCopy', 'terminal.ctrlVPaste',
     'terminal.shortcut', 'terminal.dock',
 }) | frozenset(f'list.{name}.{field}' for name in ('recent', 'submissions') for field in
               ('window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'dups', 'classes'))
 MAX_BYTES = 2 * 1024 * 1024
 MAX_VALUE_BYTES = 128 * 1024
+# Column sorts: the columns each list can be sorted by ('' is the list's own order).
+SORT_COLUMNS = {
+    'bounty-board-finding-sort': ('', 'focus', 'title', 'severity', 'duplicate_risk', 'class', 'status', 'id', 'first_seen', 'last_seen'),
+    'bounty-board-program-sort': ('', 'program', 'lanes', 'findings', 'not_submitted', 'severity'),
+    'bounty-board-report-list-sort': ('', 'modified', 'title', 'severity', 'duplicate_risk', 'submission'),
+}
+
+
+def _valid_sort(sort, columns):
+    """{key, dir} for the first column, plus `then`: [{key, dir}] when more columns are combined."""
+    if not isinstance(sort, dict) or set(sort) - {'then'} != {'key', 'dir'}:
+        return False
+    then = sort.get('then', [])
+    if not isinstance(then, list) or len(then) >= len(columns) or any(not isinstance(t, dict) or set(t) != {'key', 'dir'} for t in then):
+        return False
+    steps = [sort, *then]
+    return (all(isinstance(t['key'], str) and t['key'] in columns and t['dir'] in ('asc', 'desc') for t in steps)
+            and len({t['key'] for t in steps}) == len(steps) and (not then or all(t['key'] for t in steps)))
 
 
 def validate(values):
@@ -33,18 +53,16 @@ def validate(values):
         if key in ('bounty-board-show-archived', 'bounty-board-show-unconfirmed', 'bounty-board-sidebar-collapsed',
                    'bounty-board-report-list-hide-na', 'bounty-board-report-list-open') and value not in ('true', 'false'):
             raise ValueError('invalid flag')
+        if key == 'bounty-board-recent-panel-order' and value not in ('newest', 'focus'):
+            raise ValueError('invalid panel preference')
         if key == 'bounty-board-recent-panel-show-na' and value not in ('0', '1'):
             raise ValueError('invalid panel preference')
         if key in ('bounty-board-dashboard-work', 'bounty-board-class-group'):
             allowed = ('all', 'open') if key == 'bounty-board-dashboard-work' else ('class', 'category')
             if json.loads(value) not in allowed:
                 raise ValueError('invalid view preference')
-        if key == 'bounty-board-finding-sort':
-            sort = json.loads(value)
-            if (not isinstance(sort, dict) or set(sort) != {'key', 'dir'} or
-                    sort['key'] not in ('', 'focus', 'title', 'severity', 'duplicate_risk', 'class', 'status', 'id', 'first_seen', 'last_seen') or
-                    sort['dir'] not in ('asc', 'desc')):
-                raise ValueError('invalid sort')
+        if key in SORT_COLUMNS and not _valid_sort(json.loads(value), SORT_COLUMNS[key]):
+            raise ValueError('invalid sort')
         if key == 'bounty-board-engagement-links':
             # {program id: https URL}, set from the workspace's Engagement button.
             links = json.loads(value)
@@ -84,7 +102,9 @@ def validate(values):
             if field == 'window':
                 valid = parsed in ('1d', '7d', '30d', 'all')
             elif field == 'order':
-                valid = parsed in ('newest', 'oldest', 'focus', 'severity', 'class')
+                # One order by name, or the combined columns as a list (parse_order raises ValueError itself).
+                steps = [parsed] if isinstance(parsed, str) else parsed
+                valid = isinstance(steps, list) and bool(steps) and all(isinstance(s, str) for s in steps) and bool(parse_order(steps))
             elif field in ('nav', 'hideNa'):
                 valid = type(parsed) is bool
             else:

@@ -112,3 +112,45 @@ def class_options():
 def class_sort(key, label):
     """Sort tuple for the Class order: labels A to Z, Unclassified then No linked finding last."""
     return (2 if key == NONE else 1 if key == UNCLASSIFIED else 0, label.lower())
+
+
+# `order` of /api/recent-reports: one of SOLO_ORDERS alone, or columns most significant first, each in its
+# first direction or reversed with a leading "-": ["severity", "-duplicate_risk"]. static/modules/sort-stack.js
+# builds the same list from clicks on the column headers.
+SOLO_ORDERS = ('newest', 'oldest', 'focus')
+ORDER_COLUMNS = ('severity', 'duplicate_risk', 'submission', 'class', 'program', 'lane', 'title')
+_SUBMISSION_RANK = {key: i for i, (key, _) in enumerate(SUBMISSIONS)}
+# Highest first: what was not assessed goes last, instead of between high and medium.
+_DUPLICATE_RISK_HIGH_FIRST = {'high': 0, 'medium': 1, 'low': 2, 'unknown': 3, 'not_set': 3, NONE: 4}
+
+
+def parse_order(values):
+    """The `order` list, checked; ValueError for an unknown, repeated or wrongly combined column."""
+    order = list(values) or ['newest']
+    columns = [v.removeprefix('-') for v in order]
+    if order[0] in SOLO_ORDERS and len(order) == 1:
+        return order
+    if len(set(columns)) != len(columns) or any(c not in ORDER_COLUMNS for c in columns):
+        raise ValueError('invalid order')
+    return order
+
+
+def order_with_ties(order):
+    """The columns that decide a column order: the chosen ones, then severity (highest first) and duplicate
+    risk (lowest first) unless chosen. Newest first settles what is left."""
+    columns = {v.removeprefix('-') for v in order}
+    return [*order, *(c for c in ('severity', 'duplicate_risk') if c not in columns)]
+
+
+def order_key(column, reverse, value, class_labels=None):
+    """(missing, rank) for one row's value in one column. Rows without a value (no linked finding, unknown
+    severity, unclassified) come last in both directions; text columns are reversed by the caller."""
+    if column == 'severity':
+        return (2 if value == NONE else 1 if value == 'unknown' else 0, SEVERITY_RANK[value] * (-1 if reverse else 1))
+    if column == 'duplicate_risk':
+        return 0, (_DUPLICATE_RISK_HIGH_FIRST if reverse else DUPLICATE_RISK_RANK)[value]
+    if column == 'submission':
+        return int(value == NONE), _SUBMISSION_RANK[value] * (-1 if reverse else 1)
+    if column == 'class':
+        return class_sort(value, (class_labels or {}).get(value, value))
+    return 0, value.lower()

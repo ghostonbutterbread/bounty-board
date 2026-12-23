@@ -315,6 +315,14 @@ td input{font-size:var(--text-sm);min-height:28px;padding:3px 8px;max-width:180p
 .sort-button .fa{font-size:10px;color:var(--text-3)}
 th[aria-sort="ascending"] .sort-button,th[aria-sort="descending"] .sort-button{color:var(--text)}
 th[aria-sort] .sort-button .fa{color:var(--accent)}
+.sort-button.is-sorted{color:var(--text)}
+.sort-button.is-sorted .fa{color:var(--accent)}
+/* Which column counts first when several are combined. */
+.sort-rank{display:inline-block;min-width:14px;padding:0 3px;border-radius:var(--radius-pill);background:var(--accent-soft);color:var(--accent-text);font-size:10px;line-height:14px;text-align:center;letter-spacing:0}
+.sort-bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;font-size:var(--text-xs);font-weight:550;color:var(--text-2)}
+.sort-bar .sort-button{margin:0;min-height:24px}
+.sort-bar-label{color:var(--text-3);font-weight:400}
+.report-browser .sort-bar{padding:0 var(--space-3) var(--space-2)}
 .ledger-table{min-width:760px}
 .ledger-table td:first-child{width:46%}
 .ledger-table td.actions,.ledger-table th.actions{width:44px;text-align:right;padding-left:0}
@@ -346,6 +354,9 @@ th[aria-sort] .sort-button .fa{color:var(--accent)}
 .record>button:not(.button):not(.link-button):hover{background:var(--surface-3)}
 .truncate{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rationale{margin-top:6px;font-size:var(--text-sm);color:var(--text-2)}
+.rationale-text.is-folded{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.rationale-text.is-folded .record-value{white-space:normal}
+.rationale .link-button{margin-right:6px}
 .rationale label{display:grid;gap:4px;margin-top:6px}
 .rationale textarea{width:100%;min-width:180px}
 .rationale .button{margin-top:6px}

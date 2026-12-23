@@ -215,7 +215,7 @@ class TierTests(unittest.TestCase):
     def test_packet_time(self):
         files = {'D15/a-b-c-D15.md': 100, 'D15/SUBMISSION.md': 150}
         packets = run(files, other=[('D15/poc/shot.png', 300), ('D15/upload.tmp', 900), ('D15/.board-draft', 900),
-                                    ('D15/.cache/x.png', 900), ('D15/_meta/state.json', 900), ('elsewhere.png', 999)],
+                                    ('D15/.cache/x.png', 900), ('D15/poc/__pycache__/poc.cpython-312.pyc', 900), ('D15/poc/run.pyc', 900), ('D15/_meta/state.json', 900), ('elsewhere.png', 999)],
                       evidence=[('D15/EVIDENCE.md', 200)])
         info = packets.mains['D15/a-b-c-D15.md']
         self.assertEqual((info['modified'], info['updated_file']), (300, 'poc/shot.png'))

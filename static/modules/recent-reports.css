@@ -8,14 +8,22 @@
 .recent-status{margin:0;padding:0 var(--space-4) var(--space-2);font-size:var(--text-sm)}
 .recent-error{color:var(--danger)}
 .recent-table td{vertical-align:top}
-.recent-report{min-width:0;max-width:520px}
+.recent-report{min-width:0}
+.recent-table td.recent-report{width:60%;max-width:0}
 .recent-link{display:block;font-weight:600;color:var(--text);text-decoration:none;overflow-wrap:anywhere}
 .recent-link:hover{color:var(--accent-text);text-decoration:underline;text-underline-offset:2px}
 .recent-updated{display:block;font-size:var(--text-xs);color:var(--text-3);overflow-wrap:anywhere}
 .recent-where .recent-updated{display:inline}
-.recent-path{display:block;font-family:var(--font-mono);font-size:var(--text-xs);color:var(--text-3);overflow-wrap:anywhere}
+.recent-sub{display:flex;align-items:baseline;gap:6px;min-width:0}
+.recent-sub .id-link,.recent-owner{flex:none;font-family:var(--font-mono);font-size:var(--text-xs)}
+.recent-owner{color:var(--text-3)}
+/* One line: the full path is the tooltip, and the search box matches all of it. */
+.recent-path{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--font-mono);font-size:var(--text-xs);color:var(--text-3)}
 .recent-table .id{display:block}
-.recent-finding{white-space:nowrap}
+.recent-table th,.recent-table td{padding-inline:8px}
+.recent-table :is(th,td):first-child{padding-left:var(--space-4)}
+.recent-table :is(td.recent-sev,td.recent-dup,td.recent-subm){width:1%;white-space:nowrap}
+.recent-table td.recent-subm .badge{margin:0}
 .recent-table td.date{white-space:nowrap;color:var(--text-2)}
 .recent-pager{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-3);padding:var(--space-2) var(--space-4)}
 .recent-program-popover{width:min(340px,calc(100vw - 16px))}
@@ -39,7 +47,7 @@
 .recent-when{flex:none;font-size:var(--text-sm);color:var(--text-2);white-space:nowrap}
 @media(max-width:760px){
   .recent-toolbar .recent-filter{max-width:none;flex-basis:100%}
-  .recent-report{max-width:none}
+  .recent-table td.recent-report{max-width:none}
 }
 @media(max-width:650px){.recent-dash-list{padding-inline:var(--space-4)}}
 /* Too narrow for the columns: title and time, then the pills (they wrap when
@@ -52,9 +60,10 @@
   .recent-dash-list :is(.frow-sev,.frow-dup,.frow-subm):empty{display:none}
   .recent-dash-list .recent-na{margin-left:auto}
 }
-/* Recent view: finding ID with its pills; N/A toggle in the last column. */
-.recent-finding-cell{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
-.recent-table .id-link{font-family:var(--font-mono);font-size:var(--text-xs)}
+.recent-dash-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--space-2)}
+.recent-sorted{color:var(--text-2);margin-right:var(--space-2)}
+.recent-sort-bar{display:none}
+/* Recent view: N/A toggle in the last column. */
 .recent-table td.recent-na,.recent-table th.recent-na{width:1%;text-align:right;white-space:nowrap}
 .recent-dash .panel-head .hint .na-hidden-note{margin-left:2px}
 /* Facets (feat/board-recent-facets): filter bar (filter-bar.css), Sort select, Class column, kept rows. */
@@ -75,26 +84,27 @@
   .recent-table .recent-lane-cell{display:none}
 }
 @container results (max-width: 860px){
-  /* Narrow results column: each report is a two-column card (header hidden):
-     title, class and program on the left; finding pills, time and N/A on the right. */
+  /* Narrow results column: each report is a card. The header row goes, so the
+     same sort buttons show as a bar above the cards. */
+  .recent-sort-bar{display:block;padding:0 var(--space-4) var(--space-2)}
   .recent-table thead{display:none}
   .recent-table,.recent-table tbody{display:block}
-  .recent-table tr{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:var(--space-3);row-gap:2px;padding:var(--space-2) var(--space-4);border-bottom:1px solid var(--border)}
-  .recent-table td{display:block;padding:0;border:0;min-width:0;max-width:none}
-  .recent-table td.recent-report{grid-column:1;grid-row:1;min-width:0}
-  .recent-table td.recent-class{grid-column:1;grid-row:2;font-size:var(--text-xs);max-width:none}
-  .recent-table td.recent-program{grid-column:1;grid-row:3;font-size:var(--text-xs)}
-  .recent-table td.recent-program .id{display:inline;margin-left:4px}
-  .recent-table td.recent-finding{grid-column:2;grid-row:1;justify-self:end}
-  .recent-table td.date{grid-column:2;grid-row:2;justify-self:end;font-size:var(--text-xs)}
-  .recent-table td.recent-na{grid-column:2;grid-row:3;justify-self:end;width:auto}
+  .recent-table tr{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:var(--space-2) var(--space-4);border-bottom:1px solid var(--border)}
+  .recent-table td,.recent-table :is(th,td):first-child{display:block;padding:0;border:0;min-width:0;max-width:none}
+  .recent-table td:empty{display:none}
+  .recent-table td.recent-report{flex:1 0 100%;width:100%;min-width:0}
+  .recent-table :is(td.recent-sev,td.recent-dup,td.recent-subm){order:1;width:auto}
+  .recent-table td.recent-class{order:2;font-size:var(--text-xs);max-width:none;min-width:0}
+  .recent-table td.recent-class :is(.recent-class-cat,.recent-class-sub){display:inline}
+  .recent-table td.recent-class .recent-class-sub{margin-left:4px}
+  .recent-table td.recent-program{order:3;font-size:var(--text-xs)}
+  .recent-table td.recent-program .id{display:none}
+  .recent-table td.date{order:4;margin-left:auto;font-size:var(--text-xs)}
+  .recent-table td.recent-na{order:5;width:auto}
 }
-@container results (max-width: 520px){
-  .recent-table td.recent-report{grid-column:1/-1}
-  .recent-table td.recent-finding{grid-column:1/-1;grid-row:4;justify-self:start;white-space:normal}
-  .recent-finding-cell{flex-wrap:wrap}
+@container results (min-width: 860.02px){
+  .recent-table td.recent-report{min-width:240px}
 }
-.recent-table td.recent-report{min-width:240px}
 /* A row a pill edit moved out of the filter: kept in place, dimmed, until a filter change or Refresh list. */
 .recent-table tr.is-stale>td{opacity:.55}
 .recent-table tr.is-stale:hover>td,.recent-table tr.is-stale:focus-within>td{opacity:.85}
