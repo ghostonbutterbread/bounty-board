@@ -10,6 +10,7 @@
  *   Feedback   --success / --warning / --danger / --info, each with a -soft fill
  *   Severity   --sev-exceptional, --sev-critical, --sev-high, --sev-medium, --sev-low,
  *              --sev-info, --sev-na, --sev-unknown (text-safe colors; badges tint them)
+ *   Duplicate risk: .dup-risk[data-dup] reuses --success (low), --warning (medium), --danger (high)
  *   Radius     --radius-sm 4px, --radius 6px, --radius-lg 10px, --radius-pill
  *   Shadow     --shadow-sm (resting cards), --shadow-md (sticky/raised), --shadow-lg (popovers)
  *   Spacing    --space-1 .. --space-8 (4px grid)
@@ -21,6 +22,7 @@
  *
  * Shared component classes: .button (.primary, .subtle, .ghost, .icon-only, .sm), .panel,
  *   .panel-pad, .message (.warning, .danger, .success), .hint, .state, .badge, .sev (data-sev),
+ *   .dup-risk (data-dup),
  *   .chip, .menu, .popover, .toast, .skeleton, .kbd, .drop-target/.drop-active.
  */
 :root,[data-theme="light"]{
@@ -325,6 +327,8 @@ th[aria-sort] .sort-button .fa{color:var(--accent)}
    severity note, last seen), the first-seen column, sort menu trigger,
    panel-level actions and the bulk reclassify bar in expanded class rows. */
 .cell-note{display:block;margin-top:3px;color:var(--text-3);font-size:var(--text-xs);line-height:1.35;overflow-wrap:anywhere}
+.ledger-table td.dup{min-width:128px;max-width:220px}
+.ledger-table .dup-reason{color:var(--text-2)}
 .ledger-table td.date,.ledger-table th.date{width:112px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .ledger-table td.date time{font-size:var(--text-md);color:var(--text-2)}
 .panel-actions{display:flex;gap:var(--space-2);align-items:center;flex:none}
@@ -364,6 +368,16 @@ th[aria-sort] .sort-button .fa{color:var(--accent)}
 [data-sev="na"]{--sev-color:var(--sev-na)}
 [data-sev="unknown"]{--sev-color:var(--sev-unknown)}
 .sev[data-sev="unknown"],.sev[data-sev="na"]{border-style:dashed}
+/* Duplicate risk (BoardUI.duplicateRiskBadge): outlined, square corners and an
+   icon, so it never reads as a severity pill. Low is the good one. "Not set" is
+   quiet text; "unknown" (checked, no data) keeps a dashed outline. */
+.dup-risk{--dup-color:var(--text-2);display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:0 6px;border:1px solid color-mix(in srgb,var(--dup-color) 60%,transparent);border-radius:var(--radius-sm);background:var(--surface);color:var(--dup-color);font-size:var(--text-xs);font-weight:600;line-height:18px;white-space:nowrap;vertical-align:middle}
+.dup-risk>.fa{font-size:10px}
+.dup-risk[data-dup="low"]{--dup-color:var(--success)}
+.dup-risk[data-dup="medium"]{--dup-color:var(--warning)}
+.dup-risk[data-dup="high"]{--dup-color:var(--danger)}
+.dup-risk[data-dup="unknown"]{border-style:dashed}
+.dup-risk[data-dup="not_set"]:not(.pill){--dup-color:var(--text-3);padding-inline:0;border-color:transparent;background:transparent;font-weight:500}
 select.sev-select{font-weight:600;font-size:var(--text-xs);color:var(--sev-color);border-color:color-mix(in srgb,var(--sev-color) 40%,var(--border-strong));background-color:color-mix(in srgb,var(--sev-color) 8%,var(--surface))}
 select[data-metadata]:disabled{opacity:1;background-image:none;padding-right:8px;border-color:transparent;background-color:transparent;padding-left:0;color:var(--text)}
 select.sev-select:disabled{padding:1px 8px;min-height:20px;border-radius:var(--radius-pill);border-color:color-mix(in srgb,var(--sev-color) 28%,transparent);background-color:color-mix(in srgb,var(--sev-color) 13%,transparent);color:var(--sev-color)}
@@ -601,17 +615,20 @@ a.link-button:hover{text-decoration:underline}
 .report-link-path{font-family:var(--font-mono);font-size:var(--text-xs);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .report-link-meta{flex:none;display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:4px 6px;font-size:var(--text-xs);color:var(--text-3)}
 .report-link-meta .id{margin:0}
-.report-link-meta .sev,.report-link-meta .badge{margin:0}
+.report-link-meta .sev,.report-link-meta .badge,.report-link-meta .dup-risk{margin:0}
 .report-link-sub{display:inline-flex;align-items:center;gap:4px}
 /* Submission and severity are the row's key status; only time gives way on
    narrow screens. */
 @media(max-width:760px){.report-link-meta time{display:none}}
+/* Phone width: the pills go under the name, which would otherwise have no room. */
+@media(max-width:560px){.report-links li{flex-wrap:wrap;row-gap:4px}.report-link{flex:1 0 100%;max-width:100%}.report-link-meta{flex:1;justify-content:flex-start}}
 /* Phone top bar: three navigation items size to their labels (Recent reports added). */
 @media(max-width:650px){.app .nav a,.app.sidebar-collapsed .nav a{width:auto;flex:none;padding:6px}.nav{min-width:0;overflow-x:auto}}
 
 /* Value pills (severity, submission, status pickers): BoardUI.openPills. */
 .pick-trigger{display:inline-flex;align-items:center;padding:0;margin:0;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;border-radius:var(--radius-pill);min-height:0}
-.pick-trigger:hover>.sev,.pick-trigger:hover>.badge{box-shadow:0 0 0 1px currentColor}
+.pick-trigger:hover>.sev,.pick-trigger:hover>.badge,.pick-trigger:hover>.dup-risk:not([data-dup="not_set"]){box-shadow:0 0 0 1px currentColor}
+.pick-trigger:hover>.dup-risk[data-dup="not_set"]{text-decoration:underline;text-underline-offset:2px}
 .pick-trigger:focus-visible{outline:none;box-shadow:var(--focus-ring)}
 .pick-trigger>.badge+.badge{margin-left:4px}
 .pill-popover{min-width:0;padding:8px}
@@ -635,22 +652,24 @@ a.link-button:hover{text-decoration:underline}
    the dashboard: the Recent panel, Severity breakdown and Finding classes
    drill-downs. Title (strongest) over a muted subline on the left; one
    aligned cluster on the right in fixed columns so rows line up and nothing
-   wraps: severity pill, submission pill, then icon links (finding rows) or
+   wraps: severity pill, duplicate risk, submission pill, then icon links (finding rows) or
    time and the N/A toggle (report rows). */
-:root{--col-sev:96px;--col-subm:156px;--col-links:58px;--col-when:76px;--col-na:52px}
+:root{--col-sev:96px;--col-dup:100px;--col-subm:156px;--col-links:58px;--col-when:76px;--col-na:52px}
 .page:has(.dashboard-grid){max-width:1960px}
 /* Drill-downs sit in half-width panels. Each row sizes its own pill cluster,
    so a title only gives up the room its own pills need; the cluster is
    right-aligned against a fixed icon column, so right edges line up. */
 .drill-group>ul{container:frows / inline-size}
-/* One grid per row; .frow-main and .frow-pills are display:contents so the
-   title, subline and pills are placed directly. The title column is the only
-   flexible one, so the pills are pinned to the right edge, and the icon
+/* One grid per row; .frow-main is display:contents (and .frow-pills too in
+   narrow panels) so the title, subline and pills are placed directly. The title
+   column is the only flexible one, so the pills are pinned to the right edge, and the icon
    column has room for both icons, so every row's pills end at the same x. */
-.drill li.frow{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto var(--col-links);grid-template-rows:auto auto;column-gap:6px;row-gap:1px;align-items:center;padding:7px 6px;border-bottom:1px solid var(--border);border-radius:0}
+.drill li.frow{display:grid;grid-template-columns:auto minmax(0,1fr) auto var(--col-links);grid-template-rows:auto auto;column-gap:6px;row-gap:1px;align-items:center;padding:7px 6px;border-bottom:1px solid var(--border);border-radius:0}
 .drill li.frow:last-child{border-bottom:0}
 .drill li.frow:hover{background:color-mix(in srgb,var(--surface) 55%,transparent)}
-.frow-main,.frow-pills{display:contents}
+.frow-main{display:contents}
+.frow-pills{grid-column:3;grid-row:1/span 2;display:flex;align-items:center;justify-content:flex-end;gap:6px}
+.frow-pills>.frow-dup:empty{display:none}
 .frow>.row-select{grid-column:1;grid-row:1/span 2;margin:0 6px 0 0}
 .drill li .frow-title,.frow-title{grid-column:2;grid-row:1;display:block;min-width:0;padding-right:6px;font-weight:600;color:var(--text);text-decoration:none}
 .frow-title:hover{color:var(--accent-text);text-decoration:underline;text-underline-offset:2px}
@@ -660,33 +679,35 @@ a.link-button:hover{text-decoration:underline}
 .frow-sub .badge{line-height:15px;padding:0 6px}
 .frow-sub .possible-report{color:var(--warning)}
 /* An odd raw severity is capped (ellipsis; the full value is in the picker's label). */
-.frow-sev,.frow-subm{min-width:0;display:inline-flex;align-items:center}
-.frow-pills>.frow-sev{grid-column:3;grid-row:1/span 2;justify-self:end}
-.frow-pills>.frow-subm{grid-column:4;grid-row:1/span 2;justify-self:end}
+.frow-sev,.frow-dup,.frow-subm{min-width:0;display:inline-flex;align-items:center}
 .frow-pills .frow-sev .sev{display:inline-block;max-width:132px;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
-.row-links{grid-column:5;grid-row:1/span 2;display:flex;align-items:center;gap:4px;justify-content:flex-start;padding-left:6px}
+.row-links{grid-column:4;grid-row:1/span 2;display:flex;align-items:center;gap:4px;justify-content:flex-start;padding-left:6px}
 /* Narrow panels (half-width dashboard, phone): the submission pill moves into
-   the subline after "ID · status", the right side keeps only the severity pill
-   and icons, and the title may use two lines. */
+   the subline after "ID · status", the right side keeps the severity pill over
+   the duplicate risk, then the icons, and the title may use two lines. */
 @container frows (max-width:560px){
   .drill li.frow{grid-template-columns:auto minmax(0,auto) minmax(min-content,1fr) auto var(--col-links);row-gap:3px}
   .drill li a.frow-title,.frow-title{grid-column:2/span 2;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden;text-overflow:clip;overflow-wrap:anywhere}
   .drill li .meta.frow-sub,.frow-sub{padding-right:0}
+  .frow-pills{display:contents}
   .frow-pills>.frow-subm{grid-column:3;grid-row:2;justify-self:start}
   .frow-pills>.frow-subm::before{content:"·";margin:0 6px;color:var(--text-3);font-size:var(--text-xs)}
-  .frow-pills>.frow-sev{grid-column:4;grid-row:1/span 2;padding-left:6px}
+  .frow-pills>.frow-sev{grid-column:4;grid-row:1;justify-self:end;padding-left:6px}
+  .frow-pills>.frow-dup{grid-column:4;grid-row:2;justify-self:end;padding-left:6px}
+  .row-links{grid-column:5}
   .frow-subm .badge{line-height:15px;padding:0 6px}
 }
-/* Phone-sized lists: severity and submission share a third line under the
-   subline and may run under the icons, which stay top-right beside the title. */
+/* Phone-sized lists: severity, duplicate risk and submission share a third line under the
+   subline, wrap when they must, and may run under the icons, which stay top-right
+   beside the title. */
 @container frows (max-width:420px){
-  .drill li.frow{grid-template-columns:auto auto minmax(0,1fr) var(--col-links)}
-  .drill li a.frow-title,.frow-title,.drill li .meta.frow-sub,.frow-sub{grid-column:2/span 2}
-  .frow-pills>.frow-sev{grid-column:2;grid-row:3;padding-left:0;margin-top:2px}
-  .frow-pills>.frow-subm{grid-column:3/span 2;grid-row:3;justify-self:start;margin-top:2px;padding-left:6px}
+  .drill li.frow{grid-template-columns:auto minmax(0,1fr) var(--col-links)}
+  .drill li a.frow-title,.frow-title,.drill li .meta.frow-sub,.frow-sub{grid-column:2}
+  .frow-pills{grid-column:2/-1;grid-row:3;display:flex;flex-wrap:wrap;justify-content:flex-start;gap:4px 6px;margin-top:2px}
+  .frow-pills>.frow-sev,.frow-pills>.frow-dup{padding-left:0}
   .frow-pills>.frow-subm::before{content:none}
   .frow>.row-select{grid-row:1/span 3}
-  .row-links{grid-column:4;grid-row:1/span 2}
+  .row-links{grid-column:3;grid-row:1/span 2}
 }
 .row-icon{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:var(--radius-sm);color:var(--text-2);text-decoration:none;font-size:13px}
 a.row-icon:hover{background:var(--surface-3);color:var(--accent-text)}

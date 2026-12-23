@@ -18,9 +18,10 @@
  *  - Every option label and value from data goes through esc.
  *
  * One mapping, two sides: `keys` buckets a finding into its submission,
- * severity and class keys exactly like finding_facets.py does on the server;
- * both run static/tests/facet-cases.json. Works in the browser
- * (window.BoardFilterBar) and in Node (module.exports) for tests. */
+ * severity, duplicate risk and class keys exactly like finding_facets.py does
+ * on the server, and `focusRank` is the same Focus order; both run
+ * static/tests/facet-cases.json. Loaded before app.js, which uses both. Works in
+ * the browser (window.BoardFilterBar) and in Node (module.exports) for tests. */
 (function (root) {
   'use strict';
   const NONE = 'none';
@@ -29,6 +30,10 @@
   const SEVERITIES = [['exceptional', 'Exceptional'], ['critical', 'Critical'], ['high', 'High'], ['medium', 'Medium'],
     ['low', 'Low'], ['info', 'Info'], ['unknown', 'Unknown'], [NONE, 'No linked finding']];
   const SEVERITY_RANK = Object.fromEntries(SEVERITIES.map(([k], i) => [k, i]));
+  // How likely the finding is a duplicate. "Not set": nobody assessed it; "Unknown": someone looked and had no data.
+  const DUPLICATE_RISKS = [['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['unknown', 'Unknown'], ['not_set', 'Not set'],
+    [NONE, 'No linked finding']];
+  const DUPLICATE_RISK_RANK = {low: 0, medium: 1, unknown: 2, not_set: 2, high: 3, [NONE]: 4}; // best to work on first
   const UNCLASSIFIED = 'unclassified';
   const NOT_SUBMITTED = new Set(['', 'not_submitted', 'not submitted', 'none', 'draft', 'unsubmitted']);
 
@@ -50,6 +55,19 @@
     const t = tax(), value = t && t.ready() ? String(t.normalizeSeverity(finding.severity).value).toLowerCase() : 'unknown';
     return Object.prototype.hasOwnProperty.call(SEVERITY_RANK, value) && value !== NONE ? value : 'unknown';
   }
+  // Missing, null and '' are all "not set"; an unrecognised value counts as unknown, never as a level.
+  function duplicateRiskKey(finding) {
+    if (finding == null) return NONE;
+    const value = finding.duplicate_risk;
+    if (value == null || (typeof value === 'string' && !value.trim())) return 'not_set';
+    return ['high', 'medium', 'low'].includes(text(value)) ? text(value) : 'unknown';
+  }
+  // Still to be submitted: no submission, drop or platform result recorded, and not archived.
+  const isOpen = finding => submissionKey(finding) === 'not_submitted' && !['archive', 'archived'].includes(text(finding.status));
+  // Focus order (finding_facets.focus_rank): open findings, then the others, then reports with no finding;
+  // within each, severity highest first, then duplicate risk low, medium, unknown or not set, high.
+  const focusRank = finding => [finding == null ? 2 : isOpen(finding) ? 0 : 1, SEVERITY_RANK[severityKey(finding)], DUPLICATE_RISK_RANK[duplicateRiskKey(finding)]];
+  const compareFocus = (a, b) => { const x = focusRank(a), y = focusRank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
   // {raw, category, subclass, label, subclass_label}; the browser rows carry `class`, the ledger `class_name`.
   function classInfo(finding) {
     if (finding == null) return null;
@@ -78,7 +96,7 @@
       check();
     });
   }
-  const keys = {submission: submissionKey, severity: severityKey, classInfo, classKey};
+  const keys = {submission: submissionKey, severity: severityKey, duplicateRisk: duplicateRiskKey, classInfo, classKey};
 
   // ---- rendering -------------------------------------------------------------
   const ESC = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
@@ -194,7 +212,7 @@
   const openKey = () => open?.key || null;
   const close = () => { if (open) root.BoardUI?.closePopover(false); };
 
-  const api = {NONE, SUBMISSIONS, SEVERITIES, SEVERITY_RANK, UNCLASSIFIED, keys, classOptions, classSort, compareClass, whenReady,
+  const api = {NONE, SUBMISSIONS, SEVERITIES, SEVERITY_RANK, DUPLICATE_RISKS, DUPLICATE_RISK_RANK, UNCLASSIFIED, keys, isOpen, compareFocus, classOptions, classSort, compareClass, whenReady,
     barHtml, paintBar, chipsHtml, openFacet, refresh, openKey, close, summary, totalActive, activeCount,
     useTaxonomy: t => { taxonomy = t; }};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

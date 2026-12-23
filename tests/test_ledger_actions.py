@@ -70,6 +70,9 @@ elif '--edit-finding' in args:
     for f in data['findings']:
         if f['fid'] == opt('--edit-finding'):
             f.update(patch)
+            if mode == 'drop-empty':  # a writer that clears a field by removing it
+                for key in [k for k, v in patch.items() if v == '']:
+                    del f[key]
 elif '--from-file' in args:
     note = Path(opt('--from-file')).read_text()
     (log.parent / 'last-note.md').write_text(note)
@@ -502,6 +505,61 @@ class LedgerActionTests(unittest.TestCase):
         self.assertEqual(self.request('PATCH', '/api/finding', {**payload, 'root_instance': '0' * 64})[1]['error'], 'root_changed')
         self.assertEqual(self.request('PATCH', '/api/finding', {**payload, 'fid': 'D09', 'expected_revision': finding['metadata_revision']})[1]['error'], 'finding_not_found')
         self.assertEqual(self.invocations(), [])
+
+    # --- duplicate risk (feat/duplicate-risk) --------------------------------
+    RISK_HELP = '--edit-finding --patch-file --root --family --lane; stored as duplicate_risk and duplicate_risk_reason'
+
+    def patch(self, **patch):
+        data = self.data()
+        finding = data['programs'][0]['lanes'][0]['findings'][0]
+        return self.request('PATCH', '/api/finding', {
+            'family': 'web_bounty', 'program': 'fictional', 'lane': 'web', 'fid': 'D01', 'patch': patch,
+            'expected_revision': finding['metadata_revision'], 'root_instance': data['root_instance']})
+
+    def set_ledger(self, **fields):
+        data = json.loads(self.ledger.read_text())
+        data['findings'][0].update(fields)
+        self.ledger.write_text(json.dumps(data))
+
+    def test_duplicate_risk_is_read_without_a_writer(self):
+        self.start(writer=False)
+        finding = self.data()['programs'][0]['lanes'][0]['findings'][0]
+        self.assertEqual((finding['duplicate_risk'], finding['duplicate_risk_reason']), (None, None))
+        self.set_ledger(duplicate_risk='certain', duplicate_risk_reason='<b>why</b>')
+        data = self.data()
+        finding = data['programs'][0]['lanes'][0]['findings'][0]
+        self.assertEqual((finding['duplicate_risk'], finding['duplicate_risk_reason']), ('certain', '<b>why</b>'), 'exactly as recorded')
+        self.assertEqual(data['capabilities']['finding_fields'], [])
+
+    def test_duplicate_risk_is_never_sent_to_a_writer_that_does_not_know_it(self):
+        self.start()  # the default help text does not mention duplicate_risk
+        capabilities = self.data()['capabilities']
+        self.assertEqual(capabilities['finding_fields'], ['severity', 'class_name', 'status', 'severity_rationale'])
+        self.assertNotIn('duplicate_risk', capabilities['finding_options'])
+        for patch in ({'duplicate_risk': 'LOW'}, {'duplicate_risk_reason': 'new'}, {'severity': 'HIGH', 'duplicate_risk': 'LOW'}):
+            self.assertEqual((self.patch(**patch)[0], self.invocations()), (400, []))
+        self.assertTrue(self.data()['capabilities']['finding_metadata'], 'the writer stays enabled')
+
+    def test_duplicate_risk_write_clear_and_validation(self):
+        os.environ['FAKE_HELP'] = self.RISK_HELP
+        self.start()
+        capabilities = self.data()['capabilities']
+        self.assertEqual(capabilities['finding_fields'][-2:], ['duplicate_risk', 'duplicate_risk_reason'])
+        self.assertEqual(capabilities['finding_options']['duplicate_risk'], ['HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'])
+        for bad in ('low', 'CERTAIN', ' LOW', 'None', None, 1):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.patch(duplicate_risk=bad)[0], 400)
+        self.assertEqual(self.invocations(), [], 'refused before the writer is called')
+        status, body = self.patch(duplicate_risk='LOW', duplicate_risk_reason='new endpoint')
+        self.assertEqual((status, body['finding']['duplicate_risk'], body['finding']['duplicate_risk_reason']), (200, 'LOW', 'new endpoint'))
+        status, body = self.patch(duplicate_risk='HIGH', duplicate_risk_reason='')
+        self.assertEqual((status, body['finding']['duplicate_risk'], body['finding']['duplicate_risk_reason']), (200, 'HIGH', ''))
+        self.assertEqual(len(self.invocations()), 2, 'level and reason go in one write')
+        self.assertEqual(self.patch(duplicate_risk='', duplicate_risk_reason='')[0], 200)
+        self.assertEqual(json.loads(self.ledger.read_text())['findings'][0]['duplicate_risk'], '')
+        self.mode.write_text('drop-empty')
+        self.assertEqual(self.patch(duplicate_risk='', duplicate_risk_reason='')[0], 200, 'absent also reads back as cleared')
+        self.assertTrue(self.data()['capabilities']['finding_metadata'])
 
 
 if __name__ == '__main__':

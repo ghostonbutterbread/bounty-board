@@ -56,7 +56,7 @@ const REPORT2='F002-invoice-idor/billing.orchard.example-idor-F002.md', REPORT3=
 test('Recent pills save severity and submission through BBH, update every row of the finding, and undo',{timeout:120000},()=>withBoard('writer',async({page,finding})=>{
   await panelRow(page,REPORT).waitFor();
   // The submission report maps to F001 and shows pickers; its EVIDENCE.md is an artifact, not a second row.
-  assert.equal(await panelRow(page,REPORT).locator('[data-recent-pick]').count(),2);
+  assert.deepEqual(await panelRow(page,REPORT).locator('[data-recent-pick]').evaluateAll(bs=>bs.map(b=>b.dataset.recentPick)),['sev','dup','sub']);
   assert.equal(await panelRow(page,EVIDENCE).count(),0);
   await page.goto(page.url().replace(/#.*$/,'')+'#/recent?within=all&order=newest');
   await page.locator('.recent-table tr[data-path="scratch/unmapped-notes.md"]').first().waitFor();
@@ -105,7 +105,7 @@ test('a stale Recent pick is refused, not overwritten; context menu offers the f
   // Right-click on a mapped row.
   await panelRow(page,REPORT).locator('.recent-where').click({button:'right'});
   const menu=page.locator('.context-menu');await menu.waitFor();
-  assert.deepEqual(await menuNames(menu),['Open report in new tab','Open finding','Change severity…','Submission…','Copy ID','Mark N/A']);
+  assert.deepEqual(await menuNames(menu),['Open report in new tab','Open finding','Change severity…','Duplicate risk…','Submission…','Copy ID','Mark N/A']);
   const [tab]=await Promise.all([context.waitForEvent('page'),menu.getByRole('menuitem',{name:'Open report in new tab'}).click()]);
   assert.match(tab.url(),/#\/programs\/web_bounty%2Forchard\/web\/reports\/F001-stored-xss%2Forchard\.example-xss-F001\.md$/);
   await tab.close();
@@ -218,7 +218,7 @@ test('no Board state directory: N/A toggles are disabled with the reason',{timeo
 const rowBoxes=page=>page.locator('.drill li.frow').evaluateAll(list=>list.map(li=>{
   const box=s=>{const n=li.querySelector(s);if(!n)return null;const b=n.getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,mid:(b.top+b.bottom)/2,h:b.height,w:b.width};};
   const title=li.querySelector('.frow-title'), row=li.getBoundingClientRect();
-  return {row:{left:row.left,right:row.right,w:row.width},sev:box('.frow-sev .pick-trigger'),sub:box('.frow-subm .pick-trigger'),links:box('.row-links'),title:box('.frow-title'),subline:box('.frow-sub'),
+  return {row:{left:row.left,right:row.right,w:row.width},sev:box('.frow-sev .pick-trigger'),dup:box('.frow-dup .pick-trigger'),sub:box('.frow-subm .pick-trigger'),links:box('.row-links'),title:box('.frow-title'),subline:box('.frow-sub'),
     sevWidth:li.querySelector('.frow-sev .sev').getBoundingClientRect().width,lineHeight:parseFloat(getComputedStyle(title).lineHeight)||20,clamped:title.scrollHeight>title.clientHeight+1};
 }));
 const aligned=(boxes,pick,label)=>assert.ok(boxes.every(b=>Math.abs(pick(b)-pick(boxes[0]))<1),`${label}: ${boxes.map(pick).join(', ')}`);
@@ -246,6 +246,8 @@ test('finding rows in the half-width panel: pills pinned right and aligned, subm
   await page.keyboard.press('Tab');
   assert.match(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')||''),/^Severity HIGH/);
   await page.keyboard.press('Tab');
+  assert.match(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')||''),/^Duplicate risk: not set/);
+  await page.keyboard.press('Tab');
   assert.match(await page.evaluate(()=>document.activeElement?.getAttribute('aria-label')||''),/^Submission: /);
   // Severity breakdown: pills open and save.
   await page.locator('[data-breakdown^="sev:"]', {hasText:'LOW'}).first().click();
@@ -260,13 +262,14 @@ test('finding rows in the half-width panel: pills pinned right and aligned, subm
   await until(()=>finding('orchard','F003').submission?.state==='dropped','F003 dropped from the severity breakdown');
 }));
 
-test('wide panel: severity and submission together on one line, pinned right, aligned',{timeout:90000},()=>withBoard('writer',async({page})=>{
+test('wide panel: severity, duplicate risk and submission together on one line, pinned right, aligned',{timeout:90000},()=>withBoard('writer',async({page})=>{
   await page.locator('[data-breakdown="class:xss"]').click();
   await page.locator('.drill li.frow').first().waitFor();
   const boxes=await rowBoxes(page);
   for(const b of boxes){
     assert.ok(Math.abs(b.sev.mid-b.sub.mid)<2 && Math.abs(b.sev.mid-b.links.mid)<2,`one line ${JSON.stringify(b)}`);
-    assert.ok(Math.abs(b.sub.left-b.sev.right-6)<=1.5,`pills together: gap ${b.sub.left-b.sev.right}`);
+    const run=[b.sev,b.dup,b.sub].filter(Boolean); // a submitted finding with no recorded risk shows no badge
+    run.slice(1).forEach((x,i)=>assert.ok(Math.abs(x.left-run[i].right-6)<=1.5,`pills together: gap ${x.left-run[i].right}`));
     assert.ok(b.title.w>=0.45*b.row.w,'title keeps most of the row');
     assert.ok(b.title.h<=b.lineHeight+1,'one-line title with ellipsis on wide rows');
   }

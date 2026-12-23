@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const taxonomy = require('../modules/taxonomy.js');
 const rail = require('../modules/filter-bar.js');
-const cases = require('./facet-cases.json').cases;
+const shared = require('./facet-cases.json'), cases = shared.cases;
 taxonomy.configure(require('../taxonomy-rules.json'));
 rail.useTaxonomy(taxonomy);
 
@@ -16,6 +16,18 @@ test('shared facet cases match finding_facets.py', () => {
     const f = c.finding;
     assert.deepEqual([rail.keys.submission(f), rail.keys.severity(f), rail.keys.classKey(f)], [c.submission, c.severity, c.class], c.name);
   }
+});
+test('shared duplicate risk cases match finding_facets.py', () => {
+  const options = new Set(rail.DUPLICATE_RISKS.map(([k]) => k));
+  assert.deepEqual([...options].sort(), Object.keys(rail.DUPLICATE_RISK_RANK).sort());
+  for (const c of shared.duplicate_risk) { assert.equal(rail.keys.duplicateRisk(c.finding), c.key, c.name); assert.ok(options.has(c.key), c.name); }
+});
+test('shared Focus order matches finding_facets.py', () => {
+  for (const a of shared.focus_order) for (const b of shared.focus_order)
+    assert.equal(Math.sign(rail.compareFocus(a.finding, b.finding)), Math.sign(a.rank - b.rank), `${a.name} / ${b.name}`);
+  assert.equal(rail.isOpen({}), true);
+  for (const f of [{submission: {state: 'submitted'}}, {submission: {state: 'dropped'}}, {submission: {state: 'submitted', result: 'valid'}}, {submission_status: 'submitted'}, {status: 'archived'}])
+    assert.equal(rail.isOpen(f), false, JSON.stringify(f));
 });
 test('every expected key is an option', () => {
   const subs = new Set(rail.SUBMISSIONS.map(([k]) => k)), sevs = new Set(rail.SEVERITIES.map(([k]) => k)), classes = new Set(rail.classOptions().map(([k]) => k));
@@ -34,9 +46,9 @@ test('class order: labels A to Z, Unclassified, then No linked finding', () => {
   assert.deepEqual(labels, [...labels].sort());
 });
 test('labels match finding_facets.py', () => {
-  // Python: SUBMISSIONS and SEVERITIES in finding_facets.py (same order and text).
+  // Python: SUBMISSIONS, SEVERITIES and DUPLICATE_RISKS in finding_facets.py (same order and text).
   const py = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../finding_facets.py'), 'utf8');
-  for (const [key, label] of [...rail.SUBMISSIONS, ...rail.SEVERITIES]) assert.ok(py.includes(key === 'none' ? `(NONE, '${label}')` : `('${key}', '${label}')`), `${key} ${label}`);
+  for (const [key, label] of [...rail.SUBMISSIONS, ...rail.SEVERITIES, ...rail.DUPLICATE_RISKS]) assert.ok(py.includes(key === 'none' ? `(NONE, '${label}')` : `('${key}', '${label}')`), `${key} ${label}`);
 });
 // Review round 1, R1: a cold-start row is a copy of the server's item.finding,
 // where class is an object; it must bucket into the class the server used.

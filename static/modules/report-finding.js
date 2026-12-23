@@ -3,13 +3,15 @@
  * The open report's finding, above the editor: its ID and title, and the
  * values the dashboard sets on a finding, each a click away:
  *  - Submission (Not submitted / Submitted / Dropped, platform result),
- *    Severity, Class and Status: the dashboard's own pickers
+ *    Severity, Duplicate risk (with its reason as text), Class and Status:
+ *    the dashboard's own pickers
  *    (BoardFindingActions: same BBH write paths, revisions, Undo and
  *    conflict checks; nothing is sent to a platform).
  *  - N/A: the Board-only mark on this report file (report-na.js).
  *  - More actions: the dashboard's finding menu (open finding, move to
  *    Gadgets/MapStore, copy ID, delete/archive, restore), plus the submission
- *    dialog with the platform report reference and the severity rationale.
+ *    dialog with the platform report reference, the severity rationale and the
+ *    duplicate risk reason.
  * Which finding a report belongs to is the server's rule (finding_fid on each
  * lane report, report_packets.map_finding), the same one Recent and
  * Submissions use. A report that maps to no finding says so; generated
@@ -23,7 +25,7 @@
  *
  * A fixed bottom-right status dock (#report-status-dock) mirrors the live
  * editor's save state (updated by live-editor.js) and the finding's
- * submission state and severity while a long report scrolls. It is hidden
+ * submission state, severity and duplicate risk while a long report scrolls. It is hidden
  * outside report views and on generated navigation.
  */
 (() => {
@@ -103,6 +105,8 @@
       parts.push(`<a class="dock-fid id" href="${esc(findingHref)}" title="Open finding ${esc(fid)} in the Findings ledger">${esc(fid)}</a>`);
       parts.push(`<span class="dock-field"><span class="dock-key">Submission</span><span title="Submission: ${esc(sub)}">${ctx.ui.submissionBadge(row)}</span></span>`);
       parts.push(`<span class="dock-field"><span class="dock-key">Severity</span>${ctx.ui.severityBadge(row.severity)}</span>`);
+      const risk = ctx.ui.duplicateRiskBadge(row);
+      if (risk) parts.push(`<span class="dock-field">${risk}</span>`);
     }
     return parts.join('<span class="dock-sep" aria-hidden="true"></span>');
   }
@@ -121,16 +125,20 @@
     const sub = ui.submissionLabel(row), sev = row.severity == null || row.severity === '' ? 'not recorded' : String(row.severity);
     const status = String(row.status ?? ''), klass = String(row.class ?? '');
     const off = archived ? ' disabled title="Archived: restore it from More actions first"' : '';
+    // The badge names itself ("Dup risk: Low"), so it has no field key.
+    const risk = ui.duplicateRiskBadge(row), reason = ui.duplicateRiskReason(row);
     return `<div class="finding-bar${archived ? ' is-archived' : ''}" data-finding-bar data-na-scope="finding-bar" data-fid="${esc(row.id)}">
       <div class="fbar-who"><span class="fbar-kicker">${icon('bug')} Finding</span><a class="fbar-fid id" href="${esc(findingHref)}" data-tip="Open finding ${esc(row.id)} in the Findings ledger">${esc(row.id)}</a><span class="fbar-title truncate" title="${esc(title)}">${esc(title)}</span>${archived ? '<span class="badge outline">Archived</span>' : ''}</div>
       <div class="fbar-fields">
         ${field('Submission', trigger('submission', `Submission: ${sub}. Change submission`, ui.submissionBadge(row), off))}
         ${field('Severity', trigger('severity', `Severity: ${sev}. Change severity`, ui.severityBadge(row.severity), off))}
+        ${risk ? `<span class="fbar-field">${ui.duplicateRiskWritable() ? trigger('dup', `${ui.duplicateRiskText(row)} Change duplicate risk`, risk, off) : risk}</span>` : ''}
         ${field('Class', trigger('class', `Class: ${klass || 'not recorded'}. Change class`, `<span class="badge outline fbar-class">${esc(klass || 'Not recorded')}</span>`, off))}
         ${field('Status', trigger('status', `Status: ${status || 'not recorded'}. Change status`, status ? ui.statusBadge(status) : '<span class="badge outline">Not recorded</span>', off))}
         ${naToggle(place)}
         <button type="button" class="button ghost icon-only sm fbar-more" data-fbar="more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for finding ${esc(row.id)}" data-tip="More actions">${icon('ellipsis-h')}</button>
       </div>
+      ${reason ? `<p class="fbar-dup-reason"><strong>Dup risk reason:</strong> ${esc(reason)}</p>` : ''}
     </div>`;
   }
 
@@ -146,52 +154,24 @@
     const kind = button.dataset.fbar;
     if (kind === 'submission') fa.submissionPills(button, [entry], refocus(kind));
     else if (kind === 'severity') fa.severityPills(button, [entry], refocus(kind));
+    else if (kind === 'dup') fa.duplicateRiskPills(button, [entry], refocus(kind));
     else if (kind === 'status') fa.statusPills(button, [entry], refocus(kind));
     else if (kind === 'class') fa.classDialog([entry]);
-    else if (kind === 'more') fa.actionsMenu(button, entry, {onReport: true, inline: true, restoreFocus: refocus('more'), extra: extraItems(entry)});
+    else if (kind === 'more') fa.actionsMenu(button, entry, {onReport: true, inline: true, restoreFocus: refocus('more'), extra: extraItems(entry, button)});
   }
-  function extraItems(entry) {
+  function extraItems(entry, button) {
     const items = [];
-    const la = LA();
-    if (la?.openSubmissionDialog) items.push({label: 'Submission details and reference…', icon: 'hashtag', disabled: !FA().canSubmit(), onSelect: () => la.openSubmissionDialog(entry)});
-    items.push({label: 'Severity rationale…', icon: 'align-left', disabled: !rationaleWritable(), onSelect: () => rationaleDialog(entry)});
+    const la = LA(), fa = FA();
+    if (la?.openSubmissionDialog) items.push({label: 'Submission details and reference…', icon: 'hashtag', disabled: !fa.canSubmit(), onSelect: () => la.openSubmissionDialog(entry)});
+    items.push({label: 'Severity rationale…', icon: 'align-left', disabled: !fa.canEditText('severity_rationale'), onSelect: () => rationaleDialog(entry)});
+    // A submitted finding with no recorded risk has no badge to click.
+    if (!ctx.ui.duplicateRiskBadge(entry.row)) items.push({label: 'Duplicate risk…', icon: 'clone', disabled: !fa.canEdit('duplicate_risk'), onSelect: () => fa.duplicateRiskPills(button, [entry], refocus('more'))});
+    items.push({label: 'Duplicate risk reason…', icon: 'align-left', disabled: !fa.canExplainRisk(entry.row), onSelect: () => fa.riskReasonDialog(entry)});
     return items;
   }
 
-  // ------------------------------------------------------- severity rationale
-  const rationaleWritable = () => !!ctx.api.capability(ctx.state.data, 'findingMetadata')?.textFields?.includes('severity_rationale');
-  function rationaleDialog(entry) {
-    const la = LA(); if (!la) return;
-    const {program, lane, row} = entry;
-    const node = la.dialog(`Severity rationale: ${row.id}`, 'fbar-rationale-note');
-    const area = la.el('textarea', {id: 'fbar-rationale', rows: '6', maxlength: '4000', 'aria-describedby': 'fbar-rationale-note'});
-    area.value = String(row.severity_rationale || '');
-    const box = la.statusBox();
-    const save = la.el('button', {type: 'button', className: 'button', text: 'Save rationale'});
-    node.append(la.el('p', {className: 'hint', id: 'fbar-rationale-note', text: `Why ${row.id} is ${row.severity || 'this severity'}. Saved to the ledger through BBH, like the Findings table.`}),
-      la.el('label', {for: 'fbar-rationale', text: 'Severity rationale'}), area, box,
-      la.el('div', {className: 'ledger-dialog-actions'}, save, la.closeButton(node)));
-    save.addEventListener('click', async () => {
-      const value = area.value;
-      if (value === String(row.severity_rationale || '')) { node.close(); return; }
-      if (ctx.state.metadataPending) { la.showStatus(box, 'Another update is in progress. Try again when it finishes.', 'warning'); return; }
-      save.disabled = true; ctx.state.metadataPending = true; la.showStatus(box, 'Saving through BBH; waiting for confirmation.');
-      try {
-        const response = await ctx.api.write(ctx.state.data, 'findingMetadata', {programId: program.id, program: program.name, family: program.family, lane: lane.name,
-          findingId: String(row.id), field: 'severity_rationale', value, expectedRevision: row.metadata_revision, rootInstance: ctx.state.data?.root_instance});
-        if (response?.value !== value) throw new Error('Unverified value');
-        row.severity_rationale = response.value; row.metadata_revision = response.revision;
-        window.BoardFindingView?.rebase?.(row, response.revisions);
-        ctx.state.metadataPending = false;
-        node.close(); ctx.ui.toast(`Severity rationale saved for ${row.id}.`, 'success');
-      } catch (error) {
-        ctx.state.metadataPending = false;
-        la.showStatus(box, `${la.failure(error)} Your text is still here.`, 'warning'); save.disabled = false;
-      }
-      ctx.render();
-    });
-    node.showModal(); area.focus();
-  }
+  const rationaleDialog = entry => FA().textDialog(entry, {field: 'severity_rationale', name: 'Severity rationale', id: 'fbar-rationale', save: 'Save rationale',
+    hint: `Why ${entry.row.id} is ${entry.row.severity || 'this severity'}. Saved to the ledger through BBH, like the Findings table.`});
 
   // ----------------------------------------------------------------- module
   window.registerBoardModule({

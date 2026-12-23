@@ -161,7 +161,7 @@ def make_lane(root, program='acme-demo', lane='web', findings=True, url_index=Tr
     (lane_dir / 'reports' / 'xss-notes.md').write_text('# Synthetic notes\n')
     if findings:
         (lane_dir / 'ledgers' / 'ledger.json').write_text(json.dumps({'findings': [
-            {'fid': 'F1', 'title': 'Reflected value', 'severity': 'MEDIUM', 'class_name': 'reflected-xss', 'status': 'raw',
+            {'fid': 'F1', 'title': 'Reflected value', 'severity': 'MEDIUM', 'duplicate_risk': 'MEDIUM', 'duplicate_risk_reason': 'Common bug', 'class_name': 'reflected-xss', 'status': 'raw',
              'asset': 'https://app.example.test/r0?q=v', 'last_seen': iso(2)},
             {'fid': 'F2', 'title': 'Order swap', 'severity': 'HIGH', 'class_name': 'idor', 'status': 'confirmed', 'asset': 'api.example.test'},
             {'fid': 'F3', 'title': 'Old one', 'severity': 'LOW', 'class_name': 'info', 'status': 'archive', 'asset': 'app.example.test'},

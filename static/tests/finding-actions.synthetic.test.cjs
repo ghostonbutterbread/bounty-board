@@ -94,7 +94,7 @@ test('context menu by right-click and keyboard, navigation items, copy and viewp
   await page.locator('tr[data-finding-id="A01"] .finding-title').click({button:'right'});
   const menu=page.getByRole('menu',{name:'Actions for Alpha critical idor'});
   await menu.waitFor();
-  assert.deepEqual(await menuNames(menu),['Open finding','Open finding in new tab','Go to report','Open report in new tab','Change severity…','Change class…','Submission…','Move to Gadgets…','Move to MapStore…','Copy ID','Delete…']);
+  assert.deepEqual(await menuNames(menu),['Open finding','Open finding in new tab','Go to report','Open report in new tab','Change severity…','Duplicate risk…','Duplicate risk reason…','Change class…','Submission…','Move to Gadgets…','Move to MapStore…','Copy ID','Delete…']);
   assert.equal(await active(page),'Open finding');
   assert.match(await page.locator('.context-menu').evaluate(n=>getComputedStyle(n).backgroundColor),/^rgb\(/);
   await page.keyboard.press('Escape');await menu.waitFor({state:'detached'});
@@ -314,7 +314,7 @@ test('writer disabled: pickers, context menu and selection bar are disabled with
   await page.locator('li[data-finding-id="A02"] a.link-button').click({button:'right'});
   const menu=page.getByRole('menu',{name:'Actions for Alpha high xss'});
   await menu.getByText('Editing is off: the backend has not enabled the BBH writer.').waitFor();
-  for(const name of ['Change severity…','Change class…','Submission…','Move to Gadgets…','Delete…'])assert.equal(await menu.getByRole('menuitem',{name}).isDisabled(),true,name);
+  for(const name of ['Change severity…','Duplicate risk…','Duplicate risk reason…','Change class…','Submission…','Move to Gadgets…','Delete…'])assert.equal(await menu.getByRole('menuitem',{name}).isDisabled(),true,name);
   assert.equal(await menu.getByRole('menuitem',{name:'Open finding',exact:true}).isDisabled(),false);
   await page.keyboard.press('Escape');
   await page.getByRole('checkbox',{name:'Select finding A02'}).click();

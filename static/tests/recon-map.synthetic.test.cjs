@@ -109,6 +109,7 @@ test('program map, JS panel, host map, chips, "/" filter, host drawer and its li
     await drawer.locator('.rm-d-stats').waitFor();
     assert.match(await drawer.innerText(), /what was tested[\s\S]*open-redirect/i);
     assert.equal(await drawer.locator('a', {hasText: 'F1'}).getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/findings/F1');
+    assert.deepEqual(await drawer.locator('li', {hasText: 'F1'}).locator('.dup-risk').evaluateAll(n => n.map(b => [b.textContent, b.title])), [['Dup medium', 'Duplicate risk: Medium. Common bug']]);
     // "All URLs of this host" opens the URL browser and leaves the drawer closed.
     assert.doesNotMatch(await drawer.getByRole('link', {name: 'All URLs of this host'}).getAttribute('href'), /host=/);
     await drawer.getByRole('link', {name: 'All URLs of this host'}).click();

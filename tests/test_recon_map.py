@@ -239,6 +239,8 @@ class HostApiTests(unittest.TestCase):
         self.assertGreater(len(body['url_index']['tests']), 0)
         self.assertEqual([f['fid'] for f in body['board']['findings']], ['F1', 'F3'])
         self.assertEqual([f['archived'] for f in body['board']['findings']], [False, True])
+        self.assertEqual([(f['duplicate_risk'], f['duplicate_risk_reason'], f['submission_key']) for f in body['board']['findings']],
+                         [('MEDIUM', 'Common bug', 'not_submitted'), (None, None, 'not_submitted')])
         self.assertEqual([(m['title'], m['gadget']) for m in body['board']['map']], [('Reflected q on app', True)])
         self.assertEqual(body['js']['served']['files'], 3)
         json.dumps(body, allow_nan=False)

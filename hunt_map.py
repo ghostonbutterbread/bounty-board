@@ -37,6 +37,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from finding_facets import submission_key
 from taxonomy import normalize_class
 
 CACHE_SECONDS = 60
@@ -345,6 +346,8 @@ def build_index(program_dir, program_id, read_file, ledger, coverage, map_entrie
             index.findings.append({
                 'fid': finding.get('fid'), 'lane': lane_name, 'title': clip(finding.get('title'), 300),
                 'severity': finding.get('severity'), 'status': finding.get('status'), 'review_tier': finding.get('review_tier'),
+                'duplicate_risk': finding.get('duplicate_risk'), 'duplicate_risk_reason': clip(finding.get('duplicate_risk_reason'), 1000),
+                'submission_key': submission_key(finding),
                 'class_raw': clip(finding.get('class_name'), 120), 'cls': finding.get('class_category') or 'unclassified',
                 'group': ledger_group(finding), 'report_path': finding.get('report_path'),
                 'submission': (finding.get('submission') or {}).get('state') if isinstance(finding.get('submission'), dict) else None})

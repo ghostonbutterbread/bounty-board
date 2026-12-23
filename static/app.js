@@ -2,7 +2,7 @@
   'use strict';
   const app = document.querySelector('#app');
   const themeButton = document.querySelector('#theme-button');
-  const state = {showArchived:window.BoardPreferences?.get('bounty-board-show-archived')==='true', showUnconfirmed:window.BoardPreferences?.get('bounty-board-show-unconfirmed')==='true', data:null, view:'dashboard', dashboardProgram:'', section:'findings', program:'', lane:'', filters:{severity:[],class:[],status:[],submission:[],query:''}, report:'', drafts:new Map(), loading:true, error:'', metadataPending:false, metadataErrors:[], metadataDrafts:new Map(), rationaleDrafts:new Map(),
+  const state = {showArchived:window.BoardPreferences?.get('bounty-board-show-archived')==='true', showUnconfirmed:window.BoardPreferences?.get('bounty-board-show-unconfirmed')==='true', data:null, view:'dashboard', dashboardProgram:'', section:'findings', program:'', lane:'', filters:{severity:[],duplicate_risk:[],class:[],status:[],submission:[],query:''}, report:'', drafts:new Map(), loading:true, error:'', metadataPending:false, metadataErrors:[], metadataDrafts:new Map(), rationaleDrafts:new Map(),
     // Presentation state (UI redesign): persisted sort, dashboard work filter,
     // expanded breakdown row, program search, how the program was chosen.
     sort:{key:'',dir:'asc'}, dashWork:'all', dashExpanded:'', scopedExpanded:{}, programQuery:'', programOrigin:'default', highlight:''};
@@ -131,6 +131,33 @@
   };
   const sevRank = value => SEVERITY_LEVELS.indexOf(sevKey(value));
   const sevBadge = value => `<span class="sev" data-sev="${sevKey(value)}">${esc(value == null || value === '' ? 'Not recorded' : String(value))}</span>`;
+  // Duplicate risk: how likely the program already has this finding. LOW is the
+  // one to work on. Outlined with an icon, so it never reads as a severity, and
+  // the words say what it is. "Not set" (nobody assessed it) shows only while the
+  // finding can still be submitted; after that an unset risk shows nothing.
+  // Keys and ranks come from filter-bar.js; without it nothing is shown or ranked.
+  const FB = window.BoardFilterBar || null;
+  const DUP_LABELS=Object.fromEntries(FB?.DUPLICATE_RISKS || []);
+  const dupKey = finding => FB ? FB.keys.duplicateRisk(finding) : 'none';
+  const dupRank = finding => FB ? FB.DUPLICATE_RISK_RANK[dupKey(finding)] : 0;
+  const duplicateRiskReason = finding => typeof finding?.duplicate_risk_reason==='string' ? finding.duplicate_risk_reason.trim() : '';
+  // The full sentence with the reason, for the tooltip and the accessible name.
+  const duplicateRiskText = finding => {
+    const key=dupKey(finding), reason=duplicateRiskReason(finding), recorded=finding?.duplicate_risk;
+    const value=key==='not_set' ? 'not set, nobody has assessed it yet' : key!=='unknown' ? DUP_LABELS[key]
+      : String(recorded).trim().toUpperCase()==='UNKNOWN' ? 'Unknown, checked but there was no data' : `Unknown, the recorded value ${display(recorded)} is not one the Board knows`;
+    return `Duplicate risk: ${value}.${reason ? ` ${reason}` : ''}`;
+  };
+  // short: "Dup low" for tight rows; the title and accessible name stay complete.
+  const duplicateRiskBadge = (finding,{short=false}={}) => {
+    const key=dupKey(finding);
+    if(key==='none' || (key==='not_set' && !FB.isOpen(finding)))return '';
+    const full=esc(duplicateRiskText(finding)), label=DUP_LABELS[key];
+    return `<span class="dup-risk" data-dup="${key}" role="img" aria-label="${full}" title="${full}">${icon('clone')}<span>${short ? `Dup ${label.toLowerCase()}` : `Dup risk: ${key==='not_set' ? 'not set' : label}`}</span></span>`;
+  };
+  // Editable only when the BBH writer knows the field (api.js capability); else a plain badge.
+  const duplicateRiskWritable = () => !!window.BoardFindingActions && !!BoardAPI.capability(state.data,'findingMetadata')?.options?.duplicate_risk;
+  const duplicateRiskPick = (finding,options) => {const badge=duplicateRiskBadge(finding,options);return badge && duplicateRiskWritable() ? pickButton('dup',`${duplicateRiskText(finding)} Change duplicate risk`,badge) : badge;};
   const STATUS_TONES={confirmed:'success',complete:'success',novel:'accent',raw:'',dormant:'outline',archive:'outline'};
   const statusBadge = value => value == null || value === '' ? '' : `<span class="badge ${STATUS_TONES[String(value).toLowerCase()] ?? ''}">${esc(value)}</span>`;
   // BBH submission records default to not_submitted; legacy ledgers may carry
@@ -268,7 +295,7 @@
     return menu;
   }
   // Coloured value pills in a popover (severity, submission, status pickers).
-  // groups: [{label?, options:[{value, label, sev?, tone?, disabled?, title?}]}].
+  // groups: [{label?, options:[{value, label, sev?, dup?, tone?, disabled?, title?}]}].
   // Arrow keys move, Enter/Space pick, Escape/Tab close and focus returns.
   function openPills(trigger, {label, groups, current, note='', disabledHint='', onPick, onClose}) {
     const box=document.createElement('div');box.className='pill-box';
@@ -279,8 +306,8 @@
       for(const option of group.options){
         const b=document.createElement('button');b.type='button';b.setAttribute('role','menuitemradio');
         const on=option.value===current || (Array.isArray(current) && current.includes(option.value));
-        b.setAttribute('aria-checked',String(on));b.className=`pill ${option.sev?'sev':`badge ${option.tone||''}`}`;
-        if(option.sev)b.dataset.sev=option.sev;b.dataset.value=option.value;b.disabled=!!disabledHint || !!option.disabled;
+        b.setAttribute('aria-checked',String(on));b.className=`pill ${option.sev?'sev':option.dup?'dup-risk':`badge ${option.tone||''}`}`;
+        if(option.sev)b.dataset.sev=option.sev;if(option.dup)b.dataset.dup=option.dup;b.dataset.value=option.value;b.disabled=!!disabledHint || !!option.disabled;
         if(option.title)b.title=option.title;
         b.innerHTML=`${on?icon('check'):''}<span></span>`;b.querySelector('span').textContent=option.label;
         b.addEventListener('click',()=>{closePopover(true);onPick(option);});
@@ -502,7 +529,8 @@
   }
   setSidebar(readStore('bounty-board-sidebar-collapsed',false)===true,false);
   sidebarToggle.addEventListener('click',()=>setSidebar(!shell.classList.contains('sidebar-collapsed')));
-  state.sort=(s=>s && typeof s.key==='string' && ['title','severity','class','status','id','first_seen','last_seen'].includes(s.key) && ['asc','desc'].includes(s.dir) ? s : {key:'',dir:'asc'})(readStore('bounty-board-finding-sort',null));
+  const SORT_KEYS=['focus','title','severity','duplicate_risk','class','status','id','first_seen','last_seen'];
+  state.sort=(s=>s && typeof s.key==='string' && SORT_KEYS.includes(s.key) && ['asc','desc'].includes(s.dir) ? s : {key:'',dir:'asc'})(readStore('bounty-board-finding-sort',null));
   state.dashWork=readStore('bounty-board-dashboard-work','all')==='open' ? 'open' : 'all';
   state.classGroupBy=readStore('bounty-board-class-group','class')==='category' ? 'category' : 'class';
   state.reportHideNa=readStore('bounty-board-report-list-hide-na',true)!==false;
@@ -528,7 +556,7 @@
     state.showArchived=window.BoardPreferences.get('bounty-board-show-archived')==='true';
     state.showUnconfirmed=window.BoardPreferences.get('bounty-board-show-unconfirmed')==='true';
     const sort=readStore('bounty-board-finding-sort',null);
-    if(sort && typeof sort.key==='string' && ['title','severity','class','status','id','first_seen','last_seen'].includes(sort.key) && ['asc','desc'].includes(sort.dir))state.sort=sort;
+    if(sort && typeof sort.key==='string' && SORT_KEYS.includes(sort.key) && ['asc','desc'].includes(sort.dir))state.sort=sort;
     state.dashWork=readStore('bounty-board-dashboard-work','all')==='open'?'open':'all';
     state.classGroupBy=readStore('bounty-board-class-group','class')==='category'?'category':'class';
     state.reportHideNa=readStore('bounty-board-report-list-hide-na',true)!==false;
@@ -1008,16 +1036,16 @@
     const sorted=[...byProgram.values()].sort((a,b)=>programLabel(a.p).localeCompare(programLabel(b.p)) || String(a.l.name).localeCompare(String(b.l.name)));
     // Bulk reclassify (ledger actions) for one raw class, from its expanded row.
     const review=kind==='class' && group.key!=='none' && classWritable() && window.BoardLedgerActions?.openClassReview ? `<div class="drill-actions"><span class="hint">${group.items.length} ${group.items.length===1?'finding':'findings'} with class <code>${esc(group.key)}</code></span><button type="button" class="button sm" data-class-review="${esc(group.key)}" aria-label="Review and reclassify ${esc(group.key)} findings">${icon('pencil')}<span>Reclassify</span></button></div>` : '';
-    return `<div class="drill" id="drill-${esc(kind)}-${esc(group.key.replace(/[^a-z0-9_-]/gi,'_'))}">${review}${sorted.map(({p,l,items})=>`<div class="drill-group"><h4>${icon('folder-o')}<span>${esc(programLabel(p))} / ${esc(l.name)}</span><span class="count">${items.length}</span></h4><ul>${items.sort((a,b)=>sevRank(a.f.severity)-sevRank(b.f.severity)).map(({f})=>{
+    return `<div class="drill" id="drill-${esc(kind)}-${esc(group.key.replace(/[^a-z0-9_-]/gi,'_'))}">${review}${sorted.map(({p,l,items})=>`<div class="drill-group"><h4>${icon('folder-o')}<span>${esc(programLabel(p))} / ${esc(l.name)}</span><span class="count">${items.length}</span></h4><ul>${items.sort((a,b)=>sevRank(a.f.severity)-sevRank(b.f.severity) || SORT_TIES.severity(a.f,b.f)).map(({f})=>{
       const report=reportIdFor(l,f);
       const target=`data-program="${esc(p.id)}" data-lane="${esc(l.name)}"`;
-      // finding-actions hooks: row identity for selection/context menu, severity and submission pickers.
+      // finding-actions hooks: row identity for selection/context menu; severity, duplicate risk and submission pickers.
       // Row layout (feat/board-recent-actions), same rhythm as the Recent panel: title over a muted
       // subline (ID, status, class, report markers) on the left, then one aligned cluster on the
-      // right: severity and submission pills together (.frow-pills), report/evidence icon links (.row-links).
+      // right: severity, duplicate risk and submission pills together (.frow-pills), report/evidence icon links (.row-links).
       const sub=[`<span class="id">${esc(f.id??'')}</span>`, f.status!=null && f.status!=='' && !isArchived(f) ? `<span>${esc(f.status)}</span>` : '', isArchived(f)?'<span class="badge outline">archive</span>':'', kind!=='class' && f.class?`<span class="frow-class">${esc(f.class)}</span>`:''].filter(Boolean).join('');
       const reportNa=report && (l.reports||[]).some(r=>String(r.id)===String(report) && r.na===true);
-      return `<li data-finding-row class="frow" data-finding-id="${esc(f.id??'')}" data-program="${esc(p.id)}" data-lane="${esc(l.name)}" data-sev="${sevKey(f.severity)}"><span class="frow-main"><a class="link-button frow-title truncate" href="${esc(hrefFor({program:p.id,lane:l.name,section:'findings',finding:f.id??undefined}))}" data-goto-finding="${esc(f.id??'')}" ${target}>${esc(f.title||'Untitled finding')}</a><span class="meta frow-sub">${sub}</span></span><span class="frow-pills"><span class="frow-sev">${pickButton('sev',`Severity ${f.severity==null||f.severity===''?'not recorded':f.severity}. Change severity`,sevBadge(f.severity))}</span><span class="frow-subm">${window.BoardFindingActions?pickButton('submission',`Submission: ${submissionLabel(f)}. Change submission`,submissionBadge(f)):submissionBadge(f)}</span></span><span class="row-links">${report?`<a class="row-icon report-icon${reportNa?' is-na-link':''}" href="${esc(hrefFor({program:p.id,lane:l.name,section:'reports',report}))}" data-goto-report="${esc(report)}" ${target} aria-label="Report${reportNa?' (marked N/A)':''}: ${esc(report)}" data-tip="${reportNa?'Report (marked N/A on the Board)':'Open report'}: ${esc(report)}">${icon('file-text-o')}</a>`:''}${evidenceIcon(p,l,f,target)}</span></li>`;
+      return `<li data-finding-row class="frow" data-finding-id="${esc(f.id??'')}" data-program="${esc(p.id)}" data-lane="${esc(l.name)}" data-sev="${sevKey(f.severity)}"><span class="frow-main"><a class="link-button frow-title truncate" href="${esc(hrefFor({program:p.id,lane:l.name,section:'findings',finding:f.id??undefined}))}" data-goto-finding="${esc(f.id??'')}" ${target}>${esc(f.title||'Untitled finding')}</a><span class="meta frow-sub">${sub}</span></span><span class="frow-pills"><span class="frow-sev">${pickButton('sev',`Severity ${f.severity==null||f.severity===''?'not recorded':f.severity}. Change severity`,sevBadge(f.severity))}</span><span class="frow-dup">${duplicateRiskPick(f,{short:true})}</span><span class="frow-subm">${window.BoardFindingActions?pickButton('submission',`Submission: ${submissionLabel(f)}. Change submission`,submissionBadge(f)):submissionBadge(f)}</span></span><span class="row-links">${report?`<a class="row-icon report-icon${reportNa?' is-na-link':''}" href="${esc(hrefFor({program:p.id,lane:l.name,section:'reports',report}))}" data-goto-report="${esc(report)}" ${target} aria-label="Report${reportNa?' (marked N/A)':''}: ${esc(report)}" data-tip="${reportNa?'Report (marked N/A on the Board)':'Open report'}: ${esc(report)}">${icon('file-text-o')}</a>`:''}${evidenceIcon(p,l,f,target)}</span></li>`;
     }).join('')}</ul></div>`).join('')}</div>`;
   }
   // scope: '' for the dashboard (state.dashExpanded), or a key such as
@@ -1082,8 +1110,8 @@
     const header=`<div class="titlebar"><div><p class="eyebrow">${icon(p.family==='binaries'?'cube':'globe')}<span>${esc(p.family||'Program workspace')} / ${esc(lane.name)}</span></p><h1>${esc(p.name||p.id)}</h1>${origin}</div><div class="switcher">${selectors()}${picker}</div></div>`;
     return `${header}<div class="stack">${rootWarning()}<section class="panel panel-pad"><div class="blockhead"><div><h2>Surface coverage</h2><p class="hint">Recorded surface boundaries, not a measure of complete testing.</p></div><button class="link-button" data-section="coverage">Explore coverage</button></div><div class="summary-line"><div><strong>${rows('coverage')?.length ?? 'Unknown'}</strong><span>Assessment questions</span></div><div><strong>${rows('findings')?.length ?? 'Unknown'}</strong><span>Finding records</span></div><div><strong>${reportsIncomplete(lane) ? 'Unknown' : listedReports(rows('reports'))?.length ?? 'Unknown'}</strong><span>Reports</span></div><div><strong>${rows('findings') ? rows('findings').filter(isNotSubmitted).length : 'Unknown'}</strong><span>Not submitted</span></div></div></section>${availability([{...p,lanes:[lane]}])}<div class="layout"><div class="stack"><nav class="tabs workspace-nav" aria-label="Workspace sections">${nav}</nav>${sectionContent()}</div></div></div>`;
   }
-  const FILTERS=[['severity','Severity','severities'],['class','Class','classes'],['status','Status','statuses'],['submission','Submission','submission states'],['age','First seen','first seen dates']];
-  const emptyFilters = () => ({severity:[],class:[],status:[],submission:[],age:[],query:'',reports:''});
+  const FILTERS=[['severity','Severity','severities'],['duplicate_risk','Duplicate risk','duplicate risks'],['class','Class','classes'],['status','Status','statuses'],['submission','Submission','submission states'],['age','First seen','first seen dates']];
+  const emptyFilters = () => ({severity:[],duplicate_risk:[],class:[],status:[],submission:[],age:[],query:'',reports:''});
   // First-seen age buckets are disjoint so the multi-select stays meaningful
   // (pick "Last 7 days" and "8 to 30 days" for the last month).
   const AGE_BUCKETS=['Last 7 days','8 to 30 days','31 to 90 days','Older than 90 days','No date recorded'];
@@ -1093,10 +1121,10 @@
     const days=(Date.now()-t)/86400000;
     return days<=7 ? AGE_BUCKETS[0] : days<=30 ? AGE_BUCKETS[1] : days<=90 ? AGE_BUCKETS[2] : AGE_BUCKETS[3];
   };
-  const filterValue = (row,key) => key==='submission' ? submissionLabel(row) : key==='age' ? ageBucket(row) : key==='status' ? statusText(row) : String(row[key] ?? '');
+  const filterValue = (row,key) => key==='submission' ? submissionLabel(row) : key==='duplicate_risk' ? DUP_LABELS[dupKey(row)] ?? '' : key==='age' ? ageBucket(row) : key==='status' ? statusText(row) : String(row[key] ?? '');
   const filterValues = (key, findings) => {
     const counts=new Map();for(const r of findings){const v=filterValue(r,key);if(v)counts.set(v,(counts.get(v)||0)+1);}
-    return [...counts].sort((a,b)=>key==='severity' ? sevRank(a[0])-sevRank(b[0]) || a[0].localeCompare(b[0]) : key==='age' ? AGE_BUCKETS.indexOf(a[0])-AGE_BUCKETS.indexOf(b[0]) : a[0].localeCompare(b[0]));
+    return [...counts].sort((a,b)=>key==='severity' ? sevRank(a[0])-sevRank(b[0]) || a[0].localeCompare(b[0]) : key==='duplicate_risk' ? Object.values(DUP_LABELS).indexOf(a[0])-Object.values(DUP_LABELS).indexOf(b[0]) : key==='age' ? AGE_BUCKETS.indexOf(a[0])-AGE_BUCKETS.indexOf(b[0]) : a[0].localeCompare(b[0]));
   };
   function filterControl(key,label,plural,findings) {
     const active=state.filters[key]||[];
@@ -1147,16 +1175,27 @@
     if(edit) return `<div class="rationale"><p>Saved rationale: <span class="record-value">${esc(row.severity_rationale || 'Not recorded')}</span></p><label>Unsaved draft — Severity rationale for ${esc(label)}<textarea data-rationale-input="${esc(row.id)}" aria-label="Severity rationale for ${esc(label)}" aria-describedby="metadata-warning" rows="3" ${state.metadataPending?'disabled':''}>${esc(edit.text)}</textarea></label>${writable?`<button class="button" data-rationale-save="${esc(row.id)}" aria-label="Save severity rationale for ${esc(label)}" aria-describedby="metadata-warning" ${state.metadataPending?'disabled':''}>Save rationale</button>`:'<p class="hint">Saving unavailable; copy this draft before leaving.</p>'} <button class="button subtle" data-rationale-cancel="${esc(row.id)}" ${state.metadataPending?'disabled':''}>Cancel</button></div>`;
     return `<div class="rationale"><span>Severity rationale: </span><span class="record-value">${esc(row.severity_rationale || 'Not recorded')}</span>${writable?` <button class="link-button" data-rationale-edit="${esc(row.id)}" aria-label="Edit severity rationale for ${esc(label)}" ${state.metadataPending?'disabled':''}>Edit rationale</button>`:''}</div>`;
   }
+  // Duplicate risk column: the badge (a picker when the writer supports it) with its reason as text.
+  function duplicateRiskCell(row) {
+    const reason=duplicateRiskReason(row);
+    return `${duplicateRiskPick(row)}${reason ? `<span class="cell-note dup-reason">${esc(reason)}</span>` : ''}`;
+  }
   // One sort system for the findings table: header buttons and the Sort menu
   // both set state.sort. Severity ascending is scale order (EXCEPTIONAL first);
   // dates start newest first. Missing dates always sort last; ties keep ledger order.
-  const SORTS={title:r=>String(r.title||'').toLowerCase(),severity:r=>sevRank(r.severity),class:r=>String(r.class||'').toLowerCase(),status:r=>statusText(r).toLowerCase(),id:r=>String(r.id??''),first_seen:r=>ledgerTime(r.first_seen),last_seen:r=>ledgerTime(r.last_seen)};
+  // Focus is what to work on first (filter-bar.js compareFocus, then newest).
+  const SORTS={title:r=>String(r.title||'').toLowerCase(),severity:r=>sevRank(r.severity),duplicate_risk:dupRank,class:r=>String(r.class||'').toLowerCase(),status:r=>statusText(r).toLowerCase(),id:r=>String(r.id??''),first_seen:r=>ledgerTime(r.first_seen),last_seen:r=>ledgerTime(r.last_seen)};
+  const newestFirst = (a,b) => (ledgerTime(b.first_seen) ?? 0)-(ledgerTime(a.first_seen) ?? 0);
+  // Within one severity: lowest duplicate risk first, then newest. Same in either direction.
+  const SORT_TIES={severity:(a,b)=>dupRank(a)-dupRank(b) || newestFirst(a,b),duplicate_risk:(a,b)=>sevRank(a.severity)-sevRank(b.severity) || newestFirst(a,b)};
   const SORT_FIRST_DIR={first_seen:'desc',last_seen:'desc'};
-  const SORT_MENU=[['','asc','Ledger order'],['severity','asc','Severity, highest first'],['severity','desc','Severity, lowest first'],['first_seen','desc','First seen, newest first'],['first_seen','asc','First seen, oldest first'],['last_seen','desc','Last seen, newest first'],['last_seen','asc','Last seen, oldest first'],['title','asc','Title, A to Z'],['class','asc','Class, A to Z'],['status','asc','Status, A to Z']];
+  const SORT_MENU=[['','asc','Ledger order'],['focus','asc','Focus: work on first'],['severity','asc','Severity, highest first'],['severity','desc','Severity, lowest first'],['duplicate_risk','asc','Duplicate risk, lowest first'],['duplicate_risk','desc','Duplicate risk, highest first'],['first_seen','desc','First seen, newest first'],['first_seen','asc','First seen, oldest first'],['last_seen','desc','Last seen, newest first'],['last_seen','asc','Last seen, oldest first'],['title','asc','Title, A to Z'],['class','asc','Class, A to Z'],['status','asc','Status, A to Z']];
   function sortFindings(items) {
-    const {key,dir}=state.sort||{};const get=SORTS[key];if(!get)return items;
-    const sign=dir==='desc'?-1:1;
-    return items.map((r,i)=>[r,i,get(r)]).sort((a,b)=>{const x=a[2],y=b[2];if(x===null || y===null)return (x===null)-(y===null) || a[1]-b[1];return (x<y?-1:x>y?1:0)*sign || a[1]-b[1];}).map(([r])=>r);
+    const {key,dir}=state.sort||{};
+    if(key==='focus' && FB)return [...items].sort((a,b)=>FB.compareFocus(a,b) || newestFirst(a,b));
+    const get=SORTS[key];if(!get)return items;
+    const sign=dir==='desc'?-1:1, tie=SORT_TIES[key] || (() => 0);
+    return items.map((r,i)=>[r,i,get(r)]).sort((a,b)=>{const x=a[2],y=b[2];if(x===null || y===null)return (x===null)-(y===null) || a[1]-b[1];return (x<y?-1:x>y?1:0)*sign || tie(a[0],b[0]) || a[1]-b[1];}).map(([r])=>r);
   }
   const sortLabel = () => (SORT_MENU.find(([k,d])=>k===(state.sort?.key||'') && (!k || d===state.sort.dir))||SORT_MENU[0])[2];
   function setSort(next) {state.sort=next;writeStore('bounty-board-finding-sort',state.sort);render();}
@@ -1178,11 +1217,11 @@
     const f=state.filters, query=f.query.trim().toLowerCase();
     const filtered=sortFindings(all.filter(r=>FILTERS.every(([k])=>!(f[k]||[]).length || f[k].includes(filterValue(r,k))) && (!query||[r.title,r.id,r.class,r.status,statusText(r),r.severity].some(v=>String(v??'').toLowerCase().includes(query)))));
     const program=currentProgram(), laneName=state.lane;
-    const body=filtered.map(r=>`<tr data-finding-id="${esc(r.id??'')}" data-program="${esc(program?.id??'')}" data-lane="${esc(laneName)}" data-sev="${sevKey(r.severity)}"${r.id!=null && String(r.id)===state.highlight?' class="highlight"':''}><td><span class="finding-title">${esc(r.title||'Untitled finding')}</span><div class="finding-meta"><span class="id">${esc(r.id??'ID unavailable')}</span>${(rid=>rid?`<a class="report-ref" href="${esc(hrefFor({program:program?.id,lane:laneName,section:'reports',report:rid}))}" title="Open report ${esc(rid)}">${icon('file-text-o')}<span>Report</span></a>`:'')(reportIdFor(currentLane(),r))}${(eid=>eid?`<a class="evidence-ref evidence-report" href="${esc(hrefFor({program:program?.id,lane:laneName,section:'reports',report:eid}))}" aria-label="Evidence: ${esc(eid)}" data-tip="Open evidence: ${esc(eid)}">${icon('paperclip')}<span>Evidence</span></a>`:'')(evidenceIdFor(program,currentLane(),r))}${r.submission_status || r.platform_outcome ? `${r.submission_status ? `<span class="hint">Submission: ${esc(r.submission_status)}</span>` : ''}${r.platform_outcome ? `<span class="hint">Platform outcome: ${esc(r.platform_outcome)}</span>` : ''}` : pickButton('submission',`Submission: ${submissionLabel(r)}. Change submission`,submissionBadge(r))}</div></td><td>${metadataCell(r,'severity')}${severityNote(r)}${rationale(r)}</td><td>${metadataCell(r,'class')}${classNote(r)}</td><td>${metadataCell(r,'status')}</td><td class="date">${seenCell(r)}</td><td class="actions"><button type="button" class="button ghost icon-only sm" data-row-menu="${esc(r.id??'')}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(r.title||r.id||'finding')}" title="Actions">${icon('ellipsis-v')}</button></td></tr>`).join('');
+    const body=filtered.map(r=>`<tr data-finding-id="${esc(r.id??'')}" data-program="${esc(program?.id??'')}" data-lane="${esc(laneName)}" data-sev="${sevKey(r.severity)}"${r.id!=null && String(r.id)===state.highlight?' class="highlight"':''}><td><span class="finding-title">${esc(r.title||'Untitled finding')}</span><div class="finding-meta"><span class="id">${esc(r.id??'ID unavailable')}</span>${(rid=>rid?`<a class="report-ref" href="${esc(hrefFor({program:program?.id,lane:laneName,section:'reports',report:rid}))}" title="Open report ${esc(rid)}">${icon('file-text-o')}<span>Report</span></a>`:'')(reportIdFor(currentLane(),r))}${(eid=>eid?`<a class="evidence-ref evidence-report" href="${esc(hrefFor({program:program?.id,lane:laneName,section:'reports',report:eid}))}" aria-label="Evidence: ${esc(eid)}" data-tip="Open evidence: ${esc(eid)}">${icon('paperclip')}<span>Evidence</span></a>`:'')(evidenceIdFor(program,currentLane(),r))}${r.submission_status || r.platform_outcome ? `${r.submission_status ? `<span class="hint">Submission: ${esc(r.submission_status)}</span>` : ''}${r.platform_outcome ? `<span class="hint">Platform outcome: ${esc(r.platform_outcome)}</span>` : ''}` : pickButton('submission',`Submission: ${submissionLabel(r)}. Change submission`,submissionBadge(r))}</div></td><td>${metadataCell(r,'severity')}${severityNote(r)}${rationale(r)}</td><td class="dup">${duplicateRiskCell(r)}</td><td>${metadataCell(r,'class')}${classNote(r)}</td><td>${metadataCell(r,'status')}</td><td class="date">${seenCell(r)}</td><td class="actions"><button type="button" class="button ghost icon-only sm" data-row-menu="${esc(r.id??'')}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${esc(r.title||r.id||'finding')}" title="Actions">${icon('ellipsis-v')}</button></td></tr>`).join('');
     const cap=BoardAPI.capability(state.data,'findingMetadata');
     const chips=FILTERS.flatMap(([k,label])=>(f[k]||[]).map(v=>`<span class="chip" data-filter-chip><span class="chip-key">${esc(label)}</span><span>${esc(v)}</span><button type="button" data-remove-filter="${k}" data-value="${esc(v)}" aria-label="Remove filter ${esc(label)} ${esc(v)}">${icon('times')}</button></span>`));
     const anyFilter=chips.length || query;
-    return `<section class="panel"><div class="panel-head"><div><h2>Findings ledger</h2><p class="hint">${state.showUnconfirmed?'Findings in this lane, including gadgets, unproven and unconfirmed ones':'Confirmed findings in this lane: what can be submitted now'}. Filter, sort and open them; gadgets to push on are also in the Gadgets view.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${unconfirmedTotal?unconfirmedToggle(groups):''}${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title','Finding')}${sortHeader('severity','Severity')}${sortHeader('class','Class')}${sortHeader('status','Status')}${sortHeader('first_seen','First seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':hiddenUnconfirmed?'No confirmed findings in this lane.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':hiddenUnconfirmed?`<span class="hint" data-unconfirmed-hidden>Hidden: ${esc(FG.HIDDEN.filter(g=>groups[g]).map(g=>`${groups[g]} ${g==='gadget' && groups[g]!==1 ? 'gadgets' : g}`).join(', '))}.</span><button type="button" class="link-button" data-show-unconfirmed-now>${esc(FG.toggleText(groups))}</button>`:''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
+    return `<section class="panel"><div class="panel-head"><div><h2>Findings ledger</h2><p class="hint">${state.showUnconfirmed?'Findings in this lane, including gadgets, unproven and unconfirmed ones':'Confirmed findings in this lane: what can be submitted now'}. Filter, sort and open them; gadgets to push on are also in the Gadgets view.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${unconfirmedTotal?unconfirmedToggle(groups):''}${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title','Finding')}${sortHeader('severity','Severity')}${sortHeader('duplicate_risk','Dup risk','class="dup"')}${sortHeader('class','Class')}${sortHeader('status','Status')}${sortHeader('first_seen','First seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':hiddenUnconfirmed?'No confirmed findings in this lane.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':hiddenUnconfirmed?`<span class="hint" data-unconfirmed-hidden>Hidden: ${esc(FG.HIDDEN.filter(g=>groups[g]).map(g=>`${groups[g]} ${g==='gadget' && groups[g]!==1 ? 'gadgets' : g}`).join(', '))}.</span><button type="button" class="link-button" data-show-unconfirmed-now>${esc(FG.toggleText(groups))}</button>`:''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
   }
   function seenCell(r) {
     const first=shortDate(r.first_seen), last=shortDate(r.last_seen);
@@ -1201,7 +1240,7 @@
       if(extra.length){if(items.length)items.push({separator:true});items.push(...extra);}
     }
     if(items.length)items.push({separator:true});
-    only('severity','severity',row.severity);only('class','class',row.class);only('status','status',statusText(row));
+    only('severity','severity',row.severity);if(dupKey(row)!=='not_set')only('duplicate_risk','duplicate risk',filterValue(row,'duplicate_risk'));only('class','class',row.class);only('status','status',statusText(row));
     openMenu(trigger,items,{label:`Actions for ${title}`,align:'end',reanchor:()=>null});
   }
   function unavailable(name){return `<section class="panel panel-pad"><h2>${esc(name)}</h2><div class="state">This collection was not provided by the backend.</div></section>`;}
@@ -1428,7 +1467,7 @@
     const naCount=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && r.na===true).length;
     const items=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && !(hideNa && r.na===true)).sort((a,b)=>(typeof b.modified==='number'?b.modified:-1)-(typeof a.modified==='number'?a.modified:-1) || String(a.path??a.id).localeCompare(String(b.path??b.id)));
     const open=readStore('bounty-board-report-list-open',true)!==false;
-    // Rows show the mapped finding's submission state and severity instead of
+    // Rows show the mapped finding's submission state, severity and duplicate risk instead of
     // the report kind (see report-finding.js / report_packets.map_finding).
     const lane=currentLane(), findings=Array.isArray(lane?.findings)?lane.findings:null;
     const rowsHtml=items.map(r=>{
@@ -1439,7 +1478,7 @@
       const submission=finding ? `<span class="report-link-sub">${submissionBadge(finding)}</span>`
         : findings ? r.finding_fid!=null ? `<span class="hint report-link-unlinked" title="Finding ${esc(r.finding_fid)} is not in the loaded ledger">Finding unavailable</span>` : '<span class="hint report-link-unlinked">No finding</span>'
           : '';
-      return `<li data-report-row${r.na===true?' class="is-na"':''} data-search="${esc([name,path,...owners].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''}><span class="report-link-title na-title">${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${fid?`<span class="id">${esc(fid)}</span>`:''}${finding?sevBadge(finding.severity):''}${submission}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?naModule.toggleHtml({program:program.id,lane:state.lane,path,na:r.na===true,label:name}):''}</span></li>`;
+      return `<li data-report-row${r.na===true?' class="is-na"':''} data-search="${esc([name,path,...owners].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''}><span class="report-link-title na-title">${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${fid?`<span class="id">${esc(fid)}</span>`:''}${finding?sevBadge(finding.severity)+duplicateRiskBadge(finding,{short:true}):''}${submission}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?naModule.toggleHtml({program:program.id,lane:state.lane,path,na:r.na===true,label:name}):''}</span></li>`;
     }).join('');
     return `<details class="report-browser" data-report-browser data-na-scope="report-list"${open?' open':''}><summary>Reports in this lane <span class="count">${items.length}</span></summary><div class="report-browser-tools"><div class="input-icon">${icon('search')}<input id="report-filter" type="search" aria-label="Filter report list by name, path or finding" placeholder="Filter by name, path or finding" value="${esc(state.filters.reports||'')}" autocomplete="off"></div>${navCount?`<label class="report-nav-toggle"><input type="checkbox" id="report-nav-toggle"${showNav?' checked':''}> Show generated navigation (${navCount})</label>`:''}${naModule?`<label class="na-hide-toggle"><input type="checkbox" id="report-hide-na"${hideNa?' checked':''}> Hide N/A</label>${hideNa && naCount?`<span class="na-hidden-note">${naCount} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-report-show-na>Show</button></span>`:''}`:''}<span class="hint num" id="report-filter-count"></span></div>${items.length?`<ul class="report-links" aria-label="Report links">${rowsHtml}</ul>`:''}<p class="state" id="report-filter-empty"${items.length?' hidden':''}>${items.length?'No reports match this filter.':hideNa && naCount?'Every report here is marked N/A.':'Only generated navigation in this lane.'}</p><p class="hint">Middle-click or Ctrl/Cmd+click a report to open it in a new tab.</p></details>`;
   }
@@ -2378,7 +2417,7 @@
   }
   // Public UI helpers for feature modules (see style.css header for tokens).
   window.BoardUI = Object.freeze({toast, openMenu, openPopover, closePopover, openProgramPicker, openPills, severityOptions,
-    navigate:(route)=>navigate(route||{}), severityKey:sevKey, severityRank:sevRank, severityBadge:sevBadge,
+    navigate:(route)=>navigate(route||{}), severityKey:sevKey, severityRank:sevRank, severityBadge:sevBadge, duplicateRiskBadge, duplicateRiskText, duplicateRiskReason, duplicateRiskWritable,
     statusBadge, submissionState, isNotSubmitted, submissionBadge, submissionLabel, icon, escape:esc, hrefFor, relativeTime, absoluteTime,
     // provider(row, {program, lane}) returns extra row-menu items for a finding.
     registerFindingActions:provider=>{if(typeof provider==='function')findingActionProviders.push(provider);}});

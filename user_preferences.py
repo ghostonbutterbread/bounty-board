@@ -17,7 +17,7 @@ KEYS = frozenset({
     'terminal.copyOnSelect', 'terminal.ctrlCCopy', 'terminal.ctrlVPaste',
     'terminal.shortcut', 'terminal.dock',
 }) | frozenset(f'list.{name}.{field}' for name in ('recent', 'submissions') for field in
-              ('window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'classes'))
+              ('window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'dups', 'classes'))
 MAX_BYTES = 2 * 1024 * 1024
 MAX_VALUE_BYTES = 128 * 1024
 
@@ -42,7 +42,7 @@ def validate(values):
         if key == 'bounty-board-finding-sort':
             sort = json.loads(value)
             if (not isinstance(sort, dict) or set(sort) != {'key', 'dir'} or
-                    sort['key'] not in ('', 'title', 'severity', 'class', 'status', 'id', 'first_seen', 'last_seen') or
+                    sort['key'] not in ('', 'focus', 'title', 'severity', 'duplicate_risk', 'class', 'status', 'id', 'first_seen', 'last_seen') or
                     sort['dir'] not in ('asc', 'desc')):
                 raise ValueError('invalid sort')
         if key == 'bounty-board-engagement-links':
@@ -84,7 +84,7 @@ def validate(values):
             if field == 'window':
                 valid = parsed in ('1d', '7d', '30d', 'all')
             elif field == 'order':
-                valid = parsed in ('newest', 'oldest', 'severity', 'class')
+                valid = parsed in ('newest', 'oldest', 'focus', 'severity', 'class')
             elif field in ('nav', 'hideNa'):
                 valid = type(parsed) is bool
             else:

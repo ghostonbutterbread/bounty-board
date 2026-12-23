@@ -135,7 +135,8 @@ def make_root(root, home=None):
          'subject': 'POST /webhook needs an owned receiver', 'test_scope': 'ssrf:webhook', 'timestamp': '2026-12-04T00:00:00Z'},
     ])
     write(lane / 'ledgers' / 'ledger.json', json.dumps({'program': 'acme-demo', 'version': 1, 'findings': [
-        {'fid': 'F1', 'title': 'Webhook fetches internal hosts', 'class_name': 'SSRF', 'severity': 'HIGH', 'status': 'confirmed'},
+        {'fid': 'F1', 'title': 'Webhook fetches internal hosts', 'class_name': 'SSRF', 'severity': 'HIGH', 'status': 'confirmed',
+         'duplicate_risk': 'LOW', 'duplicate_risk_reason': 'New importer', 'submission': {'state': 'not_submitted'}},
         {'fid': 'F2', 'title': 'Old reflected XSS', 'class_name': 'xss', 'severity': 'LOW', 'status': 'archive'}]}))
     other = root / 'web_bounty' / 'globex-demo' / 'web'
     jsonl(other / 'attempts' / '_runs' / 'hunt-globex-20261205T000000Z' / 'attempts.jsonl', [

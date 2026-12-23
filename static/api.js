@@ -18,9 +18,11 @@ window.BoardAPI = (() => {
       cap={enabled:true,method:'PATCH',url:'/api/finding',backend:'bbh',options:{}};
       if(fields.includes('severity')) cap.options.severity=['EXCEPTIONAL','CRITICAL','HIGH','MEDIUM','LOW','INFO','UNKNOWN'];
       if(fields.includes('status')) cap.options.status=Array.isArray(data.capabilities.finding_options?.status) ? data.capabilities.finding_options.status.map(String) : ['raw','confirmed','active','pending-review','dormant','novel','complete','archive'];
+      if(fields.includes('duplicate_risk')) cap.options.duplicate_risk=['HIGH','MEDIUM','LOW','UNKNOWN'];
       cap.textFields=[];
       if(fields.includes('class_name')) cap.textFields.push('class');
       if(fields.includes('severity_rationale')) cap.textFields.push('severity_rationale');
+      if(fields.includes('duplicate_risk_reason')) cap.textFields.push('duplicate_risk_reason');
     }
     if (!cap || cap.enabled !== true || cap.method !== 'PATCH' || typeof cap.url !== 'string') return null;
     try { const url = new URL(cap.url, location.origin); return url.origin === location.origin && /^https?:$/.test(url.protocol) ? cap : null; }
@@ -30,10 +32,11 @@ window.BoardAPI = (() => {
     const cap = capability(data, name);
     if (!cap) throw new Error('Write capability unavailable');
     if(cap.backend==='bbh' && name==='findingMetadata') {
-      const field=body.field==='class'?'class_name':body.field;
-      const result=await request(cap.url,{method:'PATCH',headers:{'Content-Type':'application/json','X-Requested-With':'Bounty-Board'},body:JSON.stringify({family:body.family,program:body.program,lane:body.lane,fid:body.findingId,patch:{[field]:body.value},expected_revision:body.expectedRevision,root_instance:body.rootInstance})});
+      // {field, value} for one field, or {patch: {field: value, ...}} for fields that change together.
+      const field=body.field==='class'?'class_name':body.field, patch=body.patch || {[field]:body.value};
+      const result=await request(cap.url,{method:'PATCH',headers:{'Content-Type':'application/json','X-Requested-With':'Bounty-Board'},body:JSON.stringify({family:body.family,program:body.program,lane:body.lane,fid:body.findingId,patch,expected_revision:body.expectedRevision,root_instance:body.rootInstance})});
       if(result?.finding?.fid!==body.findingId) throw new Error('Unverified finding');
-      return {value:result.finding[field],revision:result.finding.metadata_revision,revisions:result.revisions};
+      return {value:result.finding[field],finding:result.finding,revision:result.finding.metadata_revision,revisions:result.revisions};
     }
     const {family,program,expectedRevision,rootInstance,...legacyBody}=body;
     return request(cap.url, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(legacyBody)});

@@ -394,7 +394,8 @@ class MappingTests(unittest.TestCase):
                           'submission': {'state': 'submitted', 'result': 'valid'}, 'submission_status': 'submitted', 'match': 'packet',
                           # feat/board-recent-facets: additive facet fields.
                           'severity_key': 'high', 'class': {'raw': None, 'category': 'unclassified', 'subclass': None,
-                                                            'label': 'Unclassified', 'subclass_label': None}})
+                                                            'label': 'Unclassified', 'subclass_label': None},
+                          'duplicate_risk': None, 'duplicate_risk_reason': None, 'duplicate_risk_key': 'not_set'})
         self.assertEqual(items['F012-xss/acme.example-xss-F012.md']['submission_key'], 'valid')
         self.assertEqual(items['active.md']['submission_key'], 'none')
         self.assertIsNone(items['findings/high/F040 - Legacy title.md']['finding']['submission'])
@@ -667,6 +668,65 @@ class FacetIndexTests(unittest.TestCase):
         self.assertEqual(self.ids(severities=['low']), ['F104', 'O301'])
 
 
+class DuplicateRiskTests(unittest.TestCase):
+    """feat/duplicate-risk: the value in items, its filter and facet, and the Focus order."""
+    ids = FacetIndexTests.ids
+
+    def setUp(self):
+        FacetIndexTests.setUp(self)
+        for lane, values in (('facetco/web', {'F101': 'LOW', 'F102': 'LOW', 'F103': 'certain', 'F105': 'HIGH'}),
+                             ('facetco/api', {'A201': 'HIGH'}), ('otherco/web', {'O301': 'MEDIUM'})):
+            ledger = self.root / 'web_bounty' / lane / 'ledgers/ledger.json'
+            data = json.loads(ledger.read_text())
+            for f in data['findings']:
+                if f['fid'] in values:
+                    f.update(duplicate_risk=values[f['fid']], duplicate_risk_reason=f"why {f['fid']}")
+            ledger.write_text(json.dumps(data))
+        self.index.refresh()
+
+    def test_item_fields(self):
+        items = {PATH[i['path']]: i['finding'] for i in self.index.recent(limit=200)['items']}
+        self.assertEqual({k: f and f['duplicate_risk_key'] for k, f in items.items()},
+                         {'A201': 'high', 'F101': 'low', 'F102': 'low', 'F103': 'unknown', 'F104': 'not_set', 'F105': 'high',
+                          'notes': None, 'O301': 'medium', 'scratch': None})
+        self.assertEqual((items['F103']['duplicate_risk'], items['F103']['duplicate_risk_reason']), ('certain', 'why F103'),
+                         'a value the Board does not know is passed on as recorded')
+        self.assertEqual((items['F104']['duplicate_risk'], items['F104']['duplicate_risk_reason']), (None, None))
+
+    def test_filter_and_facet(self):
+        self.assertEqual(self.ids(duplicate_risks=['low']), ['F101', 'F102'])
+        self.assertEqual(self.ids(duplicate_risks=['not_set', 'unknown']), ['F103', 'F104'])
+        self.assertEqual(self.ids(duplicate_risks=['high'], severities=['high']), ['A201'])
+        self.assertEqual(self.ids(duplicate_risks=['none']), ['notes', 'scratch'])
+        out = self.index.recent(duplicate_risks=['high'])
+        self.assertEqual([(f['key'], f['count']) for f in out['facets']['duplicate_risks']],
+                         [('high', 2), ('medium', 1), ('low', 2), ('unknown', 1), ('not_set', 1), ('none', 2)], 'ignores its own filter')
+        self.assertEqual({f['key']: f['count'] for f in out['facets']['severities'] if f['count']}, {'high': 1, 'medium': 1})
+
+    def test_focus_order(self):
+        # Open: F101 (high, low), A201 (high, high). Then submitted, valid, duplicate, "raw" state and dropped by
+        # severity and risk. Reports with no finding last, newest first.
+        order = ['F101', 'A201', 'F102', 'O301', 'F103', 'F105', 'F104', 'notes', 'scratch']
+        self.assertEqual(self.ids(order='focus'), order)
+        paged = [PATH[i['path']] for off in range(0, 9, 4) for i in self.index.recent(order='focus', limit=4, offset=off)['items']]
+        self.assertEqual(paged, order)
+
+    def test_severity_order_breaks_ties_by_duplicate_risk(self):
+        self.assertEqual(self.ids(order='severity'), ['F102', 'F101', 'O301', 'A201', 'F103', 'F105', 'F104', 'notes', 'scratch'])
+        self.assertEqual(self.ids(), ['A201', 'F101', 'F102', 'F103', 'F104', 'F105', 'notes', 'O301', 'scratch'], 'default order unchanged')
+
+    def test_hidden_na_rows_keep_their_place_in_focus_order(self):
+        key = 'web_bounty/facetco/api/' + FID['A201']
+        out = self.index.recent(na_keys={key}, hide_na=True, order='focus', limit=1, offset=1)
+        self.assertEqual(([PATH[i['path']] for i in out['items']], out['na_hidden_page']), (['F102'], 1))
+
+    def test_search_hits_carry_what_the_badge_needs(self):
+        hit = next(f for f in self.index.search('Reflected XSS')['results']['findings'] if f['fid'] == 'F101')
+        self.assertEqual((hit['duplicate_risk'], hit['duplicate_risk_reason'], hit['submission']), ('LOW', 'why F101', None))
+        hit = next(f for f in self.index.search('Odd thing')['results']['findings'] if f['fid'] == 'F104')
+        self.assertEqual((hit['duplicate_risk'], hit['submission']['state']), (None, 'dropped'))
+
+
 class FacetAPITests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='recent-facets-api-')
@@ -686,16 +746,19 @@ class FacetAPITests(unittest.TestCase):
                                  'order': 'severity'})
         self.assertEqual(status, 200)
         self.assertEqual([PATH[i['path']] for i in body['items']], ['F102', 'O301'])
-        self.assertEqual(set(body['facets']), {'programs', 'lanes', 'severities', 'classes', 'submissions'})
+        self.assertEqual(set(body['facets']), {'programs', 'lanes', 'severities', 'duplicate_risks', 'classes', 'submissions'})
         status, body = self.get({'submission': 'none', 'order': 'class'})
         self.assertEqual((status, [PATH[i['path']] for i in body['items']]), (200, ['notes', 'scratch']))
+        status, body = self.get({'duplicate_risk': ['not_set', 'low'], 'order': 'focus'})
+        self.assertEqual((status, [PATH[i['path']] for i in body['items']][:3]), (200, ['A201', 'F101', 'F102']))
         self.assertEqual(self.get({'lane': 'api'})[1]['total'], 1, 'single lane still accepted')
         self.assertEqual(self.get('within=604800&order=newest')[0], 200, 'canonical link parameters unchanged')
 
     def test_strict_parsing(self):
         for bad in ('severity=urgent', 'severity=HIGH', 'severity=', 'class=bogus', 'class=XSS', 'submission=pending',
                     'lane=web&lane=bogus', 'order=popular', '&'.join(['severity=high'] * 9), '&'.join(['lane=web'] * 6),
-                    '&'.join(['submission=none'] * 8), '&'.join(['class=xss'] * 20)):
+                    '&'.join(['submission=none'] * 8), '&'.join(['class=xss'] * 20),
+                    'duplicate_risk=certain', 'duplicate_risk=LOW', 'duplicate_risk=', '&'.join(['duplicate_risk=low'] * 7)):
             with self.subTest(bad=bad[:60]):
                 status, body = self.get(bad)
                 self.assertEqual((status, body['error']), (400, 'invalid_recent_reports'))
@@ -703,6 +766,7 @@ class FacetAPITests(unittest.TestCase):
         every = '&'.join([f'program=p{i}' for i in range(100)] + [f'severity={k}' for k, _ in finding_facets.SEVERITIES] +
                          [f'class={k}' for k, _ in finding_facets.class_options()] +
                          [f'submission={k}' for k, _ in finding_facets.SUBMISSIONS] +
+                         [f'duplicate_risk={k}' for k, _ in finding_facets.DUPLICATE_RISKS] +
                          [f'lane={k}' for k in sorted(set().union(*app.FAMILIES.values()))] + ['order=class', 'q=x', 'hide_na=1'])
         self.assertEqual(self.get(every)[0], 200, 'every option once is within the caps')
 

@@ -183,6 +183,16 @@ class UserPreferencesTests(unittest.TestCase):
         self.assertEqual(self.request('POST', {'set': {'bounty-board-theme': 'dark'}}, {'Content-Length': str(2 * 1024 * 1024 + 1)})[0], 400)
         self.assertFalse(self.config.exists())
 
+    def test_duplicate_risk_values_are_accepted(self):
+        good = {'bounty-board-finding-sort': '{"key":"focus","dir":"asc"}', 'list.recent.order': '"focus"',
+                'list.recent.dups': '["low","not_set"]', 'list.submissions.dups': '[]'}
+        self.assertEqual(self.request('POST', {'set': good})[0], 200)
+        self.assertEqual(self.request('GET')[1]['preferences'], good)
+        for key, value in (('bounty-board-finding-sort', '{"key":"duplicate_risk","dir":"desc"}'), ('list.submissions.order', '"focus"')):
+            self.assertEqual(self.request('POST', {'set': {key: value}})[0], 200)
+        for key, value in (('bounty-board-finding-sort', '{"key":"dups","dir":"asc"}'), ('list.recent.order', '"popular"'), ('list.recent.dups', '"low"')):
+            self.assertEqual(self.request('POST', {'set': {key: value}})[0], 400)
+
     def test_symlink_directory_is_not_followed(self):
         outside = Path(self.temp.name) / 'elsewhere'
         outside.mkdir()

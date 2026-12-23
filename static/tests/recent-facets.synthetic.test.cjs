@@ -51,7 +51,7 @@ test('Recent filter bar: dropdowns with counts, OR within and AND across facets,
   const bad=[];context.on('response',r=>{if(r.url().includes('/api/recent-reports')&&r.status()>=400)bad.push(r.url());});
   await page.goto(`${url}#/recent?within=all&order=newest`);
   await page.locator(`.recent-table tr[data-path="${REPORT}"]`).waitFor();
-  assert.deepEqual(await page.locator('[data-facet-open]').evaluateAll(bs=>bs.map(b=>b.dataset.facetOpen)),['sub','sev','class','window','program','lane','opts']);
+  assert.deepEqual(await page.locator('[data-facet-open]').evaluateAll(bs=>bs.map(b=>b.dataset.facetOpen)),['sub','sev','dup','class','window','program','lane','opts']);
   assert.equal(await facetText(page,'window'),'Modified: All');
   assert.equal(await page.locator('[data-facet-open="window"]').evaluate(b=>b.classList.contains('is-active')),true,'All is not the 7-day default');
   assert.equal(await page.locator('[data-facet-open="sev"]').getAttribute('aria-haspopup'),'true');
@@ -222,7 +222,7 @@ test('Default Submissions empty state, and the bar at 375 px: wraps, popover ins
   assert.ok(box.x>=0 && box.x+box.width<=375,`popover inside the viewport: ${JSON.stringify(box)}`);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=375),'no horizontal overflow');
   await page.keyboard.press('Escape');
-  for(const key of ['sub','sev','class','window','program','lane','opts']){
+  for(const key of ['sub','sev','dup','class','window','program','lane','opts']){
     const b=await page.locator(`[data-facet-open="${key}"]`).boundingBox();
     assert.ok(b.x>=0 && b.x+b.width<=375,`${key} button fits`);
   }

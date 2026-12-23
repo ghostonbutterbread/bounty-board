@@ -185,6 +185,12 @@
   }
   const icon = name => h('i', {className: `fa fa-${name}`, 'aria-hidden': 'true'});
   const badge = (text, kind = '', title) => h('span', {className: `badge ${kind}`.trim(), title}, text);
+  // The shared duplicate risk badge (escaped markup), or null when it shows nothing.
+  const riskBadge = f => {
+    const node = document.createElement('template');
+    node.innerHTML = window.BoardUI.duplicateRiskBadge({...f, submission: {state: f.submission_key}}, {short: true});
+    return node.content.firstElementChild;
+  };
   const when = iso => iso ? h('time', {datetime: iso, title: iso}, age(iso)) : null;
 
   let ctx = null, alive = false, timer = null;
@@ -615,7 +621,7 @@
   function findingsAndLeads(d) {
     return section('Findings and open leads', d.findings.length + d.leads.length, h('div', {className: 'hunt-two'},
       h('div', {}, h('h4', {}, 'Findings'), d.findings.length ? h('ul', {className: 'hunt-list'}, d.findings.map(f => h('li', {},
-        badge(f.severity || '?', `sev sev-${str(f.severity).toLowerCase()}`), ' ', badge(f.group, f.group === 'confirmed' ? 'success' : 'outline'), ' ',
+        badge(f.severity || '?', `sev sev-${str(f.severity).toLowerCase()}`), ' ', riskBadge(f), ' ', badge(f.group, f.group === 'confirmed' ? 'success' : 'outline'), ' ',
         h('a', {href: `#/programs/${encodeURIComponent(d.program)}/${encodeURIComponent(f.lane)}/findings/${encodeURIComponent(f.fid || '')}`}, f.title || f.fid),
         f.submission ? h('span', {className: 'muted'}, ` · ${f.submission}`) : null))) : empty('None in this class.')),
       h('div', {}, h('h4', {}, 'Open leads'), d.leads.length ? h('ul', {className: 'hunt-list'}, d.leads.slice(0, 40).map(l => h('li', {}, l.title || l.path,

@@ -294,6 +294,7 @@ def url_host_detail(path, host, budget):
 
 def board_host_detail(lane, host, read_file, ledger_fn, coverage_fn, map_fn):
     """Findings, coverage questions and MapStore entries (gadgets flagged) that name a host."""
+    from finding_facets import submission_key
     from recon_intel import LIST_LIMIT, host_of, is_unsafe, text
     want = host.lower()
     out = {}
@@ -307,6 +308,9 @@ def board_host_detail(lane, host, read_file, ledger_fn, coverage_fn, map_fn):
             if want in hosts:
                 rows.append({'fid': text(entry.get('fid'), 40), 'title': text(entry.get('title') or entry.get('type'), 300),
                              'severity': text(entry.get('severity'), 20), 'status': text(entry.get('status'), 40),
+                             'duplicate_risk': text(entry.get('duplicate_risk'), 20),
+                             'duplicate_risk_reason': text(entry.get('duplicate_risk_reason'), 1000),
+                             'submission_key': submission_key(entry),
                              'class_name': text(entry.get('class_name'), 80),
                              'archived': str(entry.get('status') or '').lower() in ('archive', 'archived')})
         out['findings'] = rows[:LIST_LIMIT]

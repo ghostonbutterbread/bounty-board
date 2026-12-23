@@ -246,6 +246,7 @@ test('findings and reports on the Recon page use the dashboard panels', {timeout
   const popover = page.locator('.ri-host-findings-popover');
   await popover.waitFor();
   assert.equal(await popover.locator('a', {hasText: 'Reflected value in search'}).getAttribute('href'), '#/programs/web_bounty%2Facme-demo/web/findings/D01');
+  assert.equal(await popover.locator('li', {hasText: 'Reflected value in search'}).locator('.dup-risk').innerText(), 'Dup not set');
   await page.keyboard.press('Escape');
 }));
 

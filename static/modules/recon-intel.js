@@ -721,7 +721,7 @@
     const box = document.createElement('div');
     const items = row.finding_ids.map(fid => {
       const f = byId.get(String(fid));
-      return `<li><a class="link-button" href="${esc(ctx.hrefFor({program: view.state.p, lane: d.lane, section: 'findings', finding: fid}))}">${esc(f?.title || fid)}</a> <span class="id">${esc(fid)}</span> ${f ? ui().severityBadge(f.severity) : ''}</li>`;
+      return `<li><a class="link-button" href="${esc(ctx.hrefFor({program: view.state.p, lane: d.lane, section: 'findings', finding: fid}))}">${esc(f?.title || fid)}</a> <span class="id">${esc(fid)}</span> ${f ? `${ui().severityBadge(f.severity)} ${ui().duplicateRiskBadge(f, {short: true})}` : ''}</li>`;
     }).join('');
     box.innerHTML = `<div class="menu-label">Findings on ${esc(row.host)}</div><ul class="ri-host-findings">${items}</ul>${row.findings > row.finding_ids.length ? `<p class="hint">Showing ${row.finding_ids.length} of ${row.findings}.</p>` : ''}`;
     ui().openPopover(trigger, box, {className: 'filter-popover ri-host-findings-popover', label: `Findings on ${row.host}`, trapTab: true});

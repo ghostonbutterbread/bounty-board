@@ -2,8 +2,10 @@
  *
  * Acts on findings where they are listed: the dashboard drill-down lists and
  * the Findings table.
- *  - Severity and submission "pills": click a finding's severity or
- *    submission badge to pick a new value.
+ *  - Severity, duplicate risk and submission "pills": click a finding's badge
+ *    to pick a new value. A new duplicate risk level is saved together with an
+ *    empty reason, because the old reason was about the old level; Undo puts
+ *    both back.
  *  - Right-click (or Shift+F10 / the ContextMenu key) on a row opens a
  *    context menu for that row, or for the whole selection when the row is
  *    selected.
@@ -18,18 +20,21 @@
  *    an unregistered report file in the same lane whose path has the ID.
  *
  * Every write goes through the existing endpoints, one finding at a time,
- * each with its own expected_revision: PATCH /api/finding (severity, class,
- * status), POST /api/finding/submission, POST /api/finding/delete. A changed
+ * each with its own expected_revision: PATCH /api/finding (severity, duplicate
+ * risk, class, status), POST /api/finding/submission, POST /api/finding/delete. A changed
  * finding is reported as stale, never overwritten.
  *
  * Hooks in app.js (commented there): data-finding-row/-id/-program/-lane on
- * drill-down rows, data-sev-pick / data-submission-pick badge buttons, the
- * "Show archived" toggle and ctx.reload / ctx.reportIdFor.
+ * drill-down rows, data-sev-pick / data-dup-pick / data-submission-pick badge buttons,
+ * the "Show archived" toggle and ctx.reload / ctx.reportIdFor.
  */
 (() => {
   'use strict';
   const SEVERITIES = ['EXCEPTIONAL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO', 'UNKNOWN'];
   const SEV_LABELS = {EXCEPTIONAL: 'Exceptional', CRITICAL: 'Critical', HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low', INFO: 'Info', UNKNOWN: 'Unknown'};
+  // Ledger value, label, badge key, title. '' clears the field: nobody has assessed it.
+  const DUPLICATE_RISKS = [['HIGH', 'High', 'high', 'Probably already reported'], ['MEDIUM', 'Medium', 'medium', ''], ['LOW', 'Low', 'low', 'Probably new: worth working on'],
+    ['UNKNOWN', 'Unknown', 'unknown', 'Checked, but there was no data'], ['', 'Not set', 'not_set', 'Clear it: nobody has assessed it']];
   const STATES = [['not_submitted', 'Not submitted'], ['submitted', 'Submitted'], ['dropped', 'Dropped']];
   const RESULTS = [['valid', 'Valid'], ['duplicate', 'Duplicate']];
   const ARCHIVE_STATUSES = ['archive', 'archived'];
@@ -41,6 +46,7 @@
   const ROWS = '[data-finding-row][data-finding-id], tbody tr[data-finding-id]';
   const DRAG_TYPE = 'application/x-bounty-board-findings';
   const OFF_HINT = 'Editing is off: the backend has not enabled the BBH writer.';
+  const RISK_OFF_HINT = 'Setting duplicate risk is off: this BBH writer does not support it.';
 
   let ctx = null;
   const selected = new Set();
@@ -123,6 +129,16 @@
     if (response?.value !== value) throw new Error('Unverified value');
     row[field] = response.value; if (field === 'class') row.class_name = response.value;
     row.metadata_revision = response.revision;
+    window.BoardFindingView?.rebase?.(row, response.revisions);
+  }
+  // The level and its reason, always written together. '' means not set, like null and absent.
+  const riskOf = row => ({duplicate_risk: row.duplicate_risk ?? '', duplicate_risk_reason: row.duplicate_risk_reason ?? ''});
+  async function writeDuplicateRisk(entry, patch) {
+    const {program, lane, row} = entry;
+    const response = await ctx.api.write(ctx.state.data, 'findingMetadata', {programId: program.id, program: program.name, family: program.family, lane: lane.name,
+      findingId: String(row.id), patch, expectedRevision: row.metadata_revision, rootInstance: ctx.state.data?.root_instance});
+    if (Object.entries(patch).some(([field, value]) => (response?.finding?.[field] ?? '') !== value)) throw new Error('Unverified value');
+    Object.assign(row, patch); row.metadata_revision = response.revision;
     window.BoardFindingView?.rebase?.(row, response.revisions);
   }
   const where = ({program, lane, row}) => ({family: program.family, program: program.name, lane: lane.name, fid: String(row.id)});
@@ -228,6 +244,14 @@
       check: row => (field === 'class' ? row.class : row[field]) !== value ? 'changed since' : writable ? '' : `the previous value ${prev == null || prev === '' ? '(empty)' : prev} cannot be written back`,
       restore: e => writeField(e, field, prev)};
   };
+  // "Not set" is written back as '', which BBH stores as not set; never as UNKNOWN.
+  const duplicateRiskUndo = value => entry => {
+    const prev = riskOf(entry.row);
+    const writable = DUPLICATE_RISKS.some(([v]) => v === prev.duplicate_risk) && typeof prev.duplicate_risk_reason === 'string' && prev.duplicate_risk_reason.length <= 4000;
+    return {key: entry.key, id: String(entry.row.id),
+      check: row => { const now = riskOf(row); return now.duplicate_risk !== value || now.duplicate_risk_reason !== '' ? 'changed since' : writable ? '' : `the previous duplicate risk ${typeof prev.duplicate_risk === 'string' ? prev.duplicate_risk : JSON.stringify(prev.duplicate_risk)} cannot be written back`; },
+      restore: e => writeDuplicateRisk(e, prev)};
+  };
   const submissionUndo = value => entry => {
     const prev = submission(entry.row);
     return {key: entry.key, id: String(entry.row.id),
@@ -242,6 +266,12 @@
     const targets = entries.filter(e => e.row.severity !== value);
     return runBulk(targets, `Severity ${SEV_LABELS[value]}`, e => writeField(e, 'severity', value), {undo: fieldUndo('severity', value),
       success: (n, total) => `Severity set to ${SEV_LABELS[value]} for ${n} of ${countLabel(total)}.`});
+  }
+  function changeDuplicateRisk(entries, value) {
+    const label = DUPLICATE_RISKS.find(([v]) => v === value)[1];
+    const targets = entries.filter(e => { const now = riskOf(e.row); return now.duplicate_risk !== value || (!value && now.duplicate_risk_reason !== ''); });
+    return runBulk(targets, `Duplicate risk ${label}`, e => writeDuplicateRisk(e, {duplicate_risk: value, duplicate_risk_reason: ''}), {undo: duplicateRiskUndo(value),
+      success: (n, total) => `Duplicate risk ${value ? `set to ${label}` : 'cleared'} for ${n} of ${countLabel(total)}.`});
   }
   function changeClass(entries, value) {
     const targets = entries.filter(e => e.row.class !== value);
@@ -314,6 +344,39 @@
       node.showModal(); no.focus();
     });
   }
+  // One free-text field of one finding (severity rationale, duplicate risk
+  // reason), saved through BBH. A failed save keeps the text in the dialog.
+  function textDialog(entry, {field, name, hint, id, save: saveLabel, oneLine = false}) {
+    const la = LA(); if (!la) return;
+    const {row} = entry, node = la.dialog(`${name}: ${row.id}`, `${id}-note`);
+    const area = la.el('textarea', {id, rows: oneLine ? '3' : '6', maxlength: '4000', 'aria-describedby': `${id}-note`});
+    area.value = String(row[field] || '');
+    const box = la.statusBox();
+    const save = la.el('button', {type: 'button', className: 'button', text: saveLabel});
+    node.append(la.el('p', {className: 'hint', id: `${id}-note`, text: hint}), la.el('label', {for: id, text: name}), area, box,
+      la.el('div', {className: 'ledger-dialog-actions'}, save, la.closeButton(node)));
+    save.addEventListener('click', async () => {
+      const value = oneLine ? area.value.replace(/\s+/g, ' ').trim() : area.value;
+      if (value === String(row[field] || '')) { node.close(); return; }
+      if (ctx.state.metadataPending) { la.showStatus(box, 'Another update is in progress. Try again when it finishes.', 'warning'); return; }
+      save.disabled = true; ctx.state.metadataPending = true; la.showStatus(box, 'Saving through BBH; waiting for confirmation.');
+      try {
+        await writeField(entry, field, value);
+        ctx.state.metadataPending = false;
+        node.close(); ctx.ui.toast(`${name} saved for ${row.id}.`, 'success');
+      } catch (error) {
+        ctx.state.metadataPending = false;
+        la.showStatus(box, `${la.failure(error)} Your text is still here.`, 'warning'); save.disabled = false;
+      }
+      ctx.render();
+    });
+    node.showModal(); area.focus();
+  }
+  const canEditText = field => !!metaCap()?.textFields?.includes(field);
+  // A reason explains a level, so it needs one first.
+  const canExplainRisk = row => canEditText('duplicate_risk_reason') && !!String(row.duplicate_risk ?? '').trim();
+  const riskReasonDialog = entry => textDialog(entry, {field: 'duplicate_risk_reason', name: 'Duplicate risk reason', id: 'finding-risk-reason', save: 'Save reason', oneLine: true,
+    hint: `One line on why the duplicate risk of ${entry.row.id} is ${entry.row.duplicate_risk}. Saved to the ledger through BBH.`});
   function classDialog(entries) {
     const {el} = LA();
     const single = entries.length === 1;
@@ -353,6 +416,15 @@
       note: entries.length > 1 ? `Applies to ${countLabel(entries.length)}, saved one at a time.` : '',
       disabledHint: canEdit('severity') ? '' : OFF_HINT,
       onPick: option => option.value === LA()?.GADGET ? LA().openQuickGadget(entries[0]) : changeSeverity(entries, option.value)});
+  }
+  function duplicateRiskPills(trigger, entries, restoreFocus) {
+    const levels = new Set(entries.map(e => riskOf(e.row).duplicate_risk)), many = entries.length > 1;
+    const reasons = entries.some(e => riskOf(e.row).duplicate_risk_reason !== '');
+    pills(trigger, restoreFocus, {label: many ? `Duplicate risk for ${countLabel(entries.length)}` : 'Change duplicate risk', current: levels.size === 1 ? [...levels][0] : null,
+      groups: [{options: DUPLICATE_RISKS.map(([value, label, dup, title]) => ({value, label, dup, title}))}],
+      note: [many ? `Applies to ${countLabel(entries.length)}, saved one at a time.` : '', reasons ? 'A new level clears the recorded reason; Undo restores both.' : ''].filter(Boolean).join(' '),
+      disabledHint: canEdit('duplicate_risk') ? '' : writerOn() ? RISK_OFF_HINT : OFF_HINT,
+      onPick: option => changeDuplicateRisk(entries, option.value)});
   }
   function submissionPills(trigger, entries, restoreFocus) {
     const states = entries.map(e => submission(e.row));
@@ -412,8 +484,8 @@
 
   // ----------------------------------------------------------- context menu
   // opts.onReport: opened on the finding's own report (the report finding
-  // bar), so the report links are left out. opts.inline: severity, class and
-  // submission are already buttons beside the menu, so they are left out.
+  // bar), so the report links are left out. opts.inline: severity, duplicate risk, class
+  // and submission are already buttons beside the menu, so they are left out.
   // opts.extra: more items after them. opts.refocus: where focus goes after a
   // picker opened from the menu closes (default: the row).
   function menuItems(entries, origin, opts = {}) {
@@ -437,6 +509,8 @@
     } else items.push({heading: `${countLabel(entries.length)} selected`});
     if (live.length && !opts.inline) {
       items.push({label: 'Change severity…', icon: 'signal', disabled: !canEdit('severity'), onSelect: () => severityPills(at(), live, refocus)},
+        {label: 'Duplicate risk…', icon: 'clone', disabled: !canEdit('duplicate_risk'), onSelect: () => duplicateRiskPills(at(), live, refocus)},
+        ...(single ? [{label: 'Duplicate risk reason…', icon: 'align-left', disabled: !canExplainRisk(single.row), onSelect: () => riskReasonDialog(single)}] : []),
         {label: 'Change class…', icon: 'tag', disabled: !canEdit('class'), onSelect: () => classDialog(live)},
         {label: 'Submission…', icon: 'paper-plane-o', disabled: !canSubmit(), onSelect: () => submissionPills(at(), live, refocus)});
     }
@@ -505,6 +579,7 @@
       <span class="selection-count"><strong>${entries.length}</strong> selected</span>
       ${button(`Select all (${visible})`, {'data-bulk': 'all', disabled: entries.length === visible})}
       ${live.length ? `${button('Change severity', {'data-bulk': 'severity', 'aria-haspopup': 'menu', 'aria-expanded': 'false', disabled: busy || !canEdit('severity'), title: canEdit('severity') ? '' : OFF_HINT}, 'signal')}
+      ${button('Duplicate risk', {'data-bulk': 'duplicate-risk', 'aria-haspopup': 'menu', 'aria-expanded': 'false', disabled: busy || !canEdit('duplicate_risk'), title: canEdit('duplicate_risk') ? '' : off ? OFF_HINT : RISK_OFF_HINT}, 'clone')}
       ${button('Change class', {'data-bulk': 'class', disabled: busy || !canEdit('class'), title: canEdit('class') ? '' : OFF_HINT}, 'tag')}
       ${button('Submission', {'data-bulk': 'submission', 'aria-haspopup': 'menu', 'aria-expanded': 'false', disabled: busy || !canSubmit()}, 'paper-plane-o')}
       ${button(live.length === entries.length ? 'Delete' : `Delete ${live.length}`, {'data-bulk': 'archive', className: 'danger-ghost', disabled: busy || !canEdit('status'), title: 'Archive: hides the findings; the ledger keeps them'}, 'archive')}` : ''}
@@ -528,6 +603,7 @@
       case 'all': for (const key of visibleKeys()) selected.add(key); syncRows(); break;
       case 'clear': clearSelection(); break;
       case 'severity': severityPills(target, live, refocus); break;
+      case 'duplicate-risk': duplicateRiskPills(target, live, refocus); break;
       case 'class': classDialog(live); break;
       case 'submission': submissionPills(target, live, refocus); break;
       case 'archive': archive(live); break;
@@ -614,12 +690,12 @@
   const interactive = target => target.closest('a, button, input, select, textarea, label, [contenteditable="true"]');
   document.addEventListener('click', event => {
     if (!ctx) return;
-    const pick = event.target.closest?.('[data-sev-pick], [data-submission-pick]');
+    const pick = event.target.closest?.('[data-sev-pick], [data-dup-pick], [data-submission-pick]');
     if (pick && ctx.app.contains(pick)) {
       event.preventDefault();
       const node = pick.closest(ROWS), entry = node && resolve(rowKey(node));
       if (!entry) return;
-      (pick.hasAttribute('data-sev-pick') ? severityPills : submissionPills)(pick, [entry], () => pick.isConnected && pick.focus());
+      (pick.hasAttribute('data-sev-pick') ? severityPills : pick.hasAttribute('data-dup-pick') ? duplicateRiskPills : submissionPills)(pick, [entry], () => pick.isConnected && pick.focus());
       return;
     }
     const list = event.target.closest?.('[data-select-list]');
@@ -775,5 +851,5 @@
     entry: (programId, lane, fid) => ctx ? resolve(keyOf(programId, lane, fid)) : null, keyOf,
     // Keys of the rows being dragged (drill-down drags), for the sidebar Gadgets target.
     dragged: () => dragKeys ? [...dragKeys] : null,
-    severityPills, submissionPills, statusPills, classDialog, actionsMenu, copyIds, submission, canEdit, canSubmit, isArchived, OFF_HINT};
+    severityPills, duplicateRiskPills, submissionPills, statusPills, classDialog, textDialog, canEditText, riskReasonDialog, canExplainRisk, actionsMenu, copyIds, submission, canEdit, canSubmit, isArchived, OFF_HINT};
 })();

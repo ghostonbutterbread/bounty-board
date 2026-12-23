@@ -8,7 +8,8 @@ from pathlib import Path
 
 import finding_facets
 
-CASES = json.loads((Path(__file__).resolve().parent.parent / 'static/tests/facet-cases.json').read_text(encoding='utf-8'))['cases']
+SHARED = json.loads((Path(__file__).resolve().parent.parent / 'static/tests/facet-cases.json').read_text(encoding='utf-8'))
+CASES = SHARED['cases']
 
 
 class SharedCases(unittest.TestCase):
@@ -28,6 +29,22 @@ class SharedCases(unittest.TestCase):
             self.assertIn(case['submission'], subs)
             self.assertIn(case['severity'], sevs)
             self.assertIn(case['class'], classes)
+
+    def test_duplicate_risk_cases(self):
+        options = {k for k, _ in finding_facets.DUPLICATE_RISKS}
+        self.assertEqual(options, set(finding_facets.DUPLICATE_RISK_RANK))
+        for case in SHARED['duplicate_risk']:
+            with self.subTest(case=case['name']):
+                self.assertEqual(finding_facets.duplicate_risk_key(case['finding']), case['key'])
+                self.assertIn(case['key'], options)
+
+    def test_focus_order(self):
+        cases = SHARED['focus_order']
+        for a in cases:
+            for b in cases:
+                with self.subTest(a=a['name'], b=b['name']):
+                    x, y = finding_facets.focus_rank(a['finding']), finding_facets.focus_rank(b['finding'])
+                    self.assertEqual((x < y, x == y), (a['rank'] < b['rank'], a['rank'] == b['rank']))
 
     def test_class_info_labels(self):
         info = finding_facets.class_info({'class_name': 'Cross-Site Scripting (stored)'})

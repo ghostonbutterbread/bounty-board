@@ -1,5 +1,5 @@
 {
- "notes": "Shared facet-key cases (synthetic). tests/test_finding_facets.py runs them against finding_facets.py and static/tests/filter-bar.test.cjs against BoardFilterBar.keys, so the server filter and the browser's \"No longer matches\" check bucket findings the same way. finding null = a report with no linked finding.",
+ "notes": "Shared facet-key cases (synthetic). tests/test_finding_facets.py runs them against finding_facets.py and static/tests/filter-bar.test.cjs against BoardFilterBar.keys, so the server filter and the browser's \"No longer matches\" check bucket findings the same way. finding null = a report with no linked finding. duplicate_risk: one key per recorded value. focus_order: findings best to work on first; every adjacent pair must compare that way on both sides (equal entries share a rank).",
  "cases": [
   {"name": "no linked finding", "finding": null, "submission": "none", "severity": "none", "class": "none"},
   {"name": "missing submission", "finding": {"severity": "HIGH", "class_name": "xss"}, "submission": "not_submitted", "severity": "high", "class": "xss"},
@@ -35,5 +35,37 @@
   {"name": "class ssrf", "finding": {"class_name": "ssrf"}, "submission": "not_submitted", "severity": "unknown", "class": "ssrf"},
   {"name": "server item.finding shape (cold-start row)", "finding": {"fid": "F001", "id": "F001", "severity": "HIGH", "severity_key": "high", "submission": {"state": "submitted", "result": null}, "submission_status": null, "class": {"raw": "stored-xss", "category": "xss", "subclass": "stored", "label": "Cross-Site Scripting", "subclass_label": "Stored"}}, "submission": "submitted", "severity": "high", "class": "xss"},
   {"name": "server shape without a recorded class", "finding": {"fid": "F002", "severity": "low", "severity_key": "low", "submission": null, "class": {"raw": null, "category": "unclassified", "subclass": null, "label": "Unclassified", "subclass_label": null}}, "submission": "not_submitted", "severity": "low", "class": "unclassified"}
+ ],
+ "duplicate_risk": [
+  {"name": "no linked finding", "finding": null, "key": "none"},
+  {"name": "missing", "finding": {"severity": "HIGH"}, "key": "not_set"},
+  {"name": "null", "finding": {"duplicate_risk": null}, "key": "not_set"},
+  {"name": "empty string", "finding": {"duplicate_risk": ""}, "key": "not_set"},
+  {"name": "blank string", "finding": {"duplicate_risk": "  "}, "key": "not_set"},
+  {"name": "a reason alone is not a level", "finding": {"duplicate_risk_reason": "popular bug"}, "key": "not_set"},
+  {"name": "HIGH", "finding": {"duplicate_risk": "HIGH"}, "key": "high"},
+  {"name": "MEDIUM", "finding": {"duplicate_risk": "MEDIUM"}, "key": "medium"},
+  {"name": "LOW", "finding": {"duplicate_risk": "LOW"}, "key": "low"},
+  {"name": "UNKNOWN", "finding": {"duplicate_risk": "UNKNOWN"}, "key": "unknown"},
+  {"name": "padding and case", "finding": {"duplicate_risk": " Low "}, "key": "low"},
+  {"name": "unrecognised word", "finding": {"duplicate_risk": "certain"}, "key": "unknown"},
+  {"name": "number", "finding": {"duplicate_risk": 3}, "key": "unknown"},
+  {"name": "false", "finding": {"duplicate_risk": false}, "key": "unknown"},
+  {"name": "list", "finding": {"duplicate_risk": ["LOW"]}, "key": "unknown"}
+ ],
+ "focus_order": [
+  {"name": "critical, low", "rank": 0, "finding": {"severity": "CRITICAL", "duplicate_risk": "LOW"}},
+  {"name": "critical, medium", "rank": 1, "finding": {"severity": "CRITICAL", "duplicate_risk": "MEDIUM"}},
+  {"name": "critical, unknown", "rank": 2, "finding": {"severity": "CRITICAL", "duplicate_risk": "UNKNOWN"}},
+  {"name": "critical, not set", "rank": 2, "finding": {"severity": "CRITICAL"}},
+  {"name": "critical, high", "rank": 3, "finding": {"severity": "CRITICAL", "duplicate_risk": "HIGH"}},
+  {"name": "high, low", "rank": 4, "finding": {"severity": "HIGH", "duplicate_risk": "LOW", "submission": {"state": "not_submitted"}}},
+  {"name": "unknown severity, low", "rank": 5, "finding": {"duplicate_risk": "LOW"}},
+  {"name": "submitted exceptional, low", "rank": 6, "finding": {"severity": "EXCEPTIONAL", "duplicate_risk": "LOW", "submission": {"state": "submitted"}}},
+  {"name": "duplicate critical, low", "rank": 7, "finding": {"severity": "CRITICAL", "duplicate_risk": "LOW", "submission": {"state": "submitted", "result": "duplicate"}}},
+  {"name": "valid critical, medium", "rank": 8, "finding": {"severity": "CRITICAL", "duplicate_risk": "MEDIUM", "submission": {"state": "submitted", "result": "valid"}}},
+  {"name": "dropped critical, not set", "rank": 9, "finding": {"severity": "CRITICAL", "submission": {"state": "dropped"}}},
+  {"name": "archived critical, high", "rank": 10, "finding": {"severity": "CRITICAL", "duplicate_risk": "HIGH", "status": "archive"}},
+  {"name": "no linked finding", "rank": 11, "finding": null}
  ]
 }

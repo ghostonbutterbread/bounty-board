@@ -102,6 +102,8 @@ class HuntIndexTest(unittest.TestCase):
         self.assertEqual(goal['recent_outcomes'], ['allowlist holds'])
         self.assertEqual(d['runs'][0]['run_id'], 'goal-acme-ssrf-20261202T000000Z')   # newest first
         self.assertEqual([f['fid'] for f in d['findings']], ['F1'])
+        self.assertEqual([d['findings'][0][k] for k in ('duplicate_risk', 'duplicate_risk_reason', 'submission_key')],
+                         ['LOW', 'New importer', 'not_submitted'])
 
     def test_target_detail(self):
         t = hunt_map.target_detail(self.index(), 'xss', 'https://app.example.test/search?q=9#frag')

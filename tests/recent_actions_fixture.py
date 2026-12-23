@@ -1,11 +1,13 @@
 """Disposable synthetic backend for the Recent actions / report N/A browser tests.
 
-Usage: recent_actions_fixture.py <base> [writer|readonly|nostate][-live]
+Usage: recent_actions_fixture.py <base> [writer|readonly|nostate|norisk][-live]
 Creates synthetic programs in the current BBH packet shape
 (reports/<FID>-<slug>/EVIDENCE.md, the submission report, _meta/), one legacy
 report (reports/findings/<bucket>/<FID> - <title>.md), unmapped files and
 generated navigation, plus the fake BBH writer from test_ledger_actions unless
-readonly. nostate runs with the writer but without a Board state directory.
+readonly. nostate runs with the writer but without a Board state directory; norisk
+with a writer that does not know duplicate_risk. FIXTURE_FINDINGS, a JSON object
+{fid: {field: value}}, sets more ledger fields before the server starts.
 A -live suffix turns on live editing (the report editor's live branch).
 Prints the port. Synthetic data only.
 """
@@ -49,6 +51,7 @@ programs = {
         finding('L013', 'Stored XSS in shared board titles', 'xss', 'EXCEPTIONAL', submission={'state': 'submitted', 'result': 'duplicate'}),
     ],
 }
+extra_fields = json.loads(os.environ.get('FIXTURE_FINDINGS', '{}'))
 now = time.time()
 age = 0
 for name, items in programs.items():
@@ -72,6 +75,7 @@ for name, items in programs.items():
             f['evidence_path'] = f'reports/{folder}/EVIDENCE.md'
         if legacy:
             files.append((f"findings/medium/{f['fid']} - {f['title']}.md", f"# {f['title']}\n\nLegacy report.\n"))
+        f.update(extra_fields.get(f['fid'], {}))
         ledger.append(f)
     files += [('active.md', NAV), ('scratch/unmapped-notes.md', '# Unmapped scratch notes\n')]
     for rel, text in files:
@@ -91,7 +95,8 @@ if mode != 'readonly':
     os.environ['FAKE_LOG'] = str(base / 'writer.log')
     os.environ['FAKE_MODE'] = str(base / 'mode')
     os.environ['FAKE_HELP'] = ('--edit-finding --patch-file --root --family --lane --from-file --set-submission '
-                               '--submission-state --submission-result --submission-report --delete-finding --actor')
+                               '--submission-state --submission-result --submission-report --delete-finding --actor' +
+                               ('' if mode == 'norisk' else ' duplicate_risk duplicate_risk_reason'))
 server = app.make_server(root, port=0, writer=writer, accept_uncoordinated_writes=writer is not None,
                          state_dir=None if mode == 'nostate' else base / 'state', user_config=base / 'config' / 'user.conf',
                          live_edit_dir=base / 'live' if live else None)

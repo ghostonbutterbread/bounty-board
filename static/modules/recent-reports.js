@@ -15,7 +15,7 @@
  * query wins over the per-browser memory; unknown or invalid values fall back to
  * the defaults. Values are only parsed with URLSearchParams and escaped on output.
  * Actions (feat/board-recent-actions): a report the server maps to a finding
- * (item.finding) gets the shared severity and submission pills
+ * (item.finding) gets the shared severity, duplicate risk and submission pills
  * (BoardFindingActions, same write paths, revisions and Undo) and a context
  * menu; every row gets the N/A toggle (report-na.js). N/A rows are hidden by
  * default ("Hide N/A", hide_na=1 on the request, `na=show` in the URL when off),
@@ -25,9 +25,10 @@
  * Submissions (#/submissions, #submissions-host: reports whose finding is
  * submitted, valid or duplicate). Each has its own state, URL, memory and
  * defaults. Filters are dropdowns along the top (filter-bar.js): Submission,
- * Severity, Class, Modified, Program, Lane, Options, with counts from the
- * server's facets (each ignoring its own filter). URL keys sub, sev, class and
- * lane repeat; order is newest, oldest, severity or class. A Class column shows
+ * Severity, Duplicate risk, Class, Modified, Program, Lane, Options, with counts from the
+ * server's facets (each ignoring its own filter). URL keys sub, sev, dup, class
+ * and lane repeat; order is newest, oldest, focus (what to work on first:
+ * finding_facets.focus_rank), severity or class. A Class column shows
  * the normalized category. A row a pill edit moved out of the filter stays,
  * dimmed with "No longer matches", until a filter change or "Refresh list". */
 (() => {
@@ -39,7 +40,7 @@
   const DEFAULT_WINDOW = '7d';
   const MAX_PAGE = 20000; // the server accepts offsets up to 1,000,000
   let ctx = null;
-  const ORDERS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['severity', 'Severity'], ['class', 'Class']];
+  const ORDERS = [['newest', 'Newest first'], ['oldest', 'Oldest first'], ['focus', 'Focus: work on first'], ['severity', 'Severity'], ['class', 'Class']];
   const FB = () => window.BoardFilterBar;
   const panel = {data: null, at: 0, source: null, loading: false, error: '', seq: 0, waitTimer: 0, waited: 0, retry: 0, showNa: false};
   // #recon-reports-host (Recon program page): the same rows, one program and lane.
@@ -93,6 +94,11 @@
     const attrs = `data-recent-pick="${kind}" data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-fid="${esc(row.id)}" aria-haspopup="menu" aria-expanded="false"${writable ? '' : ` disabled title="${esc(`${row.id} is not a standard finding ID, so it cannot be edited from the Board`)}"`}`;
     const readOnly = writable ? '' : ' (read-only: non-standard finding ID)';
     if (kind === 'sev') return `<button type="button" class="pick-trigger" ${attrs} aria-label="Severity ${esc(row.severity || 'not recorded')}${writable ? `. Change severity of ${esc(row.id)}` : esc(readOnly)}">${ui().severityBadge(row.severity)}</button>`;
+    if (kind === 'dup') {
+      // Nothing for an unset risk on a submitted finding; a plain badge when it cannot be edited.
+      const badge = ui().duplicateRiskBadge(row, {short: true});
+      return badge && writable && ui().duplicateRiskWritable() ? `<button type="button" class="pick-trigger" ${attrs} aria-label="${esc(`${ui().duplicateRiskText(row)} Change duplicate risk of ${row.id}`)}">${badge}</button>` : badge;
+    }
     const label = ui().submissionLabel ? ui().submissionLabel(row) : '';
     return `<button type="button" class="pick-trigger" ${attrs} aria-label="Submission: ${esc(label)}${writable ? `. Change submission of ${esc(row.id)}` : esc(readOnly)}">${ui().submissionBadge ? ui().submissionBadge(row) : esc(label)}</button>`;
   };
@@ -111,7 +117,7 @@
   });
   const naHtml = item => NA() ? NA().toggleHtml({program: item.program, lane: item.lane, path: item.path, na: item.na === true, label: item.title || item.name, disabled: item.naAvailable === false ? true : null}) : '';
   const findingCell = item => item.finding
-    ? `<span class="recent-finding-cell"><a class="link-button id-link" href="${esc(ctx.hrefFor({program: item.program, lane: item.lane, section: 'findings', finding: item.finding.fid}))}" title="${esc(item.finding.title || '')}">${esc(item.finding.fid)}</a>${pickHtml(item, 'sev')}${pickHtml(item, 'sub')}</span>`
+    ? `<span class="recent-finding-cell"><a class="link-button id-link" href="${esc(ctx.hrefFor({program: item.program, lane: item.lane, section: 'findings', finding: item.finding.fid}))}" title="${esc(item.finding.title || '')}">${esc(item.finding.fid)}</a>${pickHtml(item, 'sev')}${pickHtml(item, 'dup')}${pickHtml(item, 'sub')}</span>`
     : (item.owner_fids && item.owner_fids.length ? `<span class="id">${esc(item.owner_fids[0])}</span>` : '<span class="hint">None</span>');
   // Class column: normalized category, subclass muted, raw class in the tooltip.
   const classCell = item => {
@@ -187,11 +193,12 @@
   // defaults. Submissions is Recent with the submission filter fixed to the
   // submitted buckets (submitted, valid, duplicate; none checked = all three).
   function createList(cfg) {
-    const L = {window: cfg.defaultWindow, programs: [], lanes: [], subs: [], sevs: [], classes: [], q: '', order: 'newest', nav: false, hideNa: true, offset: 0,
+    const L = {window: cfg.defaultWindow, programs: [], lanes: [], subs: [], sevs: [], dups: [], classes: [], q: '', order: 'newest', nav: false, hideNa: true, offset: 0,
       data: null, at: 0, source: null, loading: false, error: '', seq: 0, controller: null, retry: 0, timer: 0, qTimer: 0, keep: true, taxWaited: false};
     const P = cfg.id; // id prefix for controls (#recent-filter, #submissions-filter, ...)
     const subKeys = () => new Set(cfg.subOptions().map(([k]) => k));
     const sevOptions = () => (FB()?.SEVERITIES || []).filter(([k]) => cfg.withNone || k !== FB().NONE);
+    const dupOptions = () => (FB()?.DUPLICATE_RISKS || []).filter(([k]) => cfg.withNone || k !== FB().NONE);
     const classOptionList = () => (FB()?.classOptions() || []).filter(([k]) => cfg.withNone || k !== FB().NONE);
     const host = () => ctx.app.querySelector(cfg.host);
     const inHost = selector => host()?.querySelector(selector) || null;
@@ -206,11 +213,11 @@
         L.programs = strings(saved.programs);
         L.lanes = Array.isArray(saved.lanes) ? strings(saved.lanes).filter(l => LANES.includes(l)) : LANES.includes(saved.lane) ? [saved.lane] : [];
         // Facet keys are checked against the option lists once the taxonomy is ready (mount).
-        L.subs = strings(saved.subs); L.sevs = strings(saved.sevs); L.classes = strings(saved.classes);
+        L.subs = strings(saved.subs); L.sevs = strings(saved.sevs); L.dups = strings(saved.dups); L.classes = strings(saved.classes);
       }
     } catch {} }
     restorePrefs();
-    const snapshot = () => ({window: L.window, order: L.order, nav: L.nav, hideNa: L.hideNa, programs: L.programs, lanes: L.lanes, subs: L.subs, sevs: L.sevs, classes: L.classes});
+    const snapshot = () => ({window: L.window, order: L.order, nav: L.nav, hideNa: L.hideNa, programs: L.programs, lanes: L.lanes, subs: L.subs, sevs: L.sevs, dups: L.dups, classes: L.classes});
     let shared = JSON.parse(JSON.stringify(snapshot()));
     const savePrefs = () => {
       const next = snapshot(), raw = JSON.stringify(next);
@@ -221,10 +228,10 @@
     };
     // Drop facet values that are not options (old prefs, edited links); true when something changed.
     function validateFacets() {
-      const before = JSON.stringify([L.subs, L.sevs, L.classes]);
+      const before = JSON.stringify([L.subs, L.sevs, L.dups, L.classes]);
       const keep = (values, allowed) => [...new Set(values)].filter(v => allowed.has(v));
-      L.subs = keep(L.subs, subKeys()); L.sevs = keep(L.sevs, new Set(sevOptions().map(([k]) => k))); L.classes = keep(L.classes, new Set(classOptionList().map(([k]) => k)));
-      return before !== JSON.stringify([L.subs, L.sevs, L.classes]);
+      L.subs = keep(L.subs, subKeys()); L.sevs = keep(L.sevs, new Set(sevOptions().map(([k]) => k))); L.dups = keep(L.dups, new Set(dupOptions().map(([k]) => k))); L.classes = keep(L.classes, new Set(classOptionList().map(([k]) => k)));
+      return before !== JSON.stringify([L.subs, L.sevs, L.dups, L.classes]);
     }
 
     // ---- URL state ---------------------------------------------------------
@@ -232,6 +239,7 @@
       const params = new URLSearchParams({within: L.window});
       for (const v of L.subs) params.append('sub', v);
       for (const v of L.sevs) params.append('sev', v);
+      for (const v of L.dups) params.append('dup', v);
       for (const v of L.classes) params.append('class', v);
       for (const p of L.programs) params.append('program', p);
       for (const l of L.lanes) params.append('lane', l);
@@ -251,7 +259,7 @@
       L.window = WINDOWS.some(([k]) => k === within) ? within : cfg.defaultWindow;
       L.programs = [...new Set(params.getAll('program').map(clean).filter(p => p && p.length <= 200 && (!known.size || known.has(p))))].slice(0, 100);
       L.lanes = [...new Set(params.getAll('lane').filter(l => LANES.includes(l)))];
-      L.subs = params.getAll('sub').slice(0, 20); L.sevs = params.getAll('sev').slice(0, 20); L.classes = params.getAll('class').slice(0, 40);
+      L.subs = params.getAll('sub').slice(0, 20); L.sevs = params.getAll('sev').slice(0, 20); L.dups = params.getAll('dup').slice(0, 20); L.classes = params.getAll('class').slice(0, 40);
       validateFacets();
       L.q = clean(params.get('q') || '').slice(0, 200);
       L.order = ORDERS.some(([k]) => k === params.get('order')) ? params.get('order') : 'newest';
@@ -279,7 +287,7 @@
       const row = entryFor(item)?.row; if (!row) return true;
       const subs = effectiveSubs();
       return (!subs.length || subs.includes(FB().keys.submission(row))) && (!L.sevs.length || L.sevs.includes(FB().keys.severity(row))) &&
-        (!L.classes.length || L.classes.includes(FB().keys.classKey(row)));
+        (!L.dups.length || L.dups.includes(FB().keys.duplicateRisk(row))) && (!L.classes.length || L.classes.includes(FB().keys.classKey(row)));
     }
     const itemKey = i => JSON.stringify([String(i.program), String(i.lane), i.path]);
     function carryKept(body) {
@@ -300,6 +308,7 @@
       for (const l of L.lanes) out.append('lane', l);
       for (const v of effectiveSubs()) out.append('submission', v);
       for (const v of L.sevs) out.append('severity', v);
+      for (const v of L.dups) out.append('duplicate_risk', v);
       for (const v of L.classes) out.append('class', v);
       if (L.q.trim()) out.set('q', L.q.trim().slice(0, 200));
       if (L.nav) out.set('nav', '1');
@@ -332,13 +341,13 @@
     // A filter, sort or page change, or Refresh list: kept rows leave.
     function fresh() { L.keep = false; L.retry = 0; load(); }
     function changed() { L.interacted = true; L.offset = 0; savePrefs(); writeUrl(); paintControls(); fresh(); }
-    const filtered = () => !!(L.programs.length || L.lanes.length || L.subs.length || L.sevs.length || L.classes.length || L.q || L.window !== cfg.defaultWindow);
+    const filtered = () => !!(L.programs.length || L.lanes.length || L.subs.length || L.sevs.length || L.dups.length || L.classes.length || L.q || L.window !== cfg.defaultWindow);
 
     // ---- filter bar ------------------------------------------------------------
     function model() {
       const f = L.data?.facets || {};
       const counted = (list, key = 'key') => new Map((list || []).map(x => [String(x[key]), x.count]));
-      const subs = counted(f.submissions), sevs = counted(f.severities), programs = counted(f.programs, 'id'), lanes = counted(f.lanes, 'name');
+      const subs = counted(f.submissions), sevs = counted(f.severities), dups = counted(f.duplicate_risks), programs = counted(f.programs, 'id'), lanes = counted(f.lanes, 'name');
       const has = !!L.data;
       const count = (map, key) => has ? (map.get(key) || 0) : undefined;
       const classes = new Map((f.classes || []).map(c => [c.key, c]));
@@ -353,6 +362,7 @@
       return {view: cfg.id, groups: [
         {key: 'sub', label: 'Submission', options: cfg.subOptions().map(([value, label]) => ({value, label, count: count(subs, value)})), selected: L.subs, note: cfg.subNote},
         {key: 'sev', label: 'Severity', options: sevOptions().map(([value, label]) => ({value, label, count: count(sevs, value)})), selected: L.sevs},
+        {key: 'dup', label: 'Duplicate risk', options: dupOptions().map(([value, label]) => ({value, label, count: count(dups, value)})), selected: L.dups},
         {key: 'class', label: 'Class', search: true, options: classOptions, selected: L.classes},
         {key: 'window', label: 'Modified', type: 'radio', defaultValue: cfg.defaultWindow, options: WINDOWS.map(([value, label]) => ({value, label, attrs: ` data-recent-window="${value}"`})), selected: [L.window]},
         {key: 'program', label: 'Program', search: true, options: programOptions, selected: L.programs},
@@ -363,7 +373,7 @@
         selected: [...(L.hideNa ? ['hide_na'] : []), ...(L.nav ? ['nav'] : [])]},
       ]};
     }
-    const FIELD = {sub: 'subs', sev: 'sevs', class: 'classes', program: 'programs', lane: 'lanes'};
+    const FIELD = {sub: 'subs', sev: 'sevs', dup: 'dups', class: 'classes', program: 'programs', lane: 'lanes'};
     function facetChange(group, values) {
       if (group === 'window') L.window = WINDOWS.some(([k]) => k === values[0]) ? values[0] : cfg.defaultWindow;
       else if (group === 'opts') { L.hideNa = values.includes('hide_na'); L.nav = values.includes('nav'); }
@@ -372,7 +382,7 @@
     }
     function clearFilters(group) {
       if (group && FIELD[group]) L[FIELD[group]] = [];
-      else if (!group) { L.window = cfg.defaultWindow; L.programs = []; L.lanes = []; L.subs = []; L.sevs = []; L.classes = []; L.q = ''; }
+      else if (!group) { L.window = cfg.defaultWindow; L.programs = []; L.lanes = []; L.subs = []; L.sevs = []; L.dups = []; L.classes = []; L.q = ''; }
       changed();
       if (!group) { FB()?.close(); const input = inHost(`#${P}-filter`); if (input) { input.value = ''; input.focus(); } }
     }
@@ -534,7 +544,7 @@
     }
   }
   // The Recent row (reference row design), shared by the dashboard and Recon panels.
-  const dashRow = (item, d) => `<li data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na ? ' class="is-na"' : ''}><span class="recent-dash-main"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-where">${esc(item.program_name)} / ${esc(item.lane)}${item.finding ? ` · ${esc(item.finding.fid)}` : ''}${classText(item) ? ` · <span class="recent-class-label" title="${esc(`Recorded class: ${item.finding.class.raw ?? ''}`)}">${esc(classText(item))}</span>` : ''}${item.updated_file ? ` · <span class="recent-updated">Updated ${esc(item.updated_file)}</span>` : ''}</span></span><span class="frow-sev">${pickHtml(item, 'sev')}</span><span class="frow-subm">${pickHtml(item, 'sub')}</span><span class="recent-when">${timeCell(item.modified, d)}</span><span class="recent-na">${naHtml(item)}</span></li>`;
+  const dashRow = (item, d) => `<li data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na ? ' class="is-na"' : ''}><span class="recent-dash-main"><a class="recent-link na-title" href="${esc(reportHref(item))}">${esc(item.title || item.name)}</a><span class="recent-where">${esc(item.program_name)} / ${esc(item.lane)}${item.finding ? ` · ${esc(item.finding.fid)}` : ''}${classText(item) ? ` · <span class="recent-class-label" title="${esc(`Recorded class: ${item.finding.class.raw ?? ''}`)}">${esc(classText(item))}</span>` : ''}${item.updated_file ? ` · <span class="recent-updated">Updated ${esc(item.updated_file)}</span>` : ''}</span></span><span class="frow-sev">${pickHtml(item, 'sev')}</span><span class="frow-dup">${pickHtml(item, 'dup')}</span><span class="frow-subm">${pickHtml(item, 'sub')}</span><span class="recent-when">${timeCell(item.modified, d)}</span><span class="recent-na">${naHtml(item)}</span></li>`;
   function panelHtml() {
     const d = panel.data;
     const row = item => dashRow(item, d);
@@ -636,7 +646,7 @@
     if (!entry || !FA() || button.disabled || !WRITABLE_FID.test(String(entry.row.id))) return;
     const scope = scopeOf(button);
     const kind = button.dataset.recentPick;
-    FA()[kind === 'sev' ? 'severityPills' : 'submissionPills'](button, [entry], refocus(pickSelector(item, kind, scope)));
+    FA()[kind === 'sev' ? 'severityPills' : kind === 'dup' ? 'duplicateRiskPills' : 'submissionPills'](button, [entry], refocus(pickSelector(item, kind, scope)));
   }
   function pointAnchor(x, y) {
     const anchor = document.createElement('span');
@@ -661,6 +671,7 @@
       items.push({label: 'Open finding', icon: 'bug', onSelect: () => ctx.navigate({program: item.program, lane: item.lane, section: 'findings', finding: String(entry.row.id)})},
         {separator: true},
         {label: 'Change severity…', icon: 'signal', disabled: !fidWritable || !fa?.canEdit('severity'), onSelect: () => fa.severityPills(at(), [entry], refocus(pickSelector(item, 'sev', scope)))},
+        {label: 'Duplicate risk…', icon: 'clone', disabled: !fidWritable || !fa?.canEdit('duplicate_risk'), onSelect: () => fa.duplicateRiskPills(at(), [entry], refocus(pickSelector(item, 'dup', scope)))},
         {label: 'Submission…', icon: 'paper-plane-o', disabled: !fidWritable || !fa?.canSubmit(), onSelect: () => fa.submissionPills(at(), [entry], refocus(pickSelector(item, 'sub', scope)))},
         {label: 'Copy ID', icon: 'clipboard', onSelect: () => fa.copyIds([entry])});
       if (!fa?.canEdit('severity')) items.splice(1, 0, {heading: fa?.OFF_HINT || ''});

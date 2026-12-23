@@ -106,7 +106,7 @@ test('class, rationale, submission reference and the finding menu from the bar',
   // More actions: the dashboard menu without the report links or the inline pickers.
   await pick(page,'more').click();
   const menu=page.getByRole('menu',{name:/^Actions for/});
-  assert.deepEqual(await menuNames(menu),['Open finding','Open finding in new tab','Submission details and reference…','Severity rationale…','Move to Gadgets…','Move to MapStore…','Copy ID','Delete…']);
+  assert.deepEqual(await menuNames(menu),['Open finding','Open finding in new tab','Submission details and reference…','Severity rationale…','Duplicate risk reason…','Move to Gadgets…','Move to MapStore…','Copy ID','Delete…']);
   await menu.getByRole('menuitem',{name:'Copy ID'}).click();
   await page.getByText('Finding ID copied.').waitFor();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'F001');

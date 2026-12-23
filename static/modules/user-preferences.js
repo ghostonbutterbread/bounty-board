@@ -11,7 +11,7 @@
     'bounty-board-recent-panel-show-na', 'bounty-board-engagement-links', 'bounty-board-hunt-set', 'bounty-board-hunt-recent',
   ];
   const fields = ['copyOnSelect', 'ctrlCCopy', 'ctrlVPaste', 'shortcut', 'dock'];
-  const listFields = ['window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'classes'];
+  const listFields = ['window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'dups', 'classes'];
   const lists = {recent: 'bounty-board-recent-reports', submissions: 'bounty-board-submissions'};
   const terminalKey = 'bounty-board-terminal:v1';
   const marker = 'bounty-board-preferences-migrated:v1';
@@ -32,7 +32,7 @@
     const value = parse(raw, null);
     if (key === 'bounty-board-dashboard-work') return ['all','open'].includes(value);
     if (key === 'bounty-board-class-group') return ['class','category'].includes(value);
-    if (key === 'bounty-board-finding-sort') return value && Object.keys(value).length === 2 && ['', 'title','severity','class','status','id','first_seen','last_seen'].includes(value.key) && ['asc','desc'].includes(value.dir);
+    if (key === 'bounty-board-finding-sort') return value && Object.keys(value).length === 2 && ['', 'focus','title','severity','duplicate_risk','class','status','id','first_seen','last_seen'].includes(value.key) && ['asc','desc'].includes(value.dir);
     if (key === 'bounty-board-engagement-links') {
       return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length <= 1000
         && Object.entries(value).every(([k, v]) => k.length > 0 && k.length <= 300 && typeof v === 'string' && v.length <= 500 && /^https:\/\/[^\s<>"'`\x00-\x1f]+$/.test(v));
@@ -134,7 +134,7 @@
         for (const field of listFields) {
           const value = field === 'lanes' && !Array.isArray(saved?.lanes) && typeof saved?.lane === 'string' ? [saved.lane] : saved?.[field];
           const valid = field === 'window' ? ['1d','7d','30d','all'].includes(value) :
-            field === 'order' ? ['newest','oldest','severity','class'].includes(value) :
+            field === 'order' ? ['newest','oldest','focus','severity','class'].includes(value) :
             ['nav','hideNa'].includes(field) ? typeof value === 'boolean' :
             Array.isArray(value) && value.length <= 100 && value.every(v => typeof v === 'string' && v.length <= 200);
           const storeKey = `list.${name}.${field}`;

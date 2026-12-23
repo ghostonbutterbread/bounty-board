@@ -124,6 +124,13 @@ test('hunt view: set from agents, window, pins, matrix, class panel, URL attempt
     assert.match(await detail.locator('section[aria-labelledby="hunt-sec-runs"]').innerText(), /Bunny[\s\S]*bunny-acme-xss-20261201T000000Z/);
     await shot('hunt-class.png');
 
+    // A class with a finding: its duplicate risk sits beside the severity, with the reason in the title.
+    await cell('acme-demo', 'ssrf').locator('a').click();
+    await detail.locator('.hunt-list .dup-risk').waitFor({timeout: 20000});
+    assert.deepEqual(await detail.locator('.hunt-list .dup-risk').evaluateAll(n => n.map(b => [b.textContent, b.title])), [['Dup low', 'Duplicate risk: Low. New importer']]);
+    await page.goBack();
+    await detail.locator('.hunt-stopping').waitFor({timeout: 20000});
+
     // A URL opens every attempt on it; Back returns to the list.
     await detail.locator('a.hunt-mono', {hasText: 'https://app.example.test/search'}).click();
     await detail.locator('.hunt-attempts').waitFor({timeout: 20000});

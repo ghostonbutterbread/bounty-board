@@ -113,6 +113,8 @@
         const head = el('div', 'search-head');
         head.append(entry.node || highlighted(entry.title, entry.ranges));
         if (entry.severity) { const badge = el('span', 'search-badge', entry.severity); badge.dataset.severity = entry.severity.toLowerCase(); head.append(badge); }
+        // Escaped markup from the shared badge; '' when there is nothing to show.
+        if (entry.finding) head.insertAdjacentHTML('beforeend', window.BoardUI.duplicateRiskBadge(entry.finding, { short: true }));
         body.append(head);
         if (entry.subtitle) body.append(el('div', 'search-sub hint', entry.subtitle));
         if (entry.snippet) { const snippet = el('div', 'search-snippet'); snippet.append(highlighted(entry.snippet, entry.snippetRanges)); body.append(snippet); }

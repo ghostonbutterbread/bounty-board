@@ -17,6 +17,8 @@
 .fbar-pick>.fa-angle-down{color:var(--text-3);font-size:12px;margin-left:2px}
 .fbar-pick:disabled{cursor:not-allowed;opacity:.6}
 .fbar-pick:disabled>.fa-angle-down{display:none}
+/* Why the duplicate risk is what it is, on its own line for touch and keyboard users. */
+.fbar-dup-reason{flex:1 0 100%;margin:0;color:var(--text-2);font-size:var(--text-sm);overflow-wrap:anywhere}
 .fbar-class{font-family:var(--font-mono);text-transform:none}
 .fbar-more{margin-left:calc(-1 * var(--space-2))}
 .finding-bar .na-toggle{margin:0}
@@ -32,7 +34,7 @@
 .report-status-dock .dock-key{color:var(--text-3);font-size:var(--text-xs);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
 .report-status-dock .dock-fid{color:var(--accent-text);font-size:var(--text-xs);font-weight:600;text-decoration:none}
 .report-status-dock .dock-fid:hover{text-decoration:underline}
-.report-status-dock .sev,.report-status-dock .badge{margin:0}
+.report-status-dock .sev,.report-status-dock .badge,.report-status-dock .dup-risk{margin:0}
 /* Toasts share the bottom-right corner; keep them above the dock instead of
    covering the status while a report is open. */
 .report-dock-open .toasts{bottom:calc(var(--term-space-bottom,0px) + var(--space-4) + var(--report-dock-height,34px) + 10px)}

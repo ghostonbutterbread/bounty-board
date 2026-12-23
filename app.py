@@ -22,6 +22,10 @@ FAMILIES = {'web_bounty': {'web', 'api'}, 'binaries': {'apk', 'exe', 'mac'}}
 # Seconds between live-edit stream heartbeats (a 'ping' event); browsers reconnect after three missed ones.
 LIVE_HEARTBEAT = 5
 SEVERITIES = ('EXCEPTIONAL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO', 'UNKNOWN')
+# How likely the finding duplicates a report the program already has. BBH stores
+# exactly these, or '' for "not set" (nobody assessed it, same as absent).
+DUPLICATE_RISKS = ('HIGH', 'MEDIUM', 'LOW', 'UNKNOWN')
+DUPLICATE_RISK_FIELDS = ('duplicate_risk', 'duplicate_risk_reason')
 # Offered status values. Bounty Core lifecycle values (active is its default,
 # pending-review) are offered too; BBH accepts any string, so a write may also
 # use another safe token (STATUS_TOKEN), for example to restore a finding's
@@ -92,7 +96,8 @@ def ledger(lane, warnings, canonical_out=None):
             raise ValueError('unsupported finding shape')
         fields = ('fid', 'type', 'title', 'class_name', 'severity', 'status',
                   'review_tier', 'submission', 'submission_status', 'platform_outcome', 'file',
-                  'severity_rationale', 'report_path', 'evidence_path', 'report_dir', 'current',
+                  'severity_rationale', 'duplicate_risk', 'duplicate_risk_reason',
+                  'report_path', 'evidence_path', 'report_dir', 'current',
                   'first_seen', 'last_seen')
         # Reject unsafe JSON anywhere in this ledger, including fields that are
         # not currently projected, without exposing its contents in a warning.
@@ -608,7 +613,9 @@ def writer_features(writer):
                 'add_finding': ('--from-file',),
                 # Permanent delete of an archived finding (BBH refuses any other status).
                 'delete': ('--delete-finding',),
-                'actor': ('--actor',)}
+                'actor': ('--actor',),
+                # Finding edits accept duplicate_risk and duplicate_risk_reason.
+                'duplicate_risk': ('duplicate_risk',)}
     features = {name for name, options in required.items() if all(o in result.stdout for o in options)}
     try:
         # Probe with --help as the second argument, like every other probe, so
@@ -632,6 +639,17 @@ def writer_features(writer):
     except (OSError, subprocess.SubprocessError):
         pass
     return frozenset(features)
+
+
+def editable_finding_fields(server):
+    """Fields PATCH /api/finding accepts, as advertised in finding_fields.
+
+    A field the writer does not know is never sent to it: one failed write
+    disables the writer."""
+    if not server.writer_enabled:
+        return []
+    return ['severity', 'class_name', 'status', 'severity_rationale',
+            *(DUPLICATE_RISK_FIELDS if 'duplicate_risk' in server.writer_features else ())]
 
 
 def ledger_action_capabilities(server):
@@ -1782,6 +1800,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
             # Repeatable filters: name -> (allowed values, most repeats).
             repeatable = {'program': (None, 100), 'lane': (lanes, len(lanes)),
                           'severity': ({k for k, _ in finding_facets.SEVERITIES}, len(finding_facets.SEVERITIES)),
+                          'duplicate_risk': ({k for k, _ in finding_facets.DUPLICATE_RISKS}, len(finding_facets.DUPLICATE_RISKS)),
                           'class': ({k for k, _ in finding_facets.class_options()}, len(finding_facets.class_options())),
                           'submission': ({k for k, _ in finding_facets.SUBMISSIONS}, len(finding_facets.SUBMISSIONS))}
             try:
@@ -1814,7 +1833,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 order = params.get('order', ['newest'])[0]
                 nav = params.get('nav', ['0'])[0]
                 hide_na = params.get('hide_na', ['0'])[0]
-                if order not in ('newest', 'oldest', 'severity', 'class') or nav not in ('0', '1') or hide_na not in ('0', '1'):
+                if order not in ('newest', 'oldest', 'focus', 'severity', 'class') or nav not in ('0', '1') or hide_na not in ('0', '1'):
                     raise ValueError('invalid order')
             except (ValueError, UnicodeError):
                 return self.reply(400, {'error': 'invalid_recent_reports', 'message': 'Invalid recent report parameters.'})
@@ -1826,7 +1845,8 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                                                            lanes=params.get('lane', []), query=query, order=order,
                                                            include_navigation=nav == '1', na_keys=na_keys, hide_na=hide_na == '1',
                                                            severities=params.get('severity', []), classes=params.get('class', []),
-                                                           submissions=params.get('submission', [])))
+                                                           submissions=params.get('submission', []),
+                                                           duplicate_risks=params.get('duplicate_risk', [])))
             finally:
                 search_slots.release()
 
@@ -1919,9 +1939,11 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                         result['root_identity'] = hashlib.sha256(os.fsencode(str(canonical))).hexdigest() if canonical.is_dir() else None
                 except (OSError, RuntimeError):
                     result['root_identity'] = None
+                finding_fields = editable_finding_fields(self.server)
                 result['capabilities'] = {'finding_metadata': self.server.writer_enabled,
-                                          'finding_fields': ['severity', 'class_name', 'status', 'severity_rationale'] if self.server.writer_enabled else [],
-                                          'finding_options': {'severity': SEVERITIES, 'status': STATUSES} if self.server.writer_enabled else {},
+                                          'finding_fields': finding_fields,
+                                          'finding_options': {k: v for k, v in (('severity', SEVERITIES), ('status', STATUSES),
+                                                                                ('duplicate_risk', DUPLICATE_RISKS)) if k in finding_fields},
                                           'finding_metadata_warning': METADATA_WRITE_WARNING,
                                           'ledger_actions': ledger_action_capabilities(self.server),
                                           'report_edit': False,
@@ -2255,10 +2277,11 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 if (not isinstance(family, str) or family not in FAMILIES or not isinstance(lane, str) or lane not in FAMILIES[family] or
                     not isinstance(program, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', program) or
                     not isinstance(fid, str) or not re.fullmatch(r'[A-Za-z][0-9]{2,}', fid) or
-                    not isinstance(patch, dict) or not patch or set(patch) - {'severity', 'class_name', 'status', 'severity_rationale'} or
+                    not isinstance(patch, dict) or not patch or set(patch) - set(editable_finding_fields(self.server)) or
                     any(not isinstance(v, str) or len(v) > 4000 for v in patch.values())):
                     raise ValueError('invalid fields')
                 if ('severity' in patch and patch['severity'] not in SEVERITIES or
+                    'duplicate_risk' in patch and patch['duplicate_risk'] not in (*DUPLICATE_RISKS, '') or
                     'status' in patch and not re.fullmatch(STATUS_TOKEN, patch['status']) or
                     'class_name' in patch and not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,99}', patch['class_name'])):
                     raise ValueError('invalid value')
@@ -2281,7 +2304,11 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     self.server.writer_enabled = False
                     return self.reply(502, {'error': 'writer_failed', 'message': 'Update may be incomplete; refresh before retrying.'})
                 updated = [f for f in ledger(lane_path, []) or [] if f.get('fid') == fid]
-                if (len(updated) != 1 or any(updated[0].get(k) != v for k, v in patch.items()) or
+                # A cleared duplicate risk may read back as '' or as absent: both are "not set".
+                def recorded(key):
+                    value = updated[0].get(key)
+                    return '' if value is None and key in DUPLICATE_RISK_FIELDS else value
+                if (len(updated) != 1 or any(recorded(k) != v for k, v in patch.items()) or
                     ('status' in patch and isinstance(updated[0].get('current'), dict) and
                      updated[0]['current'].get('status') != patch['status'])):
                     self.server.writer_enabled = False
