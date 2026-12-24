@@ -326,6 +326,7 @@ test('The dashboard report list follows the program select, in both orders and i
   await page.waitForTimeout(1800);
   assert.deepEqual(await programs(),['web_bounty/lantern'],'the late answer is dropped');
   assert.match(await host.locator('.panel-head .hint').innerText(),/^Newest first in web_bounty\/lantern/);
+  assert.equal(await host.getByRole('link',{name:'View all'}).getAttribute('href'),'#/recent?within=all&program=web_bounty%2Flantern&order=newest','older reports included');
   await host.locator('[data-recent-panel-order="focus"]').click();
   await until(async()=>/^Open findings in web_bounty\/lantern/.test(await host.locator('.panel-head .hint').innerText()) && (await programs()).length===1,'focus order keeps the program');
   assert.deepEqual(await programs(),['web_bounty/lantern']);

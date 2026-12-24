@@ -616,7 +616,8 @@
   function panelHtml() {
     const d = panel.data, focus = panel.order === 'focus';
     const where = panel.program ? `in ${panel.program}` : 'across all programs';
-    const all = new URLSearchParams(focus ? {within: 'all'} : {within: DEFAULT_WINDOW});
+    // One program's latest reports can all be older than the default window.
+    const all = new URLSearchParams({within: focus || panel.program ? 'all' : DEFAULT_WINDOW});
     if (panel.program) all.append('program', panel.program);
     all.append('order', focus ? 'focus' : 'newest');
     const row = item => dashRow(item, d);
