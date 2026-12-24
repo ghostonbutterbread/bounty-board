@@ -143,7 +143,7 @@ test('missing data and network errors do not look like empty success', async () 
   const data=structuredClone(fixture);delete data.programs[0].lanes[0].coverage;delete data.programs[0].lanes[0].findings;
   await page.route('**/api/data',route=>route.fulfill({json:data}));
   await page.getByRole('button',{name:'Refresh'}).click();
-  await page.getByText('Finding records',{exact:true}).waitFor();
+  await page.getByText('findings',{exact:true}).waitFor();
   assert.ok(await page.getByText('Unknown').count());
   await page.getByRole('link',{name:'Programs',exact:true}).click();
   await page.getByRole('link',{name:'Coverage',exact:true}).click();
@@ -202,7 +202,7 @@ test('missing lane collections do not count unknown findings as zero', async () 
   const page=await browser.newPage();
   await page.route('**/api/data',route=>route.fulfill({json:{programs:[{id:'p',name:'Unavailable lanes'}],warnings:[]}}));
   await page.goto(base);
-  const record=page.locator('.stat').filter({hasText:'Finding records'});
+  const record=page.locator('.stat').filter({hasText:'findings'});
   assert.match(await record.innerText(),/Unknown/);
   await page.close();
 });
@@ -274,7 +274,7 @@ test('dashboard does not present incomplete discovery or partial reports as tota
   const page=await browser.newPage();const data=structuredClone(fixture);
   data.warnings=['discovery_incomplete'];data.programs[0].lanes[0].warnings=['reports_unavailable_or_invalid'];
   await page.route('**/api/data',route=>route.fulfill({json:data}));await page.goto(base);
-  for(const label of ['Programs loaded','Lanes loaded','Finding records','Report records']) {
+  for(const label of ['programs','lanes','findings','reports']) {
     assert.match(await page.locator('.stat').filter({hasText:label}).innerText(),/Unknown|partial/i,label);
   }
   await page.unroute('**/api/data');
@@ -284,13 +284,13 @@ test('dashboard does not present incomplete discovery or partial reports as tota
   const availability=page.getByRole('region',{name:'Data availability'});
   await availability.locator('summary').click();
   await availability.getByText(/Reports inaccessible or invalid/).waitFor();
-  assert.match(await page.locator('.stat').filter({hasText:'Report records'}).innerText(),/Unknown/i);
-  assert.match(await page.locator('.stat').filter({hasText:'Finding records'}).innerText(),/1/);
+  assert.match(await page.locator('.stat').filter({hasText:'reports'}).innerText(),/Unknown/i);
+  assert.match(await page.locator('.stat').filter({hasText:'findings'}).innerText(),/1/);
   await page.unroute('**/api/data');
   await page.route('**/api/data',route=>route.fulfill({json:{programs:[],warnings:['root_unavailable']}}));
   await page.getByRole('button',{name:'Refresh'}).click();
   await page.getByRole('alert').getByText(/root unavailable/i).waitFor();
-  assert.match(await page.locator('.stat').filter({hasText:'Programs loaded'}).innerText(),/Unknown/i);
+  assert.match(await page.locator('.stat').filter({hasText:'programs'}).innerText(),/Unknown/i);
   assert.doesNotMatch(await page.locator('#app').innerText(),/No programs returned/);
   await page.close();
 });

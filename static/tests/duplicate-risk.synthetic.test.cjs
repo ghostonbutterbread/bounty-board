@@ -57,6 +57,7 @@ test('the badge sits beside the severity everywhere, says what it is, and stays 
   await page.locator('#dashboard-recent-host li').first().waitFor();
   const dash=await page.locator('#dashboard-recent-host li').evaluateAll(rows=>Object.fromEntries(rows.map(r=>[r.querySelector('[data-fid]')?.dataset.fid ?? r.dataset.path,r.querySelector('.dup-risk')?.textContent ?? null])));
   assert.deepEqual([dash.F001,dash.F002,dash.F003,dash.F004,dash.F006],['Dup low',null,'Dup high','Dup unknown','Dup not set']);
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('[data-breakdown="class:ssti"]').click();
   const unknown=page.locator('li[data-finding-id="L012"] .dup-risk');
   assert.equal(await text(unknown),'Dup unknown','a value the Board does not know is never shown as a level');
@@ -72,10 +73,10 @@ test('the badge sits beside the severity everywhere, says what it is, and stays 
   assert.equal(await text(row(page,'F006').locator('td.dup')),'Dup risk: not set');
   assert.equal(await text(row(page,'F002').locator('td.dup')),'','submitted with no value: nothing');
   assert.equal(await page.locator('td.dup img').count(),0);
-  // LOW is the good one; the outline and square corners set it apart from the severity pill.
+  // LOW is the good one. Only the icon wears the colour; the word stays in text colour, so severity is the one loud pill.
   const look=await page.evaluate(()=>{const css=q=>getComputedStyle(document.querySelector(q)),token=n=>{const s=document.createElement('i');s.style.color=`var(${n})`;document.body.append(s);const c=getComputedStyle(s).color;s.remove();return c;};
-    return {low:css('.dup-risk[data-dup=low]').color===token('--success'),high:css('.dup-risk[data-dup=high]').color===token('--danger'),radius:css('.dup-risk[data-dup=low]').borderRadius!==css('.sev').borderRadius,icon:!!document.querySelector('.dup-risk[data-dup=low] .fa-clone')};});
-  assert.deepEqual(look,{low:true,high:true,radius:true,icon:true});
+    return {low:css('.dup-risk[data-dup=low] .fa-clone').color===token('--success'),high:css('.dup-risk[data-dup=high] .fa-clone').color===token('--danger'),quiet:css('.dup-risk[data-dup=high]').color!==token('--danger'),radius:css('.dup-risk[data-dup=low]').borderRadius!==css('.sev').borderRadius,icon:!!document.querySelector('.dup-risk[data-dup=low] .fa-clone')};});
+  assert.deepEqual(look,{low:true,high:true,quiet:true,radius:true,icon:true});
   // Report page: finding bar with the reason as text, status dock, lane list.
   await report(page,url,REPORT);
   assert.equal(await text(page.locator('[data-fbar="dup"]')),'Dup risk: Low');
@@ -195,6 +196,7 @@ test('a writer without support: the value still shows, nothing offers to change 
 test('phone width: rows keep their badges inside the row without overlaps',{timeout:120000},()=>withBoard('writer',async({page,url})=>{
   await page.goto(url);
   await page.locator('#dashboard-recent-host li').first().waitFor();
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('[data-breakdown="class:xss"]').click();
   await page.locator('.drill li.frow').first().waitFor();
   const clashes=await page.evaluate(()=>{const out=[];

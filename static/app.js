@@ -5,7 +5,7 @@
   const state = {showArchived:window.BoardPreferences?.get('bounty-board-show-archived')==='true', showUnconfirmed:window.BoardPreferences?.get('bounty-board-show-unconfirmed')==='true', data:null, view:'dashboard', dashboardProgram:'', section:'findings', program:'', lane:'', filters:{severity:[],duplicate_risk:[],class:[],status:[],submission:[],query:''}, report:'', drafts:new Map(), loading:true, error:'', metadataPending:false, metadataErrors:[], metadataDrafts:new Map(), rationaleDrafts:new Map(),
     // Presentation state (UI redesign): persisted sort, dashboard work filter,
     // expanded breakdown row, program search, how the program was chosen.
-    sort:[], programSort:[], reportSort:[], dashWork:'all', dashExpanded:'', scopedExpanded:{}, programQuery:'', programOrigin:'default', highlight:''};
+    sort:[], programSort:[], reportSort:[], dashWork:'all', dashQuery:'', dashUnfolded:new Set(), programActivity:null, dashExpanded:'', scopedExpanded:{}, programQuery:'', programOrigin:'default', highlight:''};
   const sections = [['findings','Findings'],['coverage','Coverage'],['reports','Reports'],['map','MapStore'],['gadgets','Gadgets'],['scope','Scope']];
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const metadataFailure = error => error.code==='finding_changed' ? 'Conflict: finding changed.' : error.code==='root_changed' ? 'Conflict: source root changed.' : error.code==='finding_not_found' ? 'Finding is no longer available.' : 'Update failed or was not verified.';
@@ -41,7 +41,7 @@
   // {report} opens Reports on it. Returns false for an unknown target.
   function moduleNavigate(target={}) {
     if(!target || typeof target!=='object' || !state.data)return false;
-    if(target.view==='dashboard'){navigate({view:'dashboard'});return true;}
+    if(target.view==='dashboard'){navigate({view:'dashboard',dashQuery:String(target.query ?? '')});return true;}
     const wanted=target.program==null ? state.program : String(target.program);
     const program=programs().find(p=>String(p.id)===wanted);if(!program)return false;
     const lanes=list(program.lanes)||[];
@@ -62,7 +62,8 @@
   // exactly what routeFor() produces for that view; a finding adds
   // /findings/<id>, which parseRoute() turns into the row highlight.
   function hrefFor(target={}) {
-    if(!target || typeof target!=='object' || target.view==='dashboard')return '#/dashboard';
+    if(!target || typeof target!=='object')return '#/dashboard';
+    if(target.view==='dashboard')return dashboardRoute(target.query);
     if(target.view==='recent')return recentRoute(target.query);
     if(target.view==='submissions')return submissionsRoute(target.query);
     if(target.view==='recon')return reconRoute(target.query);
@@ -366,6 +367,7 @@
   document.addEventListener('mouseover',event=>{const t=event.target.closest?.('[data-tip],.truncate');if(t)showTip(t);});
   document.addEventListener('mouseout',event=>{if(event.target.closest?.('[data-tip],.truncate'))hideTip();});
   document.addEventListener('focusin',event=>{const t=event.target.closest?.('[data-tip]');if(t)showTip(t);else hideTip();});
+  document.addEventListener('focusout',event=>{if(tipFor && event.target===tipFor)hideTip();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')hideTip();});
   // Focusing something off screen scrolls to it: that scroll must not cancel its own tooltip.
   document.addEventListener('scroll',()=>{if(tipEl || tipFor!==document.activeElement)hideTip();},true);
@@ -541,7 +543,7 @@
   const SEVERITY_COLUMN={label:'Severity',asc:'high first',desc:'low first',inverted:true}, DUP_COLUMN={label:'Dup risk',name:'duplicate risk',asc:'low first',desc:'high first'};
   const AZ={asc:'A to Z',desc:'Z to A'}, DATES={first:'desc',desc:'newest first',asc:'oldest first',solo:true}, COUNTS={first:'desc',desc:'most first',asc:'fewest first'};
   const FINDING_SORT={title:{label:'Finding',name:'title',solo:true,...AZ},severity:SEVERITY_COLUMN,duplicate_risk:DUP_COLUMN,class:{label:'Class',...AZ},status:{label:'Status',...AZ},first_seen:{label:'First seen',...DATES},last_seen:{label:'Last seen',...DATES},id:{label:'ID',name:'ID',solo:true,...AZ},focus:{label:'Focus',solo:true,asc:'work on first',desc:'work on first'}};
-  const PROGRAM_SORT={program:{label:'Program',solo:true,...AZ},lanes:{label:'Lanes',...COUNTS},findings:{label:'Findings',...COUNTS},not_submitted:{label:'Not submitted',...COUNTS},severity:{...SEVERITY_COLUMN,label:'Highest severity'}};
+  const PROGRAM_SORT={program:{label:'Program',solo:true,...AZ},lanes:{label:'Lanes',...COUNTS},findings:{label:'Findings',...COUNTS},not_submitted:{label:'Not submitted',...COUNTS},severity:{...SEVERITY_COLUMN,label:'Highest severity'},worked:{label:'Last worked',...DATES}};
   const REPORT_SORT={modified:{label:'Modified',...DATES},severity:SEVERITY_COLUMN,duplicate_risk:DUP_COLUMN,submission:{label:'Submission',asc:'not submitted first',desc:'closed first'},title:{label:'Name',solo:true,...AZ}};
   function readSorts() {
     state.sort=BoardSort.load(readStore('bounty-board-finding-sort',null),FINDING_SORT);
@@ -550,7 +552,7 @@
   }
   readSorts();
   state.dashWork=readStore('bounty-board-dashboard-work','all')==='open' ? 'open' : 'all';
-  state.classGroupBy=readStore('bounty-board-class-group','class')==='category' ? 'category' : 'class';
+  state.classGroupBy=readStore('bounty-board-class-group','category')==='class' ? 'class' : 'category';
   state.reportHideNa=readStore('bounty-board-report-list-hide-na',true)!==false;
   // Last-used program: recorded on explicit selection, offered on load.
   const recentPrograms = () => (readStore('bounty-board-recent-programs',[])||[]).filter(r=>r && typeof r.program==='string').slice(0,5);
@@ -575,7 +577,7 @@
     state.showUnconfirmed=window.BoardPreferences.get('bounty-board-show-unconfirmed')==='true';
     readSorts();
     state.dashWork=readStore('bounty-board-dashboard-work','all')==='open'?'open':'all';
-    state.classGroupBy=readStore('bounty-board-class-group','class')==='category'?'category':'class';
+    state.classGroupBy=readStore('bounty-board-class-group','category')==='class'?'class':'category';
     state.reportHideNa=readStore('bounty-board-report-list-hide-na',true)!==false;
     if(state.data) {
       renderRecent();
@@ -890,7 +892,7 @@
     const globalItems=globals.filter(w=>w!=='discovery_incomplete').map(w=>`<li>${esc(globalText(w))}</li>`).join('');
     const counts=[['Missing',categories.missing],['Inaccessible or invalid',categories.invalid],['Other warnings',categories.other]].filter(([,set])=>set.size).map(([label,set])=>`${label}: ${set.size} ${set.size===1?'lane':'lanes'}`).join(' · ');
     const unscanned=ps.some(p=>(list(p.lanes)||[]).some(l=>l.unscanned || l.reports_unscanned));
-    return `<section class="panel panel-pad availability ${affected.size || unscanned || discoveryIncomplete() ? 'warn' : 'ok'}" aria-label="Data availability"><h2>${icon(affected.size || discoveryIncomplete() ? 'exclamation-triangle' : unscanned ? 'clock-o' : 'check-circle')}Data availability</h2><p>${affected.size ? `${affected.size} ${affected.size===1?'lane has':'lanes have'} reported availability warnings. ${counts}.` : unscanned ? 'Some sources have not been scanned; warnings are unknown.' : 'No lane warnings reported for this selection.'}${unscanned && affected.size?' Some sources have not been scanned.':''}${discoveryIncomplete()?' Discovery is incomplete; counts may be partial.':''}${globalItems?' Other global warnings are available in details.':''}</p>${items || globalItems?`<details><summary>View availability details</summary><div class="availability-details" tabindex="0" aria-label="Availability warning details"><ul>${globalItems}${items}</ul></div></details>`:''}</section>`;
+    return `<section class="availability ${affected.size || unscanned || discoveryIncomplete() ? 'warn' : 'ok'}" aria-label="Data availability"><h2 class="sr-only">Data availability</h2><p>${icon(affected.size || discoveryIncomplete() ? 'exclamation-triangle' : unscanned ? 'clock-o' : 'check-circle')} ${affected.size ? `${affected.size} ${affected.size===1?'lane has':'lanes have'} reported availability warnings. ${counts}.` : unscanned ? 'Some sources have not been scanned; warnings are unknown.' : 'No lane warnings reported for this selection.'}${unscanned && affected.size?' Some sources have not been scanned.':''}${discoveryIncomplete()?' Discovery is incomplete; counts may be partial.':''}${globalItems?' Other global warnings are available in details.':''}</p>${items || globalItems?`<details><summary>Details</summary><div class="availability-details" tabindex="0" aria-label="Availability warning details"><ul>${globalItems}${items}</ul></div></details>`:''}</section>`;
   }
   function selectors() {
     const ps=programs(), lanes=list(currentProgram()?.lanes)||[];
@@ -1053,54 +1055,147 @@
     const sorted=[...byProgram.values()].sort((a,b)=>programLabel(a.p).localeCompare(programLabel(b.p)) || String(a.l.name).localeCompare(String(b.l.name)));
     // Bulk reclassify (ledger actions) for one raw class, from its expanded row.
     const review=kind==='class' && group.key!=='none' && classWritable() && window.BoardLedgerActions?.openClassReview ? `<div class="drill-actions"><span class="hint">${group.items.length} ${group.items.length===1?'finding':'findings'} with class <code>${esc(group.key)}</code></span><button type="button" class="button sm" data-class-review="${esc(group.key)}" aria-label="Review and reclassify ${esc(group.key)} findings">${icon('pencil')}<span>Reclassify</span></button></div>` : '';
-    return `<div class="drill" id="drill-${esc(kind)}-${esc(group.key.replace(/[^a-z0-9_-]/gi,'_'))}">${review}${sorted.map(({p,l,items})=>`<div class="drill-group"><h4>${icon('folder-o')}<span>${esc(programLabel(p))} / ${esc(l.name)}</span><span class="count">${items.length}</span></h4><ul>${items.sort((a,b)=>sevRank(a.f.severity)-sevRank(b.f.severity) || findingTie(a.f,b.f)).map(({f})=>{
+    return `<div class="drill" id="drill-${esc(kind)}-${esc(group.key.replace(/[^a-z0-9_-]/gi,'_'))}">${review}${sorted.map(({p,l,items})=>`<div class="drill-group"><h4>${icon('folder-o')}<span>${esc(programLabel(p))} / ${esc(l.name)}</span><span class="count">${items.length}</span></h4><ul>${items.sort((a,b)=>sevRank(a.f.severity)-sevRank(b.f.severity) || findingTie(a.f,b.f)).map(entry=>findingRow(entry,{showClass:kind!=='class'})).join('')}</ul></div>`).join('')}</div>`;
+  }
+  // where: name the program and lane in the row, for lists that are not grouped by them.
+  function findingRow({p,l,f},{showClass=true,where=false}={}) {
       const report=reportIdFor(l,f);
       const target=`data-program="${esc(p.id)}" data-lane="${esc(l.name)}"`;
       // finding-actions hooks: row identity for selection/context menu; severity, duplicate risk and submission pickers.
       // Row layout (feat/board-recent-actions), same rhythm as the Recent panel: title over a muted
       // subline (ID, status, class, report markers) on the left, then one aligned cluster on the
       // right: severity, duplicate risk and submission pills together (.frow-pills), report/evidence icon links (.row-links).
-      const sub=[`<span class="id">${esc(f.id??'')}</span>`, f.status!=null && f.status!=='' && !isArchived(f) ? `<span>${esc(f.status)}</span>` : '', isArchived(f)?'<span class="badge outline">archive</span>':'', kind!=='class' && f.class?`<span class="frow-class">${esc(f.class)}</span>`:''].filter(Boolean).join('');
+      const sub=[where ? `<span class="frow-where">${esc(programLabel(p))} / ${esc(l.name)}</span>` : '', `<span class="id">${esc(f.id??'')}</span>`, f.status!=null && f.status!=='' && !isArchived(f) ? `<span>${esc(f.status)}</span>` : '', isArchived(f)?'<span class="badge outline">archive</span>':'', showClass && f.class?`<span class="frow-class">${esc(f.class)}</span>`:''].filter(Boolean).join('');
       const reportNa=report && (l.reports||[]).some(r=>String(r.id)===String(report) && r.na===true);
       return `<li data-finding-row class="frow" data-finding-id="${esc(f.id??'')}" data-program="${esc(p.id)}" data-lane="${esc(l.name)}" data-sev="${sevKey(f.severity)}"><span class="frow-main"><a class="link-button frow-title truncate" href="${esc(hrefFor({program:p.id,lane:l.name,section:'findings',finding:f.id??undefined}))}" data-goto-finding="${esc(f.id??'')}" ${target}>${esc(f.title||'Untitled finding')}</a><span class="meta frow-sub">${sub}</span></span><span class="frow-pills"><span class="frow-sev">${pickButton('sev',`Severity ${f.severity==null||f.severity===''?'not recorded':f.severity}. Change severity`,sevBadge(f.severity))}</span><span class="frow-dup">${duplicateRiskPick(f,{short:true})}</span><span class="frow-subm">${window.BoardFindingActions?pickButton('submission',`Submission: ${submissionLabel(f)}. Change submission`,submissionBadge(f)):submissionBadge(f)}</span></span><span class="row-links">${report?`<a class="row-icon report-icon${reportNa?' is-na-link':''}" href="${esc(hrefFor({program:p.id,lane:l.name,section:'reports',report}))}" data-goto-report="${esc(report)}" ${target} aria-label="Report${reportNa?' (marked N/A)':''}: ${esc(report)}" data-tip="${reportNa?'Report (marked N/A on the Board)':'Open report'}: ${esc(report)}">${icon('file-text-o')}</a>`:''}${evidenceIcon(p,l,f,target)}</span></li>`;
-    }).join('')}</ul></div>`).join('')}</div>`;
   }
   // scope: '' for the dashboard (state.dashExpanded), or a key such as
   // 'recon:<program>|<lane>' for a scoped copy elsewhere (state.scopedExpanded).
   // Row ids (data-breakdown) keep one format, so finding-actions drops work everywhere.
-  function breakdown(kind, groups, total, scope='') {
+  // limit: rows shown before "Show all"; an open row always shows.
+  function breakdown(kind, groups, total, scope='', limit=Infinity) {
     const max=Math.max(1,...groups.map(g=>g.items.length));
     const expanded=scope ? (state.scopedExpanded[scope]||'') : state.dashExpanded;
-    return `<div class="breakdown">${groups.map(group=>{
+    const fold=`breakdown:${kind}`, folds=groups.length>limit+2, visible=folds && !state.dashUnfolded.has(fold) ? groups.filter((g,i)=>i<limit || expanded===`${kind}:${g.key}`) : groups;
+    return `<div class="breakdown">${visible.map(group=>{
       const id=`${kind}:${group.key}`, open=expanded===id;
       const label=kind==='sev' ? `<span class="sev" data-sev="${group.sev}">${esc(group.label)}</span>` : esc(group.label);
       const hook=kind==='class' && group.key!=='none' ? ` data-class-name="${esc(group.key)}"` : kind==='cat' ? ` data-category-row="${esc(group.key)}"` : '';
       return `<button type="button" class="breakdown-row"${hook} data-breakdown="${esc(id)}" aria-expanded="${open}" title="Show matching findings by program"><i class="fa fa-angle-right" aria-hidden="true"></i><span class="label">${label}</span><span class="bar${kind==='sev'?' sev-bar':''}" ${kind==='sev'?`data-sev="${group.sev}"`:''} aria-hidden="true"><i style="width:${group.items.length/max*100}%"></i></span><strong>${group.items.length}</strong></button>${open?drill(kind,group):''}`;
-    }).join('')}</div>`;
+    }).join('')}</div>${folds?foldButton(fold,groups.length-limit,`Show all ${groups.length}`):''}`;
+  }
+  // Folded rows stay counted on the button. The choice lasts until the page is reloaded.
+  const foldButton = (key,hidden,more) => {const open=state.dashUnfolded.has(key);return `<button type="button" class="fold-button" data-dash-fold="${esc(key)}" aria-expanded="${open}">${icon(open ? 'angle-up' : 'angle-down')}<span>${open ? 'Show fewer' : esc(more)}</span>${open ? '' : `<span class="count">+${hidden}</span>`}</button>`;};
+  // Longer explanations sit behind an "i": hover, focus or read it with a screen reader.
+  const infoTip = text => `<span class="info-tip" tabindex="0" role="note" aria-label="${esc(text)}" data-tip="${esc(text)}">${icon('info-circle')}</span>`;
+  // ---- What needs you (#/dashboard?<pick>) ----
+  // The headline numbers and the severity by duplicate risk grid count open findings (not
+  // submitted, not archived). Each number links to a pick, and a pick lists exactly the
+  // findings the number counted. Keys: sev and dup (comma lists), report=none (confirmed
+  // findings with no linked report), only=confirmed.
+  const PICK_SEVERITIES=['exceptional','critical','high','medium','low','info','unknown'], TOP_SEVERITIES=['exceptional','critical','high'];
+  const PICK_DUPS=[['low','Low'],['medium','Medium'],['high','High'],['not_set','Not set'],['unknown','No data']];
+  const DUP_WORDS={low:'low dup risk',medium:'medium dup risk',high:'high dup risk',not_set:'dup risk not set',unknown:'dup risk checked, no data'};
+  const pickSeverity = finding => {
+    let key=sevKey(finding?.severity);
+    if(key==='unknown' && taxonomy())key=sevKey(taxonomy().normalizeSeverity(finding?.severity).value);
+    return key==='na' ? 'unknown' : key;
+  };
+  const severityWord = key => key==='unknown' ? 'Not rated' : SEVERITY_LABELS[key];
+  const isConfirmed = finding => FG.ledgerGroup(finding)==='confirmed';
+  const openEntries = ps => findingEntries(ps).filter(e=>!isArchived(e.f) && isNotSubmitted(e.f));
+  const isTop = entry => TOP_SEVERITIES.includes(pickSeverity(entry.f));
+  function parsePick(query) {
+    const q=new URLSearchParams(String(query||'')), picks=(key,allowed)=>allowed.filter(v=>(q.get(key)||'').split(',').includes(v));
+    const pick={sev:picks('sev',PICK_SEVERITIES),dup:FB ? picks('dup',PICK_DUPS.map(([k])=>k)) : [],report:q.get('report')==='none',only:q.get('only')==='confirmed'};
+    return pick.sev.length || pick.dup.length || pick.report ? pick : null;
+  }
+  function pickQuery({sev=[],dup=[],report=false,only=false}) {
+    return [report ? 'report=none' : '', sev.length ? `sev=${sev.join(',')}` : '', dup.length ? `dup=${dup.join(',')}` : '', only ? 'only=confirmed' : ''].filter(Boolean).join('&');
+  }
+  const pickEntries = (ps,pick) => pick.report ? reportGroups(findingEntries(ps)).find(g=>g.key==='none')?.items || []
+    : openEntries(ps).filter(e=>(!pick.sev.length || pick.sev.includes(pickSeverity(e.f))) && (!pick.dup.length || pick.dup.includes(dupKey(e.f))));
+  function pickTitle(pick) {
+    if(pick.report)return 'Confirmed, no report';
+    const top=TOP_SEVERITIES.every(k=>pick.sev.includes(k)) && pick.sev.length===TOP_SEVERITIES.length;
+    const severity=top ? 'Critical and high' : pick.sev.map(severityWord).join(', '), dup=pick.dup.map(k=>DUP_WORDS[k]).join(', ');
+    return severity && dup ? `${severity}, ${dup}` : severity || dup.charAt(0).toUpperCase()+dup.slice(1);
+  }
+  const PICK_ROWS=25;
+  // Some lanes are not read yet, or discovery is incomplete: a count or list can still grow.
+  const stillLoading = ps => ps.some(p=>(list(p.lanes)||[]).some(l=>l.unscanned)) || discoveryIncomplete();
+  function pickPanel(ps,pick) {
+    const more=stillLoading(ps);
+    const all=pickEntries(ps,pick), confirmed=all.filter(e=>isConfirmed(e.f)), shown=pick.only ? confirmed : all;
+    // Same order as "Work on first": severity, then the lowest duplicate risk, then newest.
+    const sorted=[...shown].sort((a,b)=>findingTie(a.f,b.f)), fold='pick', folds=sorted.length>PICK_ROWS+2;
+    const items=folds && !state.dashUnfolded.has(fold) ? sorted.slice(0,PICK_ROWS) : sorted, heading=pickTitle(pick);
+    const link=(only,label,count)=>`<a href="${esc(dashboardRoute(pickQuery({...pick,only})))}"${pick.only===only ? ' aria-current="true"' : ''}>${label} <span class="count">${count}</span></a>`;
+    return `<section class="panel pick-panel" aria-label="${esc(heading)}" data-pick-panel><div class="panel-head"><div><h2 tabindex="-1">${esc(heading)}</h2><p class="hint">${pick.report ? 'The ledger links no report file, so these are not in Recent or Submissions.' : 'Not submitted yet. Highest severity first, then lowest dup risk.'}${more ? ' Some lanes are not loaded yet, so there may be more.' : ''}</p></div><div class="recent-dash-actions">${pick.report ? '' : `<span class="segmented" role="group" aria-label="Which findings">${link(false,'All',all.length)}${link(true,'Confirmed',confirmed.length)}</span>`}<a class="button sm" href="#/dashboard" aria-label="Close this list">${icon('times')}<span>Close</span></a></div></div>${items.length ? `<div class="drill pick-list"><div class="drill-group"><ul>${items.map(entry=>findingRow(entry,{where:true})).join('')}</ul></div>${folds ? foldButton(fold,sorted.length-PICK_ROWS,`Show all ${sorted.length}`) : ''}</div>` : `<div class="state">${pick.only && all.length ? `None of these ${all.length} is confirmed yet.` : more ? 'Nothing here so far.' : 'Nothing here now.'}</div>`}</section>`;
+  }
+  // Counts only cover lanes whose findings (or report index) loaded; until any has, a number is a dash.
+  function needs(ps, pick) {
+    const lanes=ps.flatMap(p=>list(p.lanes)||[]), loaded=lanes.some(l=>Array.isArray(l.findings)), more=stillLoading(ps);
+    const top=openEntries(ps).filter(isTop), risk=key=>top.filter(e=>dupKey(e.f)===key).length, confirmed=top.filter(e=>isConfirmed(e.f)).length;
+    const indexed=lanes.some(l=>Array.isArray(l.reports) && !reportsIncomplete(l)), debt=pickEntries(ps,{report:true}).length;
+    const current=pick ? pickQuery({...pick,only:false}) : '';
+    const tile=(query,value,known,label,note,tone='')=>{const on=current===query;return `<a class="need${on ? ' is-on' : ''}${known && value===0 ? ' is-zero' : ''}"${tone ? ` data-tone="${tone}"` : ''} href="${esc(on ? '#/dashboard' : dashboardRoute(query))}"${on ? ' aria-current="true"' : ''} data-need="${esc(query)}"><strong>${known ? value : '–'}</strong><span class="need-label">${label}</span><span class="need-note">${known ? note+(more ? ', so far' : '') : 'Not loaded yet'}</span></a>`;};
+    return `<nav class="needs" aria-label="What needs you">${tile(pickQuery({sev:TOP_SEVERITIES}),top.length,loaded,'Open critical and high',`${confirmed} confirmed`,'top')}${FB ? tile(pickQuery({sev:TOP_SEVERITIES,dup:['low']}),risk('low'),loaded,'With low dup risk','of those critical and high','good')+tile(pickQuery({sev:TOP_SEVERITIES,dup:['not_set']}),risk('not_set'),loaded,'Dup risk not set','of those critical and high') : ''}${tile(pickQuery({report:true}),debt,indexed,'Confirmed, no report','not in Recent or Submissions')}</nav>`;
+  }
+  // One hue, darker for more findings; the number is always in the cell.
+  function severityDupGrid(ps, pick) {
+    const head=`<div class="blockhead"><h2>Severity and dup risk</h2>${infoTip('Open findings: not submitted, not archived. Select a number to list those findings.')}</div>`;
+    if(!FB)return `<section class="panel panel-pad grid-panel" aria-label="Severity and dup risk">${head}<div class="state">Dup risk is unavailable: a part of the Board did not load. Reload the page.</div></section>`;
+    const open=openEntries(ps), counts=new Map(), add=key=>counts.set(key,(counts.get(key)||0)+1);
+    for(const {f} of open){const sev=pickSeverity(f), dup=dupKey(f);add(`${sev}|${dup}`);add(`${sev}|`);add(`|${dup}`);}
+    const n=(sev,dup)=>counts.get(`${sev}|${dup}`)||0, sevs=PICK_SEVERITIES.filter(k=>n(k,'')), dups=PICK_DUPS.filter(([k])=>k!=='unknown' || n('',k));
+    const max=Math.max(1,...sevs.flatMap(s=>dups.map(([d])=>n(s,d)))), current=pick ? pickQuery({...pick,only:false}) : '';
+    const cell=(sev,dup,total=false)=>{
+      const count=n(sev,dup), query=pickQuery({sev:sev ? [sev] : [],dup:dup ? [dup] : []}), on=!!query && current===query;
+      const text=pickTitle({sev:sev ? [sev] : [],dup:dup ? [dup] : []});
+      const body=!count ? '<span class="grid-zero" aria-label="none">·</span>' : `<a href="${esc(on ? '#/dashboard' : dashboardRoute(query))}"${on ? ' aria-current="true"' : ''} aria-label="${esc(`${text}: ${count} open`)}" data-tip="${esc(`${text}: ${count} open ${count===1 ? 'finding' : 'findings'}`)}" data-grid-cell="${esc(`${sev}|${dup}`)}">${count}</a>`;
+      return `<td class="${total ? 'grid-total' : 'grid-cell'}${on ? ' is-on' : ''}"${count && !total ? ` style="--heat:${Math.round(10+38*Math.sqrt(count/max))}%"` : ''}>${body}</td>`;
+    };
+    return `<section class="panel panel-pad grid-panel" aria-label="Severity and dup risk">${head}${sevs.length ? `<table class="sev-dup-grid"><thead><tr><th scope="col"><span class="sr-only">Severity</span></th>${dups.map(([,label])=>`<th scope="col">${label}</th>`).join('')}<th scope="col" class="grid-total">All</th></tr></thead><tbody>${sevs.map(sev=>`<tr><th scope="row"><span class="sev" data-sev="${sev}">${severityWord(sev)}</span></th>${dups.map(([dup])=>cell(sev,dup)).join('')}${cell(sev,'',true)}</tr>`).join('')}</tbody><tfoot><tr><th scope="row">All</th>${dups.map(([dup])=>cell('',dup,true)).join('')}<td class="grid-total">${open.length}</td></tr></tfoot></table>` : '<div class="state">No open findings loaded.</div>'}</section>`;
   }
   function dashboard() {
-    const options=programs(), ps=dashboardPrograms();
+    const options=programs(), ps=dashboardPrograms(), pick=parsePick(state.dashQuery);
     const lanes=ps.flatMap(p=>list(p.lanes)||[]), loaded=lanes.flatMap(l=>list(l.findings)||[]), every=loaded.filter(shownFinding);
     const openOnly=state.dashWork==='open', all=openOnly ? every.filter(isNotSubmitted) : every;
     const entries=findingEntries(ps).filter(e=>shownFinding(e.f) && (!openOnly || isNotSubmitted(e.f)));
-    const discovered=!discoveryIncomplete();
-    const complete=discovered && ps.every(p=>Array.isArray(p.lanes)) && lanes.every(l=>Array.isArray(l.findings));
-    const stat=(v,label,extra='')=>`<div class="stat"><strong>${esc(v)}</strong><span>${esc(label)}${extra}</span></div>`;
-    const reportsComplete=discovered && !state.data?.reports_unavailable && ps.every(p=>Array.isArray(p.lanes)) && lanes.every(l=>Array.isArray(l.reports) && !(reportsIncomplete(l)));
+    const discovered=!discoveryIncomplete(), lanesKnown=ps.every(p=>Array.isArray(p.lanes));
+    const complete=discovered && lanesKnown && lanes.every(l=>Array.isArray(l.findings));
+    const reportsComplete=discovered && !state.data?.reports_unavailable && lanesKnown && lanes.every(l=>Array.isArray(l.reports) && !(reportsIncomplete(l)));
+    // A count that misses part of the data says "partial" and why; with nothing loaded it is Unknown.
+    const stat=(value,known,any,label,why)=>`<div class="stat"${known || !why ? '' : ` tabindex="0" data-tip="${esc(why)}"`}><strong>${known || any ? value : 'Unknown'}</strong> <span>${label}${!known && any ? ' (partial)' : ''}</span></div>`;
+    const without=(ok,what)=>{const n=lanes.filter(l=>!ok(l)).length;return [n ? `${n} of ${lanes.length} ${lanes.length===1 ? 'lane has' : 'lanes have'} no ${what}, so this counts the other ${lanes.length-n}.` : '', discovered ? '' : 'Program discovery is incomplete.'].filter(Boolean).join(' ');};
+    const hasFindings=l=>Array.isArray(l.findings), hasReports=l=>Array.isArray(l.reports) && !reportsIncomplete(l), reportCount=lanes.reduce((n,l)=>n+(listedReports(l.reports)||[]).length,0);
+    const reportStat=state.data?.portfolio_unloaded ? stat('Unknown',true,true,'reports') : state.data?.reports_loading ? stat('Loading',true,true,'reports') : stat(reportCount,reportsComplete,!state.data?.reports_unavailable && lanes.some(hasReports),'reports',without(hasReports,'complete report list'));
+    const strip=`<section class="portfolio" aria-label="Portfolio overview"><h2 class="sr-only">Portfolio overview</h2><div class="stats">${stat(ps.length,discovered,ps.length>0,'programs',without(()=>true,''))}${stat(lanes.length,discovered && lanesKnown,lanes.length>0,'lanes',without(()=>true,''))}${stat(all.length,complete,lanes.some(hasFindings),`findings${openOnly ? ', not submitted' : ''}`,without(hasFindings,'findings ledger'))}${reportStat}</div>${availability(ps)}</section>`;
     const submissionValues=field=>{
       const counts=new Map();for(const finding of every){const nested=finding.submission?.[field];const value=nested != null && nested !== '' ? nested : finding[field==='state'?'submission_status':'platform_outcome'];if(value!=null && value!=='')counts.set(String(value),(counts.get(String(value))||0)+1);}
       return counts.size ? `<div class="kv">${[...counts].sort((a,b)=>b[1]-a[1]).map(([value,count])=>`<span>${esc(value)}</span> <strong>${count}</strong>`).join('')}</div>` : '<p class="hint">No recorded values available.</p>';
     };
-    const target=workspaceTarget();
-    const workFilter=`<div class="work-filter"><span id="work-filter-label">Show</span><div class="segmented" role="group" aria-labelledby="work-filter-label"><button type="button" data-dash-work="all" aria-pressed="${!openOnly}">All records</button><button type="button" data-dash-work="open" aria-pressed="${openOnly}">Not submitted</button></div></div>`;
-    const controls=`<div class="toolbar">${archiveToggle(loaded.filter(isArchived).length)}${workFilter}<label>Dashboard program<select id="dashboard-program">${opt('','All programs',!state.dashboardProgram)}${options.map(p=>opt(p.id,p.id||p.name,String(p.id)===state.dashboardProgram)).join('')}</select></label></div>`;
+    const target=workspaceTarget(), where=target ? `${programLabel(target.program)}${target.lane ? ` / ${target.lane}` : ''}` : '';
+    const controls=`<div class="toolbar"><button type="button" class="button" data-program-picker ${options.length?'':'disabled'}>${icon('search')}<span>Switch program</span></button><label><span class="sr-only">Dashboard program</span><select id="dashboard-program">${opt('','All programs',!state.dashboardProgram)}${options.map(p=>opt(p.id,p.id||p.name,String(p.id)===state.dashboardProgram)).join('')}</select></label><button type="button" class="button primary go-program" data-go-program ${target ? `aria-label="${esc(`Open workspace: ${where}`)}" data-tip="${esc(`Open this workspace. ${target.why}.`)}"` : 'disabled'}>${icon('arrow-right')}<span class="go-name">${target ? esc(where) : 'Open workspace'}</span></button></div>`;
+    const workFilter=`<div class="segmented" role="group" aria-label="Records to count"><button type="button" data-dash-work="all" aria-pressed="${!openOnly}">All records</button><button type="button" data-dash-work="open" aria-pressed="${openOnly}">Not submitted</button></div>`;
     const sevGroups=severityGroups(entries), clsGroups=classGroups(entries), catGroups=categoryGroups(entries.filter(e=>e.f.class!=null && e.f.class!==''));
     const repGroups=reportGroups(entries), repDebt=repGroups.find(g=>g.key==='none')?.items.length||0;
     const byCategory=state.classGroupBy==='category' && catGroups.length>0;
-    const scope=openOnly ? 'not-submitted finding records' : 'finding records';
-    return `${title('Dashboard','A portfolio view of the records currently loaded.',controls)}
-      <div class="stack">${rootWarning()}<section class="panel panel-pad"><div class="blockhead"><div><h2>Portfolio overview</h2><p class="hint">Counts are records across loaded program lanes${!discovered?'; discovery is incomplete, so portfolio totals are unknown.':complete?'.':'; some finding collections are unavailable.'}${openOnly?' Finding counts include not-submitted work only.':''}</p></div><div class="open-workspace"><button class="button primary" data-go-program ${target?'':'disabled'}>${icon('arrow-right')}<span>Open workspace</span></button><button type="button" class="button" data-program-picker ${options.length?'':'disabled'}>${icon('search')}<span>Switch program</span></button>${target?`<p class="target-note">Opens <strong>${esc(programLabel(target.program))}</strong>${target.lane?` / ${esc(target.lane)}`:''}<span class="badge outline">${esc(target.why)}</span></p>`:''}</div></div><div class="stats">${stat(discovered?ps.length:'Unknown','Programs loaded')}${stat(discovered && ps.every(p=>Array.isArray(p.lanes))?lanes.length:'Unknown','Lanes loaded')}${stat(complete?all.length:'Unknown','Finding records',openOnly?' (not submitted)':'')}${stat(state.data?.portfolio_unloaded ? 'Unknown' : state.data?.reports_loading ? 'Loading' : reportsComplete?lanes.reduce((n,l)=>n+listedReports(l.reports).length,0):'Unknown','Report records')}</div></section>
-      ${availability(ps)}<div class="dashboard-grid"><div id="dashboard-recent-host" class="wide"></div><section class="panel panel-pad" aria-label="Severity breakdown"><h2>Severity breakdown</h2><p class="hint">${complete?`Counts from all loaded ${scope}.`:`Incomplete data: counts include loaded ${scope} only, not portfolio totals.`} Select a row to list matching findings by program.</p>${sevGroups.length?breakdown('sev',sevGroups):'<div class="state">No severity records available.</div>'}</section><section class="panel panel-pad" aria-label="Finding classes"><div class="blockhead"><h2>Finding classes</h2>${catGroups.length?`<div class="segmented" role="group" aria-label="Group classes"><button type="button" data-class-group="class" aria-pressed="${!byCategory}">By class</button><button type="button" data-class-group="category" aria-pressed="${byCategory}">By category</button></div>`:''}</div><p class="hint">${byCategory?`Raw classes grouped by display-time category rules on loaded ${scope}. Raw classes stay unchanged; Unclassified keeps the raw label.`:`Classification on loaded ${scope}; not coverage.`} Select a row to list matches.</p>${byCategory?breakdown('cat',catGroups):clsGroups.length?breakdown('class',clsGroups):'<div class="state">No classified findings available.</div>'}</section><section class="panel wide"><div class="panel-head"><div><h2>Programs</h2><p class="hint">Choose a program to inspect its lanes.</p></div></div>${ps.length?`<div class="program-search"><div class="input-icon">${icon('search')}<input id="program-search" type="search" aria-label="Search programs" placeholder="Search programs" value="${esc(state.programQuery||'')}" autocomplete="off"></div><span class="hint num" id="program-search-count"></span></div><div class="table-wrap">${programTable(ps)}<div class="state" id="program-search-empty" hidden>No programs match this search.</div></div>`:discovered?'<div class="state">No programs returned by the backend.</div>':'<div class="state">Program discovery is unavailable or incomplete.</div>'}</section><section class="panel panel-pad wide" aria-label="Submission records"><h2>Submission records</h2><p class="hint">Recorded submission state and outcome are separate from finding status. Values shown for all loaded findings.</p><div class="report-layout"><div><h3>Submission state</h3>${submissionValues('state')}</div><div><h3>Platform result</h3>${submissionValues('result')}</div></div></section><section class="panel panel-pad wide" aria-label="Report state"><h2>Report state</h2><p class="hint">Confirmed findings by whether the ledger links a report file. ${repDebt?`<strong>${repDebt}</strong> ${repDebt===1?'has':'have'} none, so ${repDebt===1?'it does':'they do'} not appear in Recent or Submissions and no submission exists to track.`:'Every confirmed finding links a report.'} Counted only for lanes whose report index loaded${openOnly?', not-submitted records only':''}. Select a row to list matching findings by program.</p>${repGroups.length?breakdown('report',repGroups):'<div class="state">No confirmed findings in lanes with a loaded report index.</div>'}</section></div></div>`;
+    const scope=openOnly ? 'not-submitted finding records' : 'finding records', counted=complete ? `Counts from all loaded ${scope}.` : `Incomplete data: counts include loaded ${scope} only, not portfolio totals.`;
+    // Seen without hovering: panels that count only part of the data say so beside their heading.
+    const partialTag=complete ? '' : `<span class="partial-tag" tabindex="0" data-tip="${esc(counted)}">partial</span>`;
+    const programsPanel=ps.length ? `<div class="program-search"><div class="input-icon">${icon('search')}<input id="program-search" type="search" aria-label="Search programs" placeholder="Search programs" value="${esc(state.programQuery||'')}" autocomplete="off"></div><span class="hint num" id="program-search-count"></span></div><div class="table-wrap">${programTable(ps)}<div class="state" id="program-search-empty" hidden>No programs match this search.</div></div>` : discovered ? '<div class="state">No programs returned by the backend.</div>' : '<div class="state">Program discovery is unavailable or incomplete.</div>';
+    return `<div class="titlebar dash-title"><h1>Dashboard</h1>${controls}</div>${strip}
+      <div class="stack">${rootWarning()}${needs(ps,pick)}<div id="dashboard-hunting-host"></div>
+      <div class="dash-top"><div class="dash-list">${pick ? pickPanel(ps,pick) : '<div id="dashboard-recent-host"></div>'}</div>${severityDupGrid(ps,pick)}</div>
+      <div class="section-bar"><h2>All findings</h2><div class="section-tools">${archiveToggle(loaded.filter(isArchived).length)}${workFilter}</div></div>
+      <div class="dashboard-grid"><section class="panel panel-pad" aria-label="Severity breakdown"><div class="blockhead"><h2>Severity breakdown</h2>${infoTip(`${counted} Select a row to list matching findings by program.`)}${partialTag}</div>${sevGroups.length?breakdown('sev',sevGroups):'<div class="state">No severity records available.</div>'}</section>
+      <section class="panel panel-pad" aria-label="Finding classes"><div class="blockhead"><div class="head-tip"><h2>Finding classes</h2>${infoTip(byCategory ? `Recorded classes grouped into categories, for display only. ${counted}` : `The classes as recorded. ${counted}`)}${partialTag}</div>${catGroups.length?`<div class="segmented" role="group" aria-label="Group classes"><button type="button" data-class-group="category" aria-pressed="${byCategory}">By category</button><button type="button" data-class-group="class" aria-pressed="${!byCategory}">By class</button></div>`:''}</div>${byCategory?breakdown('cat',catGroups,null,'',10):clsGroups.length?breakdown('class',clsGroups,null,'',10):'<div class="state">No classified findings available.</div>'}</section>
+      <section class="panel wide" aria-label="Programs"><div class="panel-head"><h2>Programs</h2></div>${programsPanel}</section>
+      <div id="dashboard-recon-host" class="wide"></div>
+      <section class="panel panel-pad" aria-label="Report state"><div class="blockhead"><h2>Report state</h2>${infoTip(`Counted only for lanes whose report index loaded${openOnly?', not-submitted records only':''}. Select a row to list matching findings by program.`)}</div><p class="hint">Confirmed findings by whether the ledger links a report file. ${repDebt?`<strong>${repDebt}</strong> ${repDebt===1?'has':'have'} none, so ${repDebt===1?'it does':'they do'} not appear in Recent or Submissions.`:'Every confirmed finding links a report.'}</p>${repGroups.length?breakdown('report',repGroups):'<div class="state">No confirmed findings in lanes with a loaded report index.</div>'}</section>
+      <section class="panel panel-pad" aria-label="Submission records"><div class="blockhead"><h2>Submission records</h2>${infoTip('Recorded submission state and outcome, separate from finding status, for all loaded findings.')}</div><div class="report-layout"><div><h3>Submission state</h3>${submissionValues('state')}</div><div><h3>Platform result</h3>${submissionValues('result')}</div></div></section></div></div>`;
   }
   // The dashboard's Programs table. Sorting replaces this table alone: a whole render moved the page.
   const dashboardPrograms = () => state.dashboardProgram ? programs().filter(p=>String(p.id)===state.dashboardProgram) : programs();
@@ -1110,20 +1205,35 @@
       const top=fs.length ? fs.reduce((best,f)=>sevRank(f.severity)<sevRank(best.severity)?f:best,fs[0]).severity : null;
       return {p,pl,fs,known,top,open:fs.filter(isNotSubmitted).length};
     });
-    // Without a chosen column: A to Z. Counts that are not loaded sort last.
+    // Without a chosen column: last worked first (overview.js loads that), then A to Z. Counts that are not loaded sort last.
     const programName=x=>String(x.p.name||x.p.id).toLowerCase(), byName=(a,b)=>programName(a).localeCompare(programName(b));
-    const programSort=state.programSort.length ? state.programSort : [{key:'program',dir:'asc'}];
-    const programRows=BoardSort.sortRows(programInfo,programSort,{program:programName,lanes:x=>x.pl?x.pl.length:null,findings:x=>x.known?x.fs.length:null,not_submitted:x=>x.known?x.open:null,severity:x=>x.top==null || x.top==='' ? null : severityValue(x.top)},{tie:byName}).map(({p,pl,fs,known,top,open})=>{
-      const search=[p.id,p.name,p.family,...(pl||[]).map(l=>l.name)].join(' ').toLowerCase();
-      return `<tr data-program-row data-search="${esc(search)}"><td><a class="link-button" href="${esc(hrefFor({program:p.id,lane:(pl||[])[0]?.name ?? '',section:'findings'}))}" data-open-program="${esc(p.id)}">${esc(p.name||p.id)}</a><span class="id" style="display:block">${esc(p.family||'Family not provided')}</span></td><td class="num">${pl?pl.length:'Unavailable'}</td><td class="num">${known?fs.length:'Unknown'}</td><td class="num">${known?open:'Unknown'}</td><td>${top!=null && top!==''?sevBadge(top):'<span class="hint">None</span>'}</td></tr>`;
+    const worked=x=>state.programActivity?.get(String(x.p.id)) ?? null;
+    const programSort=state.programSort.length ? state.programSort : [state.programActivity?.size ? {key:'worked',dir:'desc'} : {key:'program',dir:'asc'}];
+    // Programs with nothing recorded and no agent in the last week are folded, still counted and still found by search.
+    const idle=x=>!x.fs.length && !(worked(x)!=null && Date.now()/1000-worked(x)<7*86400), idleCount=programInfo.filter(idle).length, folds=idleCount>5 && idleCount<programInfo.length;
+    const programRows=BoardSort.sortRows(programInfo,programSort,{program:programName,lanes:x=>x.pl?x.pl.length:null,findings:x=>x.known || x.fs.length?x.fs.length:null,not_submitted:x=>x.known || x.fs.length?x.open:null,severity:x=>x.top==null || x.top==='' ? null : severityValue(x.top),worked},{tie:byName}).map(x=>{
+      const {p,pl,fs,known,top,open}=x, search=[p.id,p.name,p.family,...(pl||[]).map(l=>l.name)].join(' ').toLowerCase();
+      const noLedger=!known && !fs.length && pl?.length && pl.every(l=>(list(l.warnings)||[]).includes('ledger_missing')), partial=!known && fs.length>0;
+      const count=n=>known ? n : partial ? `${n} <span class="hint" data-tip="Some lanes of this program have no findings ledger">partial</span>` : noLedger ? '<span class="hint">No ledger</span>' : 'Unknown', at=worked(x);
+      return `<tr data-program-row${folds && idle(x) ? ' data-idle' : ''} data-search="${esc(search)}"><td><a class="link-button" href="${esc(hrefFor({program:p.id,lane:(pl||[])[0]?.name ?? '',section:'findings'}))}" data-open-program="${esc(p.id)}">${esc(p.name||p.id)}</a><span class="id program-family">${esc(p.family||'Family not provided')}</span></td><td class="num">${pl?pl.length:'Unavailable'}</td><td class="num">${count(fs.length)}</td><td class="num">${count(open)}</td><td>${top!=null && top!==''?sevBadge(top):'<span class="hint">None</span>'}</td><td class="date">${at!=null ? `<time datetime="${esc(new Date(at*1000).toISOString())}" title="${esc(absoluteTime(at))}">${esc(relativeTime(at))}</time>` : ''}</td></tr>`;
     }).join('');
-    return `<table class="program-table"><thead><tr>${Object.keys(PROGRAM_SORT).map(key=>BoardSort.headerHtml(key,programSort,PROGRAM_SORT,'data-program-sort',['program','severity'].includes(key)?'':'class="num"')).join('')}</tr></thead><tbody>${programRows}</tbody></table>`;
+    return `<table class="program-table"><thead><tr>${Object.keys(PROGRAM_SORT).map(key=>BoardSort.headerHtml(key,programSort,PROGRAM_SORT,'data-program-sort',['program','severity','worked'].includes(key)?'':'class="num"')).join('')}</tr></thead><tbody>${programRows}</tbody>${folds ? `<tfoot><tr><td colspan="6">${foldButton('programs',idleCount,'Show programs with no findings')}</td></tr></tfoot>` : ''}</table>`;
   }
+  const repaintPrograms = () => {
+    const table=app.querySelector('.program-table');if(!table)return;
+    const active=table.contains(document.activeElement) ? document.activeElement : null, key=active && ['data-open-program','data-program-sort'].find(attr=>active.hasAttribute(attr)), value=key && active.getAttribute(key);
+    table.outerHTML=programTable(dashboardPrograms());applyProgramSearch();
+    if(key)app.querySelector(`.program-table [${key}="${CSS.escape(value)}"]`)?.focus({preventScroll:true});
+  };
+  // overview.js: when an agent last worked on each program, {program id: seconds}.
+  window.addEventListener('board-program-activity',event=>{state.programActivity=event.detail instanceof Map ? event.detail : null;if(state.view==='dashboard' && state.data)repaintPrograms();});
   function applyProgramSearch() {
     const input=app.querySelector('#program-search');if(!input)return;
     const q=input.value.trim().toLowerCase();let shown=0;
     const rowsEl=[...app.querySelectorAll('[data-program-row]')];
-    for(const row of rowsEl){const match=!q || row.dataset.search.includes(q);row.hidden=!match;if(match)shown++;}
+    const folded=!q && !state.dashUnfolded.has('programs');
+    for(const row of rowsEl){const match=q ? row.dataset.search.includes(q) : !(folded && row.hasAttribute('data-idle'));row.hidden=!match;if(match)shown++;}
+    const foldRow=app.querySelector('.program-table tfoot');if(foldRow)foldRow.hidden=!!q;
     const empty=app.querySelector('#program-search-empty');if(empty)empty.hidden=shown>0;
     const count=app.querySelector('#program-search-count');if(count)count.textContent=q?`${shown} of ${rowsEl.length}`:'';
   }
@@ -1136,7 +1246,7 @@
     const nav=sections.map(([key,label])=>`<a href="${esc(hrefFor({section:key,report:key==='reports' && state.report ? state.report : undefined,query:key==='scope' ? state.scopeQuery : undefined}))}" data-section="${key}" aria-label="${esc(label)}" class="${state.section===key?'active':''}${key==='map'||key==='gadgets'?' drop-target':''}" ${key==='map'||key==='gadgets'?`data-drop-target="${key}"`:''} ${state.section===key?'aria-current="page"':''}>${icon(SECTION_ICONS[key])}<span>${esc(label)}</span>${key==='scope' ? '' : `<span class="count">${key==='reports' && reportsIncomplete(lane) ? '–' : (key==='reports' ? listedReports(rows(key)) : rows(key))?.length ?? '–'}</span>`}</a>`).join('');
     const origin=state.programOrigin==='default' && programs().length>1 ? `<p class="context-note">${icon('info-circle')}<span>Showing the first program because none was chosen yet. Use Switch program or the Program menu to choose another.</span></p>` : '';
     const header=`<div class="titlebar"><div><p class="eyebrow">${icon(p.family==='binaries'?'cube':'globe')}<span>${esc(p.family||'Program workspace')} / ${esc(lane.name)}</span></p><h1>${esc(p.name||p.id)}</h1>${origin}</div><div class="switcher">${selectors()}${picker}</div></div>`;
-    return `${header}<div class="stack">${rootWarning()}<section class="panel panel-pad"><div class="blockhead"><div><h2>Surface coverage</h2><p class="hint">Recorded surface boundaries, not a measure of complete testing.</p></div><button class="link-button" data-section="coverage">Explore coverage</button></div><div class="summary-line"><div><strong>${rows('coverage')?.length ?? 'Unknown'}</strong><span>Assessment questions</span></div><div><strong>${rows('findings')?.length ?? 'Unknown'}</strong><span>Finding records</span></div><div><strong>${reportsIncomplete(lane) ? 'Unknown' : listedReports(rows('reports'))?.length ?? 'Unknown'}</strong><span>Reports</span></div><div><strong>${rows('findings') ? rows('findings').filter(isNotSubmitted).length : 'Unknown'}</strong><span>Not submitted</span></div></div></section>${availability([{...p,lanes:[lane]}])}<div class="layout"><div class="stack"><nav class="tabs workspace-nav" aria-label="Workspace sections">${nav}</nav>${sectionContent()}</div></div></div>`;
+    return `${header}<div class="stack">${rootWarning()}<section class="lane-facts" aria-label="Recorded counts"><div class="summary-line" data-tip="Recorded counts, not a measure of complete testing"><div><strong>${rows('coverage')?.length ?? 'Unknown'}</strong><span>Assessment questions</span></div><div><strong>${rows('findings')?.length ?? 'Unknown'}</strong><span>Finding records</span></div><div><strong>${reportsIncomplete(lane) ? 'Unknown' : listedReports(rows('reports'))?.length ?? 'Unknown'}</strong><span>Reports</span></div><div><strong>${rows('findings') ? rows('findings').filter(isNotSubmitted).length : 'Unknown'}</strong><span>Not submitted</span></div></div>${availability([{...p,lanes:[lane]}])}</section><div class="layout"><div class="stack"><nav class="tabs workspace-nav" aria-label="Workspace sections">${nav}</nav>${sectionContent()}</div></div></div>`;
   }
   const FILTERS=[['severity','Severity','severities'],['duplicate_risk','Duplicate risk','duplicate risks'],['class','Class','classes'],['status','Status','statuses'],['submission','Submission','submission states'],['age','First seen','first seen dates']];
   const emptyFilters = () => ({severity:[],duplicate_risk:[],class:[],status:[],submission:[],age:[],query:'',reports:''});
@@ -1250,7 +1360,7 @@
     const cap=BoardAPI.capability(state.data,'findingMetadata');
     const chips=FILTERS.flatMap(([k,label])=>(f[k]||[]).map(v=>`<span class="chip" data-filter-chip><span class="chip-key">${esc(label)}</span><span>${esc(v)}</span><button type="button" data-remove-filter="${k}" data-value="${esc(v)}" aria-label="Remove filter ${esc(label)} ${esc(v)}">${icon('times')}</button></span>`));
     const anyFilter=chips.length || query;
-    return `<section class="panel"><div class="panel-head"><div><h2>Findings ledger</h2><p class="hint">${state.showUnconfirmed?'Findings in this lane, including gadgets, unproven and unconfirmed ones':'Confirmed findings in this lane: what can be submitted now'}. Filter, sort and open them; gadgets to push on are also in the Gadgets view.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${unconfirmedTotal?unconfirmedToggle(groups):''}${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title')}${sortHeader('severity')}${sortHeader('duplicate_risk','class="dup"')}${sortHeader('class')}${sortHeader('status')}${sortHeader('first_seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':hiddenUnconfirmed?'No confirmed findings in this lane.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':hiddenUnconfirmed?`<span class="hint" data-unconfirmed-hidden>Hidden: ${esc(FG.HIDDEN.filter(g=>groups[g]).map(g=>`${groups[g]} ${g==='gadget' && groups[g]!==1 ? 'gadgets' : g}`).join(', '))}.</span><button type="button" class="link-button" data-show-unconfirmed-now>${esc(FG.toggleText(groups))}</button>`:''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
+    return `<section class="panel"><div class="panel-head"><div><div class="head-tip"><h2>Findings ledger</h2>${infoTip(`Gadgets to push on are also in the Gadgets view.${window.BoardLedgerActions?' Use a row menu, or drag a row onto Gadgets or MapStore, to act on a finding.':''}`)}</div><p class="hint">${state.showUnconfirmed?'Findings in this lane, including gadgets, unproven and unconfirmed ones':'Confirmed findings in this lane: what can be submitted now'}.</p></div>${window.BoardLedgerActions?`<div class="panel-actions"><button type="button" class="button sm" data-ledger-add title="${state.data?.capabilities?.ledger_actions?.add_finding?.enabled?'Add a finding through BBH':'Unavailable: no BBH writer that supports adding findings'}">${icon('plus')}<span>Add finding</span></button></div>`:''}</div>${cap?'<div class="panel-pad" style="padding-top:0"><div id="metadata-warning" class="message warning metadata-warning">Warning: concurrent local edits or sync changes can be overwritten by metadata updates. Coordinate all writers before editing; conflict protection is not guaranteed.</div></div>':''}<div class="filters">${FILTERS.map(([k,label,plural])=>filterControl(k,label,plural,all)).join('')}<div class="input-icon">${icon('search')}<input id="finding-search" aria-label="Search findings" placeholder="Search findings" value="${esc(f.query)}" autocomplete="off"></div><button type="button" class="button sm sort-trigger" data-sort-menu aria-haspopup="menu" aria-expanded="false" aria-label="Sort findings: ${esc(sortLabel())}">${icon('sort-amount-desc')}<span>${esc(sortLabel())}</span>${icon('angle-down')}</button>${unconfirmedTotal?unconfirmedToggle(groups):''}${archivedCount?archiveToggle(archivedCount):''}<span class="result-count">${filtered.length} of ${all.length}</span></div>${anyFilter?`<div class="chips">${chips.join('')}<button type="button" class="link-button" data-clear-filters>Clear all</button></div>`:''}${filtered.length?`<div class="table-wrap"><table class="ledger-table"><thead><tr>${sortHeader('title')}${sortHeader('severity')}${sortHeader('duplicate_risk','class="dup"')}${sortHeader('class')}${sortHeader('status')}${sortHeader('first_seen','class="date"')}<th class="actions"><span class="sr-only">Actions</span></th></tr></thead><tbody>${body}</tbody></table></div>`:`<div class="empty">${icon(all.length?'filter':'inbox')}<strong>${all.length?'No findings match these filters.':hiddenUnconfirmed?'No confirmed findings in this lane.':'No findings in this lane.'}</strong>${all.length?'<button type="button" class="link-button" data-clear-filters>Clear filters</button>':hiddenUnconfirmed?`<span class="hint" data-unconfirmed-hidden>Hidden: ${esc(FG.HIDDEN.filter(g=>groups[g]).map(g=>`${groups[g]} ${g==='gadget' && groups[g]!==1 ? 'gadgets' : g}`).join(', '))}.</span><button type="button" class="link-button" data-show-unconfirmed-now>${esc(FG.toggleText(groups))}</button>`:''}</div>`}<p class="footnote">${cap?'Only supported fields with stable IDs can be edited. Class changes apply when you leave the field.':'Metadata editing is unavailable: the backend has not advertised a write capability.'}</p><div id="metadata-message" role="status">${state.metadataPending?'Updating metadata; waiting for confirmation.':''}</div></section>`;
   }
   function seenCell(r) {
     const first=shortDate(r.first_seen), last=shortDate(r.last_seen);
@@ -1485,6 +1595,16 @@
     const note=isPacketFile(report) ? `<p class="packet-note" data-packet-note>${icon('level-up')}<span>Packet file of <a href="${href(main.id)}" data-packet-main>${esc(main.title || main.name || main.id)}</a>, the main report for this finding.</span></p>` : '';
     return `<nav class="packet-switcher" aria-label="Packet files" data-packet-switcher>${note}<div class="packet-head"><h3>Packet files</h3><span class="hint"><code>${esc(main.packet)}</code></span></div><ul class="packet-list packet-main">${mainEntry}</ul>${filesGroup}${evidenceHtml}${collapsed.join('')}</nav>`;
   }
+  // The lane's reports as listed: without generated navigation and N/A ones unless shown, in the chosen order.
+  function browsedReports(all) {
+    const showNav=state.reportNav===true, hideNa=state.reportHideNa!==false;
+    const newest=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && !(hideNa && r.na===true)).sort((a,b)=>(typeof b.modified==='number'?b.modified:-1)-(typeof a.modified==='number'?a.modified:-1) || String(a.path??a.id).localeCompare(String(b.path??b.id)));
+    // Sorted by the mapped finding's values; reports without a finding come last. Ties stay newest first.
+    const byFid=new Map((list(currentLane()?.findings)||[]).map(f=>[String(f.id ?? f.fid),f])), findingOf=r=>r.finding_fid!=null ? byFid.get(String(r.finding_fid)) : undefined;
+    const reportSort=state.reportSort.length ? state.reportSort : [{key:'modified',dir:'desc'}];
+    return BoardSort.sortRows(newest,reportSort,{modified:r=>typeof r.modified==='number'?r.modified:null,title:r=>String(r.title || r.name || r.id).toLowerCase(),severity:r=>findingOf(r) ? severityValue(findingOf(r).severity) : null,submission:r=>findingOf(r) && FB ? FB.SUBMISSIONS.findIndex(([k])=>k===FB.keys.submission(findingOf(r))) : null},
+      {ranks:{duplicate_risk:(r,dir)=>dupSortRank(findingOf(r),dir)},tie:(a,b)=>REPORT_SORT[reportSort[0].key].solo || !findingOf(a) || !findingOf(b) ? 0 : sevRank(findingOf(a).severity)-sevRank(findingOf(b).severity) || dupRank(findingOf(a))-dupRank(findingOf(b))});
+  }
   // Browsable list of the lane's reports as real links, newest first.
   // Generated navigation is hidden unless asked for; the filter hides rows
   // in place (applyReportFilter) without a re-render.
@@ -1494,16 +1614,11 @@
     // Report N/A (report-na.js): marked rows are struck through and dimmed, hidden unless "Hide N/A" is off.
     const naModule=window.BoardReportNa, hideNa=state.reportHideNa!==false;
     const naCount=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && r.na===true).length;
-    const newest=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && !(hideNa && r.na===true)).sort((a,b)=>(typeof b.modified==='number'?b.modified:-1)-(typeof a.modified==='number'?a.modified:-1) || String(a.path??a.id).localeCompare(String(b.path??b.id)));
+    const items=browsedReports(all), reportSort=state.reportSort.length ? state.reportSort : [{key:'modified',dir:'desc'}];
     const open=readStore('bounty-board-report-list-open',true)!==false;
     // Rows show the mapped finding's submission state, severity and duplicate risk instead of
     // the report kind (see report-finding.js / report_packets.map_finding).
     const lane=currentLane(), findings=Array.isArray(lane?.findings)?lane.findings:null;
-    // Sorted by the mapped finding's values; reports without a finding come last. Ties stay newest first.
-    const byFid=new Map((findings||[]).map(f=>[String(f.id ?? f.fid),f])), findingOf=r=>r.finding_fid!=null ? byFid.get(String(r.finding_fid)) : undefined;
-    const reportSort=state.reportSort.length ? state.reportSort : [{key:'modified',dir:'desc'}];
-    const items=BoardSort.sortRows(newest,reportSort,{modified:r=>typeof r.modified==='number'?r.modified:null,title:r=>String(r.title || r.name || r.id).toLowerCase(),severity:r=>findingOf(r) ? severityValue(findingOf(r).severity) : null,submission:r=>findingOf(r) && FB ? FB.SUBMISSIONS.findIndex(([k])=>k===FB.keys.submission(findingOf(r))) : null},
-      {ranks:{duplicate_risk:(r,dir)=>dupSortRank(findingOf(r),dir)},tie:(a,b)=>REPORT_SORT[reportSort[0].key].solo || !findingOf(a) || !findingOf(b) ? 0 : sevRank(findingOf(a).severity)-sevRank(findingOf(b).severity) || dupRank(findingOf(a))-dupRank(findingOf(b))});
     const rowsHtml=items.map(r=>{
       const name=String(r.title || r.name || r.id), path=String(r.path ?? ''), owners=Array.isArray(r.owner_fids) ? r.owner_fids.map(String) : [];
       const when=relativeTime(r.modified);
@@ -1512,7 +1627,7 @@
       const submission=finding ? `<span class="report-link-sub">${submissionBadge(finding)}</span>`
         : findings ? r.finding_fid!=null ? `<span class="hint report-link-unlinked" title="Finding ${esc(r.finding_fid)} is not in the loaded ledger">Finding unavailable</span>` : '<span class="hint report-link-unlinked">No finding</span>'
           : '';
-      return `<li data-report-row${r.na===true?' class="is-na"':''} data-search="${esc([name,path,...owners].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''}><span class="report-link-title na-title">${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${fid?`<span class="id">${esc(fid)}</span>`:''}${finding?sevBadge(finding.severity)+duplicateRiskBadge(finding,{short:true}):''}${submission}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?naModule.toggleHtml({program:program.id,lane:state.lane,path,na:r.na===true,label:name}):''}</span></li>`;
+      return `<li data-report-row${r.na===true?' class="is-na"':''} data-search="${esc([name,path,...owners].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''} title="${esc([path!==name ? path : '',r.updated_file ? `Updated ${r.updated_file}` : ''].filter(Boolean).join('\n'))}"><span class="report-link-title na-title">${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${fid?`<span class="id">${esc(fid)}</span>`:''}${finding?sevBadge(finding.severity)+duplicateRiskBadge(finding,{short:true}):''}${submission}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?naModule.toggleHtml({program:program.id,lane:state.lane,path,na:r.na===true,label:name}):''}</span></li>`;
     }).join('');
     return `<details class="report-browser" data-report-browser data-na-scope="report-list"${open?' open':''}><summary>Reports in this lane <span class="count">${items.length}</span></summary><div class="report-browser-tools"><div class="input-icon">${icon('search')}<input id="report-filter" type="search" aria-label="Filter report list by name, path or finding" placeholder="Filter by name, path or finding" value="${esc(state.filters.reports||'')}" autocomplete="off"></div>${navCount?`<label class="report-nav-toggle"><input type="checkbox" id="report-nav-toggle"${showNav?' checked':''}> Show generated navigation (${navCount})</label>`:''}${naModule?`<label class="na-hide-toggle"><input type="checkbox" id="report-hide-na"${hideNa?' checked':''}> Hide N/A</label>${hideNa && naCount?`<span class="na-hidden-note">${naCount} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-report-show-na>Show</button></span>`:''}`:''}<span class="hint num" id="report-filter-count"></span></div>${items.length>1?BoardSort.barHtml(Object.keys(REPORT_SORT),reportSort,REPORT_SORT,'data-report-sort'):''}${items.length?`<ul class="report-links" aria-label="Report links">${rowsHtml}</ul>`:''}<p class="state" id="report-filter-empty"${items.length?' hidden':''}>${items.length?'No reports match this filter.':hideNa && naCount?'Every report here is marked N/A.':'Only generated navigation in this lane.'}</p><p class="hint">Middle-click or Ctrl/Cmd+click a report to open it in a new tab.</p></details>`;
   }
@@ -1527,7 +1642,6 @@
   // Non-live report view: the heading row is a sticky bar (style.css), so the
   // Terminal and Agent buttons that modules put after the heading stay reachable
   // while scrolling a long report. The live editor has its own bar.
-  const REPORT_BAR='<div class="report-bar" data-sticky-bar><h2>Reports</h2></div>';
   function reportEditor() {
     if(state.data?.portfolio_unloaded && !currentLane()?._reportsLoaded)return '<section class="panel panel-pad"><h2>Reports</h2><div class="state">Reports are loading.</div></section>';
     if(state.data?.reports_loading && !currentLane()?._reportsLoaded)return '<section class="panel panel-pad"><h2>Reports</h2><div class="state">Reports are loading.</div></section>';
@@ -1539,7 +1653,8 @@
     if(state.report && state.report===state.linkedReport && !all.some(r=>String(r.id)===state.report))return `<section class="panel panel-pad"><h2>Reports</h2><div class="message warning" role="alert" data-report-missing>Report not found in this lane: <code>${esc(state.report)}</code>. It may have been moved, renamed or deleted, or the link is out of date. Choose a report below.</div>${reportBrowser(listed)}</section>`;
     state.linkedReport='';
     // A packet file is opened only by its own route; the default is a listed report.
-    if(!all.some(r=>String(r.id)===state.report)) state.report=String((listed[0]||all[0]).id??'');
+    // Without one asked for, the top of the list opens.
+    if(!all.some(r=>String(r.id)===state.report)) state.report=String((browsedReports(listed)[0]||listed[0]||all[0]).id??'');
     const report=reportById(state.report); if(!report || report.id==null)return '<section class="panel panel-pad"><h2>Reports</h2><div class="state">Reports need stable IDs before they can be opened.</div></section>';
     const kindNames={generated_report:'Generated report',generated_navigation:'Generated navigation',unregistered:'Unregistered artifact',unknown:'Ownership unknown',packet_file:'Packet file'};
     // Registered reports no longer carry a kind label; the finding status is
@@ -1549,15 +1664,17 @@
     const detail=[kind,owner,report.path?`Path: ${report.path}`:''].filter(Boolean).join(' | ');
     // The picker lists main reports only; on a packet file its main report is selected.
     const selected=listedIdFor(report.id);
-    const picker=`<label class="hint" for="report-select">Report</label><br><select id="report-select" class="report-picker">${listed.filter(r=>r.id!=null).map(r=>opt(r.id,r.path || r.title || r.id,String(r.id)===selected)).join('')}</select><p class="hint record-value">${esc(detail)}</p>${reportBrowser(listed)}${packetSwitcher(report,all)}`;
+    const select=`<select id="report-select" class="report-picker">${listed.filter(r=>r.id!=null).map(r=>opt(r.id,r.path || r.title || r.id,String(r.id)===selected)).join('')}</select>`;
+    // The report comes first. Its lane's list, packet files, linked items and artifacts share
+    // one column beside it when the panel is wide (style.css), else follow it.
+    const head=(sticky=false)=>`${sticky ? '<div class="report-bar" data-sticky-bar><h2>Reports</h2></div>' : '<h2 class="sr-only">Reports</h2>'}<div class="report-pick"><label class="sr-only" for="report-select">Report</label>${select}<p class="hint record-value report-detail truncate" tabindex="0">${esc(detail)}</p></div>`;
+    const page=(main,side='',sticky=false)=>`<section class="panel panel-pad report-panel"><div class="report-cols"><div class="report-main">${head(sticky)}${main}</div><div class="report-rail">${reportBrowser(listed)}${packetSwitcher(report,all)}<div id="report-linked-host"></div>${side}</div></div></section>`;
     if(state.data?.capabilities?.live_edit){
       // The live editor module owns this host; it persists across renders.
       const program=currentProgram();
-      if(!report.path || !program)return `<section class="panel panel-pad"><h2>Reports</h2>${picker}<div class="state">This report has no file path and cannot be opened.</div></section>`;
+      if(!report.path || !program)return page('<div class="state">This report has no file path and cannot be opened.</div>');
       const host=`data-family="${esc(program.family)}" data-program="${esc(program.name)}" data-lane="${esc(state.lane)}" data-path="${esc(report.path)}" data-report-id="${esc(report.id)}"`;
-      // Editor and artifacts sit side by side when the panel is wide (container
-      // query in style.css), otherwise the artifacts follow the editor.
-      return `<section class="panel panel-pad report-panel"><h2>Reports</h2>${picker}${findingHost(report)}<div class="report-workspace"><div class="report-main"><div id="live-report-host" ${host}><div class="state">Opening editor…</div></div></div><aside class="report-side" aria-label="Report artifacts"><div id="report-artifacts-host" ${host}></div></aside></div></section>`;
+      return page(`${findingHost(report)}<div class="report-workspace"><div id="live-report-host" ${host}><div class="state">Opening editor…</div></div></div>`,`<aside class="report-side" aria-label="Report artifacts"><div id="report-artifacts-host" ${host}></div></aside>`);
     }
     if(report.content == null && report.path){
       if(!report.loadState) {
@@ -1574,24 +1691,24 @@
         }).catch(()=>{if(state.data!==snapshot || selection!==laneGeneration)delete report.loadState;else report.loadState='error';})
           .finally(()=>{if(state.data===snapshot && currentProgram()===program && currentLane()?.name===lane && state.section==='reports' && state.report===String(report.id))render();});
       }
-      if(report.loadState!=='error') return `<section class="panel panel-pad"><h2>Reports</h2>${picker}<div class="state">Loading report…</div></section>`;
-      if(!draftFor(report).hasDraft) return `<section class="panel panel-pad"><h2>Reports</h2>${picker}<div class="state">Report could not be loaded. Refresh the workspace to retry.</div></section>`;
+      if(report.loadState!=='error') return page('<div class="state">Loading report…</div>');
+      if(!draftFor(report).hasDraft) return page('<div class="state">Report could not be loaded. Refresh the workspace to retry.</div>');
       // A retained local draft is not evidence that the partial report body is
       // current. Preserve it for copying, but do not start collaborative writes.
       if(state.data?.portfolio_unloaded && state.data?.capabilities?.collaboration){
         const draft=draftFor(report);
-        return `<section class="panel panel-pad"><h2>Reports</h2>${picker}<div class="message warning">Report could not be verified. Your retained draft is read-only; copy it and refresh to retry.</div><label for="report-source">Retained draft</label><textarea id="report-source" readonly>${esc(draft.text)}</textarea></section>`;
+        return page(`<div class="message warning">Report could not be verified. Your retained draft is read-only; copy it and refresh to retry.</div><label for="report-source">Retained draft</label><textarea id="report-source" readonly>${esc(draft.text)}</textarea>`);
       }
     }
     const draft=draftFor(report);
     if(reportReadOnly(draft)) {
       clearTimeout(draft.saveTimer);
-      return `<section class="panel panel-pad">${REPORT_BAR}${picker}<div id="report-status" class="message warning" role="status">This report is read-only under the backend editing policy. Any retained browser draft is shown for copying; it will not be published.</div><div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" readonly spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
+      return page(`<div id="report-status" class="message warning" role="status">This report is read-only under the backend editing policy. Any retained browser draft is shown for copying; it will not be published.</div><div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" readonly spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>`,artifactsHost(report),true);
     }
     if(state.data?.capabilities?.collaboration && !draft.collabStarted) startCollaboration(draft, currentProgram(), report.path);
     const status=reportStatus(draft)+(draft.historyGaps?.length ? ' History is incomplete; fetching missing pages.' : '')+(draft.undoNotice ? ` ${draft.undoNotice}` : '');
     const unavailableSource=report.loadState==='error' ? '<div class="message warning">Report could not be loaded. Source is unavailable; your draft is shown below. Refresh the workspace to retry.</div>' : '';
-    return `<section class="panel panel-pad">${REPORT_BAR}<p class="hint">Markdown source and safe preview. Reports remain in their owning source. Double-click the preview to edit that line.</p>${picker}${findingHost(report)}${unavailableSource}<div id="report-status" class="message report-status" role="status">${esc(status)}</div><p class="hint">${state.data?.capabilities?.report_autosave ? 'Autosave is experimental. Shared draft and Markdown publication are separate; external writers can change the file after confirmation. Browser drafts and pending requests may be lost if browser data is cleared.' : 'Drafts are stored in this browser and can be lost if browser data is cleared. They are not saved to the report.'} Older unscoped drafts are retained but not automatically imported.</p>${state.data?.capabilities?.report_autosave ? '' : '<button class="button" disabled title="Report writing is disabled to protect source files">Save to report unavailable</button>'}${state.data?.capabilities?.collaboration ? '<div id="orphan-drafts"><button type="button" class="button" data-find-drafts>Find saved drafts</button><div data-draft-candidates></div></div><div id="collaboration-history"></div>' : ''}<div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>${artifactsHost(report)}</section>`;
+    return page(`${findingHost(report)}${unavailableSource}<div id="report-status" class="message report-status" role="status">${esc(status)}</div><p class="hint">${state.data?.capabilities?.report_autosave ? 'Autosave is experimental. Shared draft and Markdown publication are separate; external writers can change the file after confirmation. Browser drafts and pending requests may be lost if browser data is cleared.' : 'Drafts are stored in this browser and can be lost if browser data is cleared. They are not saved to the report.'} Older unscoped drafts are retained but not automatically imported.</p>${state.data?.capabilities?.report_autosave ? '' : '<button class="button" disabled title="Report writing is disabled to protect source files">Save to report unavailable</button>'}${state.data?.capabilities?.collaboration ? '<div id="orphan-drafts"><button type="button" class="button" data-find-drafts>Find saved drafts</button><div data-draft-candidates></div></div><div id="collaboration-history"></div>' : ''}<div class="report-layout"><div><label for="report-source">Markdown source</label><textarea id="report-source" spellcheck="false">${esc(draft.text)}</textarea></div><div><label>Preview</label><div id="report-preview" class="preview">${markdown(draft.text)}</div></div></div>`,artifactsHost(report),true);
   }
   function findSavedDrafts(draft, box=app.querySelector('[data-draft-candidates]'), includeCurrent=false) {
     if(!box || !rootIdentity())return;
@@ -2073,14 +2190,14 @@
   }
   function render() {
     const oldPath=app.querySelector('#saved-shared-path'), focus=oldPath && document.activeElement===oldPath ? {key:oldPath.dataset.recoveryKey,start:oldPath.selectionStart,end:oldPath.selectionEnd,direction:oldPath.selectionDirection} : null;
-    const active=document.activeElement, focusKey=active && app.contains(active) ? ['data-sort','data-sort-menu','data-rationale-toggle','data-breakdown','data-dash-work','data-class-group','data-section','data-fbar'].map(attr=>active.hasAttribute(attr)?[attr,active.getAttribute(attr),!!active.closest('.tabs')]:null).find(Boolean) : null;
+    const active=document.activeElement, focusKey=active && app.contains(active) ? ['data-sort','data-sort-menu','data-rationale-toggle','data-need','data-grid-cell','data-breakdown','data-dash-work','data-class-group','data-section','data-fbar'].map(attr=>active.hasAttribute(attr)?[attr,active.getAttribute(attr),!!active.closest('.tabs')]:null).find(Boolean) : null;
     ++renderGeneration;
     if(editor){editor.toTextArea();editor=null;}
     hideTip();
     // Module hosts survive re-renders when they still describe the same report,
     // so a live editor session is not torn down by unrelated updates.
     const keptHosts=['live-report-host','report-artifacts-host','report-finding-host'].map(id=>app.querySelector(`#${id}`)).filter(Boolean);
-    const reportListScroll=app.querySelector('.report-links')?.scrollTop || 0;
+    const reportListScroll=app.querySelector('.report-links')?.scrollTop || 0, railScroll=app.querySelector('.report-rail')?.scrollTop || 0;
     document.querySelector('#refresh').disabled=state.metadataPending || state.loading;
     portfolioAction.hidden=!state.data?.portfolio_unloaded;
     portfolioButton.disabled=!!state.data?._portfolioLoading;
@@ -2095,6 +2212,7 @@
     document.title=pageTitle();
     for(const old of keptHosts){const fresh=app.querySelector(`#${old.id}`);if(fresh && ['family','program','lane','path','reportId'].every(k=>fresh.dataset[k]===old.dataset[k]))fresh.replaceWith(old);}
     const reportList=app.querySelector('.report-links');if(reportList && reportListScroll)reportList.scrollTop=reportListScroll;
+    const rail=app.querySelector('.report-rail');if(rail && railScroll)rail.scrollTop=railScroll;
     if(state.routeNotice && !state.loading)app.insertAdjacentHTML('afterbegin',`<div class="message warning" role="alert">${esc(state.routeNotice)} <button type="button" class="link-button" data-dismiss-route-notice>Dismiss</button></div>`);
     if(state.metadataPending && !app.querySelector('#metadata-message')) app.insertAdjacentHTML('afterbegin','<div class="message warning" role="status">Updating metadata; waiting for confirmation. Displayed values are the last loaded or confirmed values.</div>');
     if(state.metadataErrors.length) app.insertAdjacentHTML('afterbegin',state.metadataErrors.map(error=>`<div class="message warning" role="alert">${esc(error)}</div>`).join(''));
@@ -2189,7 +2307,7 @@
   }
   function skeleton() {
     const line=w=>`<span class="skeleton sk-line" style="width:${w}%"></span>`;
-    return `<div class="skeleton-page" aria-busy="true"><p class="skeleton-caption">${icon('circle-o-notch fa-spin')}Loading workspace…</p><div class="panel panel-pad"><span class="skeleton sk-title"></span>${line(42)}<div class="stats">${('<div class="stat">'+line(30)+line(60)+'</div>').repeat(4)}</div></div><div class="dashboard-grid"><div class="panel panel-pad">${line(35)}${line(90)}${line(80)}${line(70)}</div><div class="panel panel-pad">${line(35)}${line(85)}${line(75)}${line(60)}</div></div></div>`;
+    return `<div class="skeleton-page" aria-busy="true"><p class="skeleton-caption">${icon('circle-o-notch fa-spin')}Loading workspace…</p><div><span class="skeleton sk-title"></span>${line(42)}</div><div class="needs">${('<div class="need-blank">'+line(30)+line(60)+'</div>').repeat(4)}</div><div class="dashboard-grid"><div class="panel panel-pad">${line(35)}${line(90)}${line(80)}${line(70)}</div><div class="panel panel-pad">${line(35)}${line(85)}${line(75)}${line(60)}</div></div></div>`;
   }
   // ---- Hash routing: #/dashboard, #/recent or #/programs/<program>/<lane>/<section>[/<report>] ----
   // Incoming links may also use #/programs/<program>/<lane>/findings/<finding id>.
@@ -2199,6 +2317,8 @@
   function settingsView() {
     return `${title('Settings','Preferences for how the Board works for you.')}<div id="settings-host" class="settings-page"><div class="panel state">Loading settings…</div></div>`;
   }
+  // The dashboard's query is the picked number or grid cell (parsePick owns the keys).
+  function dashboardRoute(query) { return `#/dashboard${query ? '?'+String(query) : ''}`; }
   function recentRoute(query) { return `#/recent${query ? '?'+String(query) : ''}`; }
   function reconRoute(query) { return `#/recon${query ? '?'+String(query) : ''}`; }
   function submissionsRoute(query) { return `#/submissions${query ? '?'+String(query) : ''}`; }
@@ -2216,11 +2336,12 @@
     if(state.view==='hunt')return huntRoute(state.huntQuery);
     if(state.view==='settings')return '#/settings';
     if(state.view==='agents')return '#/agents';
-    if(state.view!=='program')return '#/dashboard';
+    if(state.view!=='program')return dashboardRoute(state.dashQuery);
     return programRoute();
   }
   function parseRoute(hash) {
     const raw=String(hash||'').replace(/^#\/?/,''), mark=raw.indexOf('?');
+    if((mark<0 ? raw : raw.slice(0,mark))==='dashboard')return {view:'dashboard',dashQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='recent')return {view:'recent',recentQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='recon')return {view:'recon',reconQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='submissions')return {view:'submissions',submissionsQuery:mark<0 ? '' : raw.slice(mark+1)};
@@ -2229,7 +2350,6 @@
     // Program routes encode every path part, so a raw "?" starts the Scope section's query.
     const path=raw.startsWith('programs/') && mark>=0 ? raw.slice(0,mark) : raw, query=path===raw ? '' : raw.slice(mark+1);
     const parts=path.split('/').map(part=>{try {return decodeURIComponent(part);} catch {return '';}});
-    if(parts[0]==='dashboard')return {view:'dashboard'};
     if(parts[0]==='settings')return {view:'settings'};
     if(parts[0]==='agents')return {view:'agents'};
     if(parts[0]==='programs'){
@@ -2247,6 +2367,7 @@
   function navigate(next={}, options={}) {
     const missingProgram=next.program ? !programs().some(p=>String(p.id)===String(next.program)) : false;
     if(next.view)state.view=next.view;
+    if(next.view==='dashboard')state.dashQuery=typeof next.dashQuery==='string' ? next.dashQuery : '';
     if(next.view==='recent' && typeof next.recentQuery==='string')state.recentQuery=next.recentQuery;
     if(next.view==='recon' && typeof next.reconQuery==='string')state.reconQuery=next.reconQuery;
     if(next.view==='submissions' && typeof next.submissionsQuery==='string')state.submissionsQuery=next.submissionsQuery;
@@ -2349,6 +2470,7 @@
       if(popover)popover.reanchor=()=>null;
     }
     else if(target.hasAttribute('data-dash-work')){state.dashWork=target.dataset.dashWork==='open'?'open':'all';writeStore('bounty-board-dashboard-work',state.dashWork);render();}
+    else if(target.hasAttribute('data-dash-fold')){const key=target.dataset.dashFold;if(!state.dashUnfolded.delete(key))state.dashUnfolded.add(key);if(key==='programs')repaintPrograms();else render();app.querySelector(`[data-dash-fold="${CSS.escape(key)}"]`)?.focus({preventScroll:true});}
     else if(target.hasAttribute('data-class-group')){state.classGroupBy=target.dataset.classGroup==='category'?'category':'class';writeStore('bounty-board-class-group',state.classGroupBy);state.dashExpanded='';state.scopedExpanded={};render();}
     else if(target.hasAttribute('data-breakdown')){
       const scope=target.closest('[data-breakdown-scope]')?.dataset.breakdownScope;
@@ -2443,6 +2565,7 @@
   const initialRoute=parseRoute(location.hash);
   if(initialRoute){
     state.view=initialRoute.view;
+    if(initialRoute.view==='dashboard')state.dashQuery=initialRoute.dashQuery;
     if(initialRoute.view==='recent')state.recentQuery=initialRoute.recentQuery;
     if(initialRoute.view==='recon')state.reconQuery=initialRoute.reconQuery;
     if(initialRoute.view==='submissions')state.submissionsQuery=initialRoute.submissionsQuery;

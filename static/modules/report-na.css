@@ -13,3 +13,8 @@
 .is-na .na-title{text-decoration:line-through;text-decoration-thickness:1px}
 .na-hidden-note{display:inline-flex;align-items:center;gap:6px;font-size:var(--text-xs);color:var(--text-3)}
 .na-hide-toggle{display:inline-flex;align-items:center;gap:6px;font-size:var(--text-sm);color:var(--text-2);white-space:nowrap}
+/* In lists the toggle waits until the row is hovered or focused; a marked one always shows. Touch screens always show it. */
+@media (hover:hover){
+  :is(.recent-dash-list,.report-links,.recent-table tbody) .na-toggle:not([aria-pressed="true"]){opacity:0;transition:opacity var(--dur) var(--ease)}
+  :is(.recent-dash-list li,.report-links li,.recent-table tr):is(:hover,:focus-within) .na-toggle{opacity:1}
+}

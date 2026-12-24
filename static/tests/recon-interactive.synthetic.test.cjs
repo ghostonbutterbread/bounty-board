@@ -196,6 +196,8 @@ test('findings and reports on the Recon page use the dashboard panels', {timeout
   const panels = page.locator('[data-ri-slot="findings"] #recon-scope-panels');
   await panels.waitFor({timeout: 30000});
   assert.equal(await panels.locator('.breakdown-row[data-breakdown^="sev:"]').count(), 3); // MEDIUM, HIGH, LOW (archived hidden)
+  // Classes start grouped by category; the drag below needs a class row.
+  await page.locator('#recon-scope-panels').getByRole('button', {name: 'By class', exact: true}).click();
   // Pill edit through the existing metadata path.
   await panels.locator('.breakdown-row[data-breakdown="sev:low"]').click();
   await panels.locator('li[data-finding-id="D03"]').waitFor();

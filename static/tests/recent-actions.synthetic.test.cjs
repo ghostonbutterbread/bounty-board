@@ -70,6 +70,7 @@ test('Recent pills save severity and submission through BBH, update every row of
   await until(async()=>await page.locator('.recent-table tr[data-path$="/_meta/notes.md"]').count()===0,'_meta hidden again');
   await page.getByRole('link',{name:'Dashboard',exact:true}).click();
   await panelRow(page,REPORT).waitFor();
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('[data-breakdown="class:xss"]').click();
   const drillSev=page.locator('li[data-finding-id="F001"] [data-sev-pick]');
   await drillSev.waitFor();
@@ -224,6 +225,7 @@ const rowBoxes=page=>page.locator('.drill li.frow').evaluateAll(list=>list.map(l
 const aligned=(boxes,pick,label)=>assert.ok(boxes.every(b=>Math.abs(pick(b)-pick(boxes[0]))<1),`${label}: ${boxes.map(pick).join(', ')}`);
 
 test('finding rows in the half-width panel: pills pinned right and aligned, submission in the subline, two-line titles, severity breakdown pills save',{timeout:120000},()=>withBoard('writer',async({page,finding})=>{
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('[data-breakdown="class:xss"]').click();
   await page.locator('.drill li.frow').first().waitFor();
   const boxes=await rowBoxes(page);
@@ -263,6 +265,7 @@ test('finding rows in the half-width panel: pills pinned right and aligned, subm
 }));
 
 test('wide panel: severity, duplicate risk and submission together on one line, pinned right, aligned',{timeout:90000},()=>withBoard('writer',async({page})=>{
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('[data-breakdown="class:xss"]').click();
   await page.locator('.drill li.frow').first().waitFor();
   const boxes=await rowBoxes(page);
@@ -278,6 +281,7 @@ test('wide panel: severity, duplicate risk and submission together on one line, 
 },{viewport:{width:1920,height:1080}}));
 
 test('phone width: pills under the title, icons on the right, no overflow; dark theme renders',{timeout:90000},()=>withBoard('writer',async({page})=>{
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('[data-breakdown="class:xss"]').click();
   await page.locator('.drill li.frow').first().waitFor();
   const boxes=await rowBoxes(page);

@@ -55,7 +55,7 @@ test('dashboard to search, row menu class change, report live edit, outside writ
   await page.getByRole('heading',{name:'Portfolio overview'}).waitFor();
   assert.equal(await page.locator('#global-search-host').count(),1);
   assert.equal(await page.locator('#global-search-field').count(),1);
-  await page.locator('.breakdown-row[data-class-name]').first().waitFor();
+  await page.locator('.breakdown-row[data-category-row]').first().waitFor();
 
   // Search palette from the inline field: typing opens it seeded.
   await page.locator('#global-search-field').focus();
@@ -118,7 +118,7 @@ test('dashboard to search, row menu class change, report live edit, outside writ
   await artifacts.locator('[data-artifact="reports/A101/evidence/screen.png"]').waitFor();
   assert.match(await artifacts.locator('[data-artifact="reports/A101/evidence/request.har"]').innerText(),/Sensitive/);
   const editorBox=await page.locator('#live-report-host').boundingBox(), sideBox=await page.locator('.report-side').boundingBox();
-  assert.ok(sideBox.x>editorBox.x+editorBox.width-1,'artifacts sit beside the editor on a wide screen');
+  assert.ok(sideBox.x+sideBox.width<=editorBox.x+1,'artifacts sit in the column beside the editor on a wide screen');
 
   // Live edit autosaves to the synthetic file.
   await page.evaluate(()=>{const cm=document.querySelector('#live-report-host .CodeMirror').CodeMirror;const line=cm.getValue().split('\n').indexOf('Synthetic report used by the integrated workspace test.');cm.focus();cm.setCursor({line,ch:999});});
@@ -161,6 +161,7 @@ test('drag onto Gadgets uses the redesign drop target; dashboard class tools',{t
   assert.deepEqual(env.calls().filter(c=>!c.includes('--help')),[],'opening the preview writes nothing');
   // Dashboard: category toggle and bulk reclassify live in the class breakdown.
   await page.getByRole('link',{name:'Dashboard',exact:true}).click();
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('.breakdown-row[data-class-name="xss"]').click();
   await page.getByRole('button',{name:'Review and reclassify xss findings'}).waitFor();
   await page.getByRole('button',{name:'By category',exact:true}).click();

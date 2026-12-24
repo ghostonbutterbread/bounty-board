@@ -251,17 +251,22 @@
     if (!alive) return;
     if (JSON.stringify(currentSet()) !== view.loadedKey) load(); else paint();
   }
-  async function loadAgents() {
-    const base = ctx?.state?.data?.capabilities?.terminal_url;
-    if (!base) { view.agents = null; view.agentsNote = 'Live agents need the sandbox terminal (--terminal-url) with --agent-connect.'; }
-    else {
-      try {
-        const status = await getJSON(base + 'api/status').catch(() => null);
-        if (status && !status.agent_connect) { view.agents = null; view.agentsNote = 'The terminal service runs without --agent-connect, so Herdr agents are not listed.'; }
-        else { const r = await getJSON(base + 'api/agents/active?all=1'); view.agents = r.agents || []; view.agentsNote = ''; }
-      } catch (error) { view.agents = null; view.agentsNote = error.status === 401 ? 'Sign in to the terminal to see running agents.' : 'Herdr agents are unavailable.'; }
-    }
+  // {agents, note}: agents is null when the list is unavailable, and note says why.
+  async function liveAgents(base) {
+    if (!base) return {agents: null, note: 'Live agents need the sandbox terminal (--terminal-url) with --agent-connect.'};
+    try {
+      const status = await getJSON(base + 'api/status').catch(() => null);
+      if (status && !status.agent_connect) return {agents: null, note: 'The terminal service runs without --agent-connect, so Herdr agents are not listed.'};
+      const r = await getJSON(base + 'api/agents/active?all=1');
+      return {agents: r.agents || [], note: ''};
+    } catch (error) { return {agents: null, note: error.status === 401 ? 'Sign in to the terminal to see running agents.' : 'Herdr agents are unavailable.'}; }
   }
+  async function loadAgents() {
+    const live = await liveAgents(ctx?.state?.data?.capabilities?.terminal_url);
+    view.agents = live.agents; view.agentsNote = live.note;
+  }
+  // The dashboard's "Being hunted now" strip (overview.js) shows the same set.
+  window.BoardHunt = Object.freeze({huntRows, programName, age, getJSON, liveAgents, pinnedSet: savedSet, recentChoice});
   async function loadDetail(refresh = false) {
     const {p, c, t} = view.query;
     const key = p && c ? `${p}\n${c}` : '';

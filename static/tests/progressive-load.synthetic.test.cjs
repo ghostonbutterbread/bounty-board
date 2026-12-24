@@ -25,14 +25,14 @@ test('known portfolio is usable before the held report read completes', async ()
     await page.getByRole('heading',{name:'Portfolio overview'}).waitFor({timeout:2000});
     const overview=page.locator('section').filter({has:page.getByRole('heading',{name:'Portfolio overview'})});
     const stat=label=>overview.locator('.stat').filter({hasText:label}).locator('strong');
-    assert.equal(await stat('Finding records').innerText(),'1');
-    assert.equal(await stat('Report records').innerText(),'Unknown');
+    assert.equal(await stat('findings').innerText(),'1');
+    assert.equal(await stat('reports').innerText(),'Unknown');
     const availability=page.getByRole('region',{name:'Data availability'});
     assert.match(await availability.innerText(),/1 lane has reported availability warnings/);
     assert.equal(fs.existsSync(path.join(root,'release')),false);
     console.log(`held report: initial useful dashboard ${Date.now()-start}ms before release`);
     fs.writeFileSync(path.join(root,'release'),'release');
-    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('Report records') && e.querySelector('strong')?.textContent==='1'),null,{timeout:5000});
+    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('reports') && e.querySelector('strong')?.textContent==='1'),null,{timeout:5000});
     assert.match(await availability.innerText(),/1 lane has reported availability warnings/);
     await availability.locator('summary').click();
     assert.match(await availability.innerText(),/Map missing/);

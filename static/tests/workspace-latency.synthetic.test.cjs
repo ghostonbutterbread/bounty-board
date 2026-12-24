@@ -49,7 +49,7 @@ for (const source of ['map_entries','coverage']) test(`selected lane works while
     await page.waitForFunction(()=>document.querySelector('button') && (![...document.querySelectorAll('button')].some(b=>b.textContent==='Load entire portfolio' && !b.parentElement.hidden) || [...document.querySelectorAll('button')].some(b=>b.textContent==='Apply loaded reports')),null,{timeout:10000});
     if(await page.getByRole('button',{name:'Apply loaded reports'}).isVisible())await page.getByRole('button',{name:'Apply loaded reports'}).click();
     await page.getByRole('link',{name:'Dashboard',exact:true}).click();
-    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('Finding records') && e.querySelector('strong')?.textContent==='2'),null,{timeout:5000});
+    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('findings') && e.querySelector('strong')?.textContent==='2'),null,{timeout:5000});
   } finally {
     if(releaseAlpha)releaseAlpha();
     fs.writeFileSync(path.join(root,'release'),'released');

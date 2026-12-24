@@ -210,6 +210,7 @@ test('non-drag Move to MapStore and dashboard class review at scale',{timeout:60
   // Dashboard class breakdown: xss spans two programs.
   await page.getByRole('link',{name:'Dashboard',exact:true}).click();
   // Bulk reclassify lives in the expanded class row of the dashboard breakdown.
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   await page.locator('.breakdown-row[data-class-name="xss"]').click();
   await page.getByRole('button',{name:'Review and reclassify xss findings'}).click();
   const review=page.getByRole('dialog',{name:'Class: xss'});await review.waitFor();
@@ -300,6 +301,7 @@ test('without a writer every action stays visibly disabled',{timeout:60000},()=>
   await page.getByText(/Adding findings is unavailable/).waitFor();
   await page.keyboard.press('Escape');
   await page.getByRole('link',{name:'Dashboard',exact:true}).click();
+  await page.getByRole('button',{name:'By class',exact:true}).click();
   if(await page.locator('.breakdown-row[data-class-name="xss"]').count())await page.locator('.breakdown-row[data-class-name="xss"]').click();
   await page.locator('.drill').first().waitFor();
   assert.equal(await page.getByRole('button',{name:/Review and reclassify/}).count(),0);

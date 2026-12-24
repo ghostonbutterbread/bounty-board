@@ -46,7 +46,7 @@ async function withBoard(mode,run,{theme}={}){
 const until=async(fn,label='condition',ms=10000)=>{const end=Date.now()+ms;let last;while(Date.now()<end){try{if(await fn())return;}catch(e){last=e;}await new Promise(r=>setTimeout(r,50));}throw new Error(`timed out waiting for ${label}${last?`: ${last.message}`:''}`);};
 const openAlpha=async page=>{await page.getByRole('link',{name:'Programs',exact:true}).click();await page.locator('#program-select').selectOption('web_bounty/alpha');await page.locator('tr[data-finding-id]').first().waitFor();};
 const tableIds=page=>page.locator('tbody tr[data-finding-id]').evaluateAll(rows=>rows.map(r=>r.dataset.findingId));
-const expand=async(page,key)=>{await page.locator(`[data-breakdown="${key}"]`).click();await page.locator('.drill li[data-finding-id]').first().waitFor();};
+const expand=async(page,key)=>{if(key.startsWith('class:'))await page.getByRole('button',{name:'By class',exact:true}).click();await page.locator(`[data-breakdown="${key}"]`).click();await page.locator('.drill li[data-finding-id]').first().waitFor();};
 const pillNames=menu=>menu.getByRole('menuitemradio').evaluateAll(items=>items.map(i=>[i.textContent.trim(),i.getAttribute('aria-checked'),i.disabled]));
 const menuNames=menu=>menu.locator('[role^="menuitem"]').evaluateAll(items=>items.map(i=>i.textContent.trim()));
 const active=page=>page.evaluate(()=>document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent.trim());
@@ -141,7 +141,7 @@ test('context menu by right-click and keyboard, navigation items, copy and viewp
 
 test('delete archives with confirm and undo; archived hidden by default, shown with the toggle, restored',{timeout:90000},()=>withBoard('writer',async({page,finding,calls})=>{
   // Dashboard counts exclude archived findings.
-  const stat=()=>page.locator('.stat').filter({hasText:'Finding records'}).locator('strong').innerText();
+  const stat=()=>page.locator('.stat').filter({hasText:'findings'}).locator('strong').innerText();
   assert.equal(await stat(),'9');
   // A07 has status archive and A09 the Bounty Core value archived; both are hidden.
   await page.getByText('Archived 2').waitFor();

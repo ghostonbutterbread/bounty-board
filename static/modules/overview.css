@@ -1,0 +1,19 @@
+/* Dashboard: "Being hunted now" strip. Redesign tokens only (see style.css). */
+#dashboard-hunting-host{min-width:0;min-height:30px}
+#dashboard-hunting-host:empty::before{content:"";display:block;height:30px}
+.hunting{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-2) var(--space-3);min-width:0}
+.hunting h2{margin:0;flex:none;font-size:var(--text-md);font-weight:600;color:var(--text-2)}
+.hunting ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.hunting-chip{display:inline-flex;align-items:center;gap:7px;min-height:28px;padding:0 11px;border:1px solid var(--border);border-radius:var(--radius-pill);background:var(--surface);color:var(--text);font-size:var(--text-sm);text-decoration:none;white-space:nowrap;transition:border-color var(--dur) var(--ease),background var(--dur) var(--ease)}
+.hunting-chip:hover{border-color:var(--border-strong);background:var(--surface-2)}
+.hunting-chip.is-more{color:var(--text-2)}
+.hunting-name{font-weight:600}
+.hunting-note{color:var(--text-3)}
+/* Filled: an agent is working. Ring: agents are there but idle, or worked lately. The note says it in words. */
+.hunting-dot{flex:none;width:8px;height:8px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--text-3)}
+.hunting-chip[data-state="working"] .hunting-dot{background:var(--success);box-shadow:0 0 0 3px color-mix(in srgb,var(--success) 22%,transparent)}
+.hunting-chip[data-state="idle"] .hunting-dot{box-shadow:inset 0 0 0 1.5px var(--success)}
+.hunting-all{margin-left:auto;font-size:var(--text-sm);white-space:nowrap}
+@media (max-width:650px){
+  .hunting ul{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;flex:1 0 100%;order:3;padding:3px;margin:-3px}
+}

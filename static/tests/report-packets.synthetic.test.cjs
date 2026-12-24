@@ -80,7 +80,8 @@ test('Recent, the Reports list, the picker and search hold one report per packet
   const listed=await page.locator('[data-report-row] a.report-link').evaluateAll(as=>as.map(a=>a.getAttribute('href')));
   assert.deepEqual(listed.map(reportOf).sort(),LISTED);
   assert.equal(await page.locator('.report-browser summary .count').innerText(),String(LISTED.length));
-  assert.match(await page.locator(`[data-report-row] a.report-link[aria-current="page"]`).innerText(),/Updated poc\/request\.txt/);
+  // The list beside the report shows names only; the path and the newer file are in the link's title.
+  assert.match(await page.locator(`[data-report-row] a.report-link[aria-current="page"]`).getAttribute('title'),/Updated poc\/request\.txt/);
   // The workspace count says the same.
   assert.match(await page.locator('.summary-line').innerText(),new RegExp(`${LISTED.length}\\s*Reports`));
   assert.equal(await page.locator('.workspace-nav [data-section="reports"] .count').innerText(),String(LISTED.length));

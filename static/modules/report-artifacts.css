@@ -25,7 +25,18 @@
 .artifact-preview audio{width:100%}
 .artifact-text-preview{margin:0;max-height:360px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:var(--text-sm)/1.45 var(--font-mono);background:var(--surface-2);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px}
 /* Narrow panel (side column or phone): buttons wrap under the file name. */
-@container (max-width:460px){.artifact-main{flex-wrap:wrap}.artifact-buttons{width:100%;padding-left:30px}}
+@container (max-width:460px){
+  .artifact-main{flex-wrap:wrap}
+  .artifact-buttons{width:100%;padding-left:30px}
+  /* A result keeps its words: its buttons go under them. */
+  .artifact-delete-note,.artifact-upload{flex-wrap:wrap}
+  :is(.artifact-delete-note,.artifact-upload)>.artifact-text{flex:1 1 calc(100% - 34px)}
+}
+/* The column beside a report: Preview, Download and Delete stay on one line. */
+@container (max-width:330px){
+  .artifact-buttons{padding-left:0;gap:4px;flex-wrap:nowrap}
+  .artifact-row .artifact-buttons .button{flex:1 1 auto;justify-content:center;min-height:28px;padding:3px 7px;font-size:var(--text-xs);white-space:nowrap}
+}
 /* Auto-refresh: a file that just appeared is marked for a few seconds. */
 .artifact-row.artifact-new{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent);transition:background var(--dur) var(--ease)}
 .artifact-badge.artifact-new-badge{color:var(--accent-text);background:var(--accent-soft)}

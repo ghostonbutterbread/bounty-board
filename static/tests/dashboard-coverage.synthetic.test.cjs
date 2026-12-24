@@ -41,8 +41,8 @@ test('portfolio filtering, ledger and unassessed inventory end to end', async ()
     await waitForPortfolio(page);
     const overview=page.locator('section').filter({has:page.getByRole('heading',{name:'Portfolio overview'})});
     const stat=label=>overview.locator('.stat').filter({hasText:label}).locator('strong');
-    assert.equal(await stat('Programs loaded').innerText(),'2');
-    assert.equal(await stat('Finding records').innerText(),'3');
+    assert.equal(await stat('programs').innerText(),'2');
+    assert.equal(await stat('findings').innerText(),'3');
     let submissions=page.getByRole('region',{name:'Submission records'});
     assert.match(await submissions.innerText(),/submitted\s+1/);
     assert.match(await submissions.innerText(),/nested\s+1/);
@@ -51,25 +51,27 @@ test('portfolio filtering, ledger and unassessed inventory end to end', async ()
     const severity=page.getByRole('region',{name:'Severity breakdown'});
     assert.match(await severity.innerText(),/LOW\s+2/);
     const classes=page.locator('section').filter({has:page.getByRole('heading',{name:'Finding classes'})});
+    assert.match(await classes.innerText(),/Broken Access Control\s+2/);
+    await page.getByRole('button',{name:'By class',exact:true}).click();
     assert.match(await classes.innerText(),/idor\s+2/);
     await filter.selectOption('web_bounty/alpha');
-    assert.equal(await stat('Programs loaded').innerText(),'1');
+    assert.equal(await stat('programs').innerText(),'1');
     await filter.selectOption('');
     await filter.focus();
     await page.keyboard.press('ArrowDown');
     assert.equal(await filter.inputValue(),'web_bounty/alpha');
     assert.equal(await filter.evaluate(el=>document.activeElement===el),true);
-    assert.equal(await stat('Finding records').innerText(),'2');
+    assert.equal(await stat('findings').innerText(),'2');
     await page.keyboard.press('ArrowDown');
     assert.equal(await filter.inputValue(),'web_bounty/beta');
     assert.equal(await filter.evaluate(el=>document.activeElement===el),true);
-    assert.equal(await stat('Finding records').innerText(),'1');
+    assert.equal(await stat('findings').innerText(),'1');
     await page.keyboard.press('ArrowUp');
     assert.equal(await filter.inputValue(),'web_bounty/alpha');
     await page.keyboard.press('Tab');
     assert.equal(await page.getByRole('button',{name:'Open workspace'}).evaluate(el=>document.activeElement===el),true);
-    assert.equal(await stat('Programs loaded').innerText(),'1');
-    assert.equal(await stat('Finding records').innerText(),'2');
+    assert.equal(await stat('programs').innerText(),'1');
+    assert.equal(await stat('findings').innerText(),'2');
     assert.match(await severity.innerText(),/LOW\s+1/);
     assert.match(await classes.innerText(),/idor\s+1/);
     assert.match(await submissions.innerText(),/duplicate\s+1/);
@@ -91,20 +93,22 @@ test('portfolio filtering, ledger and unassessed inventory end to end', async ()
     assert.equal(await page.locator('[data-filter-chip]').count(),0,'filters reset when the program changes');
     await page.getByRole('link',{name:'Dashboard',exact:true}).click();
     await page.getByLabel('Dashboard program').selectOption('');
-    assert.equal(await stat('Finding records').innerText(),'3');
+    assert.equal(await stat('findings').innerText(),'3');
     fs.unlinkSync(path.join(root,'web_bounty/beta/web/ledgers/ledger.json'));
     await page.getByRole('button',{name:'Refresh'}).click();
-    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(el=>el.textContent.includes('Finding records') && el.textContent.includes('Unknown')));
+    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(el=>el.textContent.includes('findings (partial)')));
     await waitForPortfolio(page);
-    assert.match(await page.locator('#app').innerText(),/incomplete|unavailable/i);
+    // One of two ledgers is gone: the count stays, labelled partial, and the panels say so too.
+    assert.match(await page.locator('.stat').filter({hasText:'findings'}).innerText(),/^2\s+findings \(partial\)$/);
+    assert.match(await severity.innerText(),/partial/);
     await page.getByLabel('Dashboard program').selectOption('web_bounty/alpha');
-    assert.equal(await stat('Finding records').innerText(),'2');
+    assert.equal(await stat('findings').innerText(),'2');
     assert.equal(await page.getByText('ledger_missing',{exact:true}).count(),0);
     fs.renameSync(path.join(root,'web_bounty/alpha'),path.join(root,'web_bounty/_removed'));
     await page.getByRole('button',{name:'Refresh'}).click();
     await page.waitForFunction(()=>document.querySelector('#dashboard-program')?.options.length===2);
     assert.equal(await page.getByLabel('Dashboard program').inputValue(),'');
-    assert.equal(await stat('Finding records').innerText(),'Unknown');
+    assert.equal(await stat('findings').innerText(),'Unknown');
     await page.close();
   } finally {
     if(browser)await browser.close();
@@ -140,12 +144,12 @@ test('same-name programs have distinguishable keyboard-accessible choices', asyn
     assert.match(web.label,/web_bounty/); assert.match(binary.label,/binaries/);
     const overview=page.locator('section').filter({has:page.getByRole('heading',{name:'Portfolio overview'})});
     const stat=label=>overview.locator('.stat').filter({hasText:label}).locator('strong');
-    assert.equal(await stat('Finding records').innerText(),'4');
+    assert.equal(await stat('findings').innerText(),'4');
     await filter.focus();
     for (const [value,count] of [['web_bounty/alpha','2'],['web_bounty/beta','1'],['binaries/alpha','1']]) {
       await page.keyboard.press('ArrowDown');
       assert.equal(await filter.inputValue(),value);
-      assert.equal(await stat('Finding records').innerText(),count);
+      assert.equal(await stat('findings').innerText(),count);
       assert.equal(await filter.evaluate(el=>document.activeElement===el),true);
     }
     await page.getByRole('button',{name:'Open workspace'}).click();

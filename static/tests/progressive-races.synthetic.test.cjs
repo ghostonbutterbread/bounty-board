@@ -53,7 +53,7 @@ test('focused filter is retained until the completed data is explicitly applied'
   assert.equal(await page.locator('#dashboard-program').inputValue(),'web_bounty/alpha');
   assert.equal(await page.locator('#dashboard-program').evaluate(e=>e===document.activeElement),true);
   await page.getByRole('button',{name:'Apply loaded reports'}).click();
-  await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('Report records') && e.querySelector('strong')?.textContent==='1'));
+  await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('reports') && e.querySelector('strong')?.textContent==='1'));
   assert.equal(await page.locator('#dashboard-program').inputValue(),'web_bounty/alpha');
 }));
 
@@ -168,13 +168,13 @@ for (const order of ['newer-first','older-first']) test(`concurrent apply checks
       releaseOld();await oldFinished;
     } else {
       releaseOld();await oldFinished;await page.waitForFunction(()=>window.__identityReads===1);
-      assert.notEqual(await page.locator('.stat').filter({hasText:'Report records'}).locator('strong').innerText(),'1');
+      assert.notEqual(await page.locator('.stat').filter({hasText:'reports'}).locator('strong').innerText(),'1');
       releaseNew();await newFinished;
     }
     await page.waitForFunction(()=>window.__identityReads===2);
     await page.getByText(/source changed.*Refresh to retry/).waitFor();
     assert.equal(await page.getByText(/source changed.*Refresh to retry/).count(),1);
-    assert.notEqual(await page.locator('.stat').filter({hasText:'Report records'}).locator('strong').innerText(),'1');
+    assert.notEqual(await page.locator('.stat').filter({hasText:'reports'}).locator('strong').innerText(),'1');
   } finally {releaseOld();releaseNew();}
 }));
 
@@ -232,7 +232,7 @@ test('navigation invalidates an automatic apply check and it retries automatical
     await page.getByRole('button',{name:'Open workspace'}).click();
     const response=page.waitForResponse(r=>r.url().includes('phase=identity'));release();await response;
     await page.getByRole('link',{name:'Dashboard',exact:true}).click();
-    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('Report records') && e.querySelector('strong')?.textContent==='1'));
+    await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('reports') && e.querySelector('strong')?.textContent==='1'));
     assert.ok(checks>=2,'the invalidated check must be repeated before applying');
     assert.equal(await page.getByRole('button',{name:'Apply loaded reports'}).count(),0);
   } finally {release();}
@@ -248,7 +248,7 @@ test('failed complete request retains summary and refresh retries', async()=>fix
   fail=false;
   fs.writeFileSync(path.join(root,'release'),'release');
   await page.locator('#refresh').click();
-  await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('Report records') && e.querySelector('strong')?.textContent==='1'));
+  await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('reports') && e.querySelector('strong')?.textContent==='1'));
 }));
 
 test('empty summary stays unknown after complete failure and retry establishes zero', async()=>fixture(async({root,page,url})=>{
@@ -257,11 +257,11 @@ test('empty summary stays unknown after complete failure and retry establishes z
   await page.route('**/api/data?phase=complete**',route=>fail ? route.fulfill({status:500,contentType:'application/json',body:'{}'}) : route.continue());
   await page.goto(url);
   await page.getByText(/could not be loaded.*Refresh to retry/).waitFor();
-  const count=page.locator('.stat').filter({hasText:'Report records'}).locator('strong');
+  const count=page.locator('.stat').filter({hasText:'reports'}).locator('strong');
   assert.equal(await count.innerText(),'Unknown');
   fail=false;
   await page.locator('#refresh').click();
-  await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('Report records') && e.querySelector('strong')?.textContent==='0'));
+  await page.waitForFunction(()=>[...document.querySelectorAll('.stat')].some(e=>e.textContent.includes('reports') && e.querySelector('strong')?.textContent==='0'));
 }));
 
 test('a delayed summary does not begin the full read early', async()=>fixture(async({root,page,url})=>{

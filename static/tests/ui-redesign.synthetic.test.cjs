@@ -36,7 +36,7 @@ const stat = (page, label) => page.locator('.stat').filter({hasText: label}).loc
 async function ready(page, url) {
   await page.goto(url);
   await page.getByRole('heading', {name: 'Portfolio overview'}).waitFor();
-  await page.waitForFunction(() => [...document.querySelectorAll('.stat')].some(e => e.textContent.includes('Report records') && /^\d+$/.test(e.querySelector('strong')?.textContent || '')));
+  await page.waitForFunction(() => [...document.querySelectorAll('.stat')].some(e => e.textContent.includes('reports') && /^\d+$/.test(e.querySelector('strong')?.textContent || '')));
 }
 
 test('dashboard breakdown lists findings by program and opens the finding; history returns', {timeout: 60000}, async () => showcase(async ({page, url}) => {
@@ -65,6 +65,10 @@ test('dashboard breakdown lists findings by program and opens the finding; histo
   await page.locator('tr[data-finding-id="AC-102"]').waitFor();
   // A report link in a drill-down opens that exact report.
   await page.getByRole('link', {name: 'Dashboard', exact: true}).click();
+  await page.getByRole('button', {name: 'By class', exact: true}).click();
+  // Long class lists fold after the ten largest; the rest are one click away.
+  assert.equal(await page.locator('[data-breakdown="class:ssrf"]').count(), 0);
+  await page.getByRole('button', {name: /^Show all \d+/}).click();
   await page.locator('[data-breakdown="class:ssrf"]').click();
   await page.locator('.drill').getByRole('link', {name: /Report/}).click();
   await page.locator('.CodeMirror').waitFor();
@@ -78,15 +82,15 @@ test('dashboard breakdown lists findings by program and opens the finding; histo
 test('not-submitted filter, program search and explicit workspace target', {timeout: 60000}, async () => showcase(async ({page, url}) => {
   await ready(page, url);
   // One showcase finding is archived; archived findings are hidden unless "Show archived" is on.
-  assert.equal(await stat(page, 'Finding records').innerText(), '16');
+  assert.equal(await stat(page, 'findings').innerText(), '16');
   await page.getByLabel('Show archived').check();
-  assert.equal(await stat(page, 'Finding records').innerText(), '17');
+  assert.equal(await stat(page, 'findings').innerText(), '17');
   await page.getByLabel('Show archived').uncheck();
-  assert.match(await page.locator('.target-note').innerText(), /First program; none chosen yet/);
+  assert.match(await page.locator('[data-go-program]').getAttribute('data-tip'), /First program; none chosen yet/);
   await page.locator('[data-dash-work="open"]').click();
   assert.equal(await page.locator('[data-dash-work="open"]').getAttribute('aria-pressed'), 'true');
   // Missing submission records default to not submitted (BBH semantics).
-  assert.equal(await stat(page, 'Finding records').innerText(), '11');
+  assert.equal(await stat(page, 'findings').innerText(), '11');
   await page.reload();
   await page.getByRole('heading', {name: 'Portfolio overview'}).waitFor();
   assert.equal(await page.locator('[data-dash-work="open"]').getAttribute('aria-pressed'), 'true', 'preference persists');
@@ -107,8 +111,8 @@ test('not-submitted filter, program search and explicit workspace target', {time
   assert.equal(await page.locator('#program-select').inputValue(), 'binaries/initech-mobile');
   assert.equal(await page.locator('.context-note').count(), 0, 'an explicit choice is not labelled as a default');
   await page.getByRole('link', {name: 'Dashboard', exact: true}).click();
-  assert.match(await page.locator('.target-note').innerText(), /initech-mobile/);
-  assert.match(await page.locator('.target-note').innerText(), /Current selection|Last used/);
+  assert.match(await page.locator('[data-go-program]').getAttribute('aria-label'), /initech-mobile/);
+  assert.match(await page.locator('[data-go-program]').getAttribute('data-tip'), /Current selection|Last used/);
   assert.equal(await page.locator('#recent-programs [data-recent-program]').count(), 1);
 }));
 

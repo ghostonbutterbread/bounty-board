@@ -17,6 +17,10 @@
 .live-bar .live-pill{align-self:center}
 /* The formatting toolbar sticks right under the bar, so a scrolled editor never shows a strip of it
    peeking out below the bar. Not in EasyMDE's full screen (it fixes the toolbar itself). */
+/* Full screen editing covers the top bar (z-index 20) and the sidebar. Reports open at the top
+   of the page, where the top bar is always in view. */
+.EasyMDEContainer .editor-toolbar.fullscreen{z-index:26}
+.EasyMDEContainer .CodeMirror-fullscreen,.EasyMDEContainer .CodeMirror-fullscreen~.editor-preview-side{z-index:25}
 .live-editor .editor-toolbar:not(.fullscreen){position:sticky;top:calc(var(--report-bar-top) + var(--live-bar-h,46px));z-index:5;background:var(--surface)}
 .live-views .fa{font-size:12px}
 @media (max-width:760px){.live-views button span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}}

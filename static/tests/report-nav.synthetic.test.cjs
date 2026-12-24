@@ -118,7 +118,8 @@ test('the report bar sticks under the top bar with Terminal, Agent, History and 
     // Phone: the top bar scrolls away, so the bar sticks at the top edge.
     const phone=await open({width:390,height:844});
     await openReport(phone,base);
-    await phone.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+    // The lane's list and files follow the report on a phone, so scroll to the report's own end.
+    await phone.evaluate(()=>{const r=document.querySelector('#live-report-host .CodeMirror').getBoundingClientRect();window.scrollTo(0,scrollY+r.bottom-innerHeight);});
     await phone.waitForFunction(()=>document.querySelector('#live-report-host .live-bar').classList.contains('is-stuck'));
     assert.ok(Math.abs((await rect(phone,'#live-report-host .live-bar')).top)<=1);
     assert.deepEqual(await reachable(phone,controls),controls.map(()=>'ok'),'phone');
@@ -434,7 +435,7 @@ test('coming back to the tab or pressing Refresh rereads the open report at once
     const proxy=await freezableProxy(port), report=path.join(reports,'report.md');
     try {
       const page=await open({width:1280,height:900});
-      await openLive(page,`http://127.0.0.1:${proxy.port}`);
+      await openLive(page,`http://127.0.0.1:${proxy.port}`,'report.md');
       const editorText=()=>cmEval(page,cm=>cm.getValue());
       await page.evaluate(()=>{window.__session=document.querySelector('[data-live-session]');});
       await page.waitForFunction(()=>[...window.BoardLiveEditor.sessions.values()][0]?.heartbeat===5,null,{timeout:10000});

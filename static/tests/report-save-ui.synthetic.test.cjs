@@ -142,6 +142,9 @@ test('backend editability disables collaborative editor and source writes only f
   await page.route('**/api/report?*',async route=>{const response=await route.fetch(),body=await response.json();body.editable=!route.request().url().includes('example.md');body.collaboration_editable=body.editable;await route.fulfill({response,json:body});});
   page.on('request',req=>{if(req.method()==='POST'&&req.url().includes('/api/collaboration?'))posts++;});
   await page.goto(base);await page.getByRole('link',{name:'Programs',exact:true}).click();await page.getByRole('link',{name:'Reports',exact:true}).click();
+  // The lane opens on its first listed report, not on generated navigation; that is opened by name.
+  await page.waitForFunction(()=>document.querySelector('#report-select')?.value==='second.md');
+  await page.locator('#report-select').selectOption('example.md');
   await page.getByText(/read.only/i).waitFor({timeout:3000});
   assert.match(await page.locator('#app').innerText(),/Generated navigation/);
   assert.equal(await page.evaluate(()=>document.querySelector('.CodeMirror')?.CodeMirror.getOption('readOnly') ?? document.querySelector('#report-source')?.readOnly),true);

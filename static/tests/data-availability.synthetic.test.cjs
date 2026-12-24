@@ -62,12 +62,12 @@ test('many lane warnings leave the portfolio visible and provide bounded availab
     assert.doesNotMatch(await summary.innerText(),/Missing:/);
     await filter.selectOption('');
     assert.match(await summary.innerText(),/9 lanes have/);
-    // Partial report walks are unknown, even when the returned list is nonempty.
+    // A partial report walk is never a total: its count is labelled partial.
     fixture.warnings=['global_<svg onload=alert(1)>'];
     await page.getByRole('button',{name:'Refresh'}).click();
     await page.waitForFunction(()=>document.querySelector('#app')?.textContent.includes('Other global warnings'));
     const stat=label=>page.locator('.stat').filter({hasText:label}).locator('strong');
-    assert.equal(await stat('Report records').innerText(),'Unknown');
+    assert.match(await page.locator('.stat').filter({hasText:'reports'}).innerText(),/^1\s+reports \(partial\)$/);
     await page.getByLabel('Dashboard program').selectOption('binaries/alpha');
     await page.getByRole('button',{name:'Open workspace'}).click();
     const laneSelector=page.getByLabel('Lane');
@@ -91,7 +91,7 @@ test('many lane warnings leave the portfolio visible and provide bounded availab
     fixture.warnings=['root_unavailable'];fixture.programs=[];
     await page.getByRole('button',{name:'Refresh'}).click();
     await page.getByRole('alert').getByText(/root unavailable/i).waitFor();
-    assert.equal(await stat('Programs loaded').innerText(),'Unknown');
+    assert.equal(await stat('programs').innerText(),'Unknown');
     await page.close();
     // Mobile retains overview and allows the rest of the aggregates to be reached.
     fixture.warnings=['discovery_incomplete'];fixture.programs=[{id:'web_bounty/alpha',family:'web_bounty',name:'alpha',lanes:Array.from({length:8},(_,i)=>lane('web'+i,['map_missing','coverage_missing','ledger_missing','reports_missing']))}];
@@ -145,7 +145,7 @@ test('disposable real loader distinguishes empty, missing, corrupt and unreadabl
     await summary.locator('summary').click();text=await summary.innerText();
     assert.doesNotMatch(text,/Map missing/);
     assert.match(text,/Ledger inaccessible or invalid/);
-    const findingStat=page.locator('.stat').filter({hasText:'Finding records'}).locator('strong');
+    const findingStat=page.locator('.stat').filter({hasText:'findings'}).locator('strong');
     assert.equal(await findingStat.innerText(),'Unknown');
     await page.close();
   }finally{
