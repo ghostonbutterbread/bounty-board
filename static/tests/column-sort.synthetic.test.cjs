@@ -143,3 +143,13 @@ test('Findings: a long severity rationale is folded to two lines until opened',{
   assert.equal(await row('F001').locator('[data-rationale-toggle]').getAttribute('aria-expanded'),'true');
   assert.equal(await row('F006').locator('[data-rationale-toggle]').count(),0,'a short one has nothing to open');
 }));
+
+test('the Board still opens when sort-stack.js fails to load',{timeout:60000},()=>withBoard('readonly',async({page,url})=>{
+  await page.route('**/modules/sort-stack.js*',route=>route.abort());
+  await page.goto(`${url}#/dashboard`);await page.reload();
+  await page.locator('[data-program-row]').first().waitFor();
+  assert.equal(await page.locator('[data-program-sort]').count(),0);
+  await page.goto(`${url}#/recent?within=all&order=severity`);await page.locator('[data-recent-row]').first().waitFor();
+  await shows(page,fids,'F002 L010 F001 F006 F003 L011 F004 - -','the server still sorts');
+  await page.goto(`${url}#/programs/web_bounty%2Forchard/web/findings`);await page.locator('tr[data-finding-id]').first().waitFor();
+}));

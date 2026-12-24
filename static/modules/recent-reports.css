@@ -24,6 +24,7 @@
 .recent-table :is(th,td):first-child{padding-left:var(--space-4)}
 .recent-table :is(td.recent-sev,td.recent-dup,td.recent-subm){width:1%;white-space:nowrap}
 .recent-table td.recent-subm .badge{margin:0}
+.recent-table td.recent-subm .badge+.badge{margin-left:4px}
 .recent-table td.date{white-space:nowrap;color:var(--text-2)}
 .recent-pager{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-3);padding:var(--space-2) var(--space-4)}
 .recent-program-popover{width:min(340px,calc(100vw - 16px))}

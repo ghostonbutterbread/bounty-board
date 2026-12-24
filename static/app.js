@@ -137,6 +137,13 @@
   // finding can still be submitted; after that an unset risk shows nothing.
   // Keys and ranks come from filter-bar.js; without it nothing is shown or ranked.
   const FB = window.BoardFilterBar || null;
+  // The Board opens without sort-stack.js too: lists keep their own order and headers are plain text.
+  if(!window.BoardSort){
+    console.warn('modules/sort-stack.js did not load: lists cannot be sorted by column until the page is reloaded.');
+    window.BoardSort={load:()=>[],save:()=>({key:'',dir:'asc'}),click:steps=>steps,describe:()=>'',sortRows:rows=>rows,barHtml:()=>'',
+      headerHtml:(key,steps,columns,attr,extra='')=>`<th ${extra}>${esc(columns[key].label)}</th>`};
+  }
+  const BoardSort = window.BoardSort;
   const DUP_LABELS=Object.fromEntries(FB?.DUPLICATE_RISKS || []);
   const dupKey = finding => FB ? FB.keys.duplicateRisk(finding) : 'none';
   const dupRank = finding => FB ? FB.DUPLICATE_RISK_RANK[dupKey(finding)] : 0;
@@ -343,12 +350,12 @@
 
   // Visual tooltips for [data-tip] and truncated .truncate text. The full text
   // is already in the accessible tree; the tooltip only reveals it visually.
-  let tipTimer=0, tipEl=null;
-  function hideTip(){clearTimeout(tipTimer);tipEl?.remove();tipEl=null;}
+  let tipTimer=0, tipEl=null, tipFor=null;
+  function hideTip(){clearTimeout(tipTimer);tipEl?.remove();tipEl=tipFor=null;}
   function showTip(target){
     const text=target.dataset.tip || (target.classList.contains('truncate') && (target.scrollWidth>target.clientWidth || target.scrollHeight>target.clientHeight+1) ? target.textContent : '');
     if(!text?.trim())return;
-    hideTip();tipTimer=setTimeout(()=>{
+    hideTip();tipFor=target;tipTimer=setTimeout(()=>{
       if(!target.isConnected)return;
       tipEl=document.createElement('div');tipEl.className='tooltip';tipEl.setAttribute('role','tooltip');tipEl.textContent=text.trim();uiLayer.append(tipEl);
       const r=target.getBoundingClientRect(), w=tipEl.offsetWidth, h=tipEl.offsetHeight, vw=document.documentElement.clientWidth;
@@ -360,7 +367,8 @@
   document.addEventListener('mouseout',event=>{if(event.target.closest?.('[data-tip],.truncate'))hideTip();});
   document.addEventListener('focusin',event=>{const t=event.target.closest?.('[data-tip]');if(t)showTip(t);else hideTip();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')hideTip();});
-  document.addEventListener('scroll',hideTip,true);
+  // Focusing something off screen scrolls to it: that scroll must not cancel its own tooltip.
+  document.addEventListener('scroll',()=>{if(tipEl || tipFor!==document.activeElement)hideTip();},true);
 
   // Searchable program picker (combobox + listbox). onPick receives a program id.
   function openProgramPicker(trigger, onPick, options={}) {

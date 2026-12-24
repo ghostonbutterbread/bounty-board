@@ -341,6 +341,13 @@ test('report markers, template placeholders, archive then delete permanently',{t
   assert.equal(await row('A02').locator('.evidence-report').count(),0);
   await row('A02').locator('.report-missing').focus();
   await page.getByRole('tooltip').getByText(/no report_path/).waitFor();
+  // Focus that has to scroll to its target still shows the tooltip.
+  const size=page.viewportSize();await page.setViewportSize({width:size.width,height:480});
+  await page.evaluate(()=>{document.activeElement.blur();scrollTo(0,0);});await page.getByRole('tooltip').waitFor({state:'detached'});
+  await row('A02').locator('.report-missing').focus();
+  await page.getByRole('tooltip').getByText(/no report_path/).waitFor();
+  assert.ok(await page.evaluate(()=>scrollY>0),'the focus scrolled');
+  await page.setViewportSize(size);
   assert.equal(await row('A05').locator('.placeholder-badge').innerText(),'Template placeholder');
   assert.equal(await row('A06').locator('.placeholder-badge').count(),1);
   assert.equal(await row('A04').locator('.placeholder-badge').count(),0);
