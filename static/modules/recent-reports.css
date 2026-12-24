@@ -24,6 +24,7 @@
 .recent-table :is(th,td):first-child{padding-left:var(--space-4)}
 .recent-table :is(td.recent-sev,td.recent-dup,td.recent-subm){width:1%;white-space:nowrap}
 .recent-table td.recent-subm .badge{margin:0}
+.recent-table td.recent-platform{width:1%;white-space:nowrap;font-size:var(--text-sm)}
 .recent-table td.recent-subm .badge+.badge{margin-left:4px}
 .recent-table td.date{white-space:nowrap;color:var(--text-2)}
 .recent-pager{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-3);padding:var(--space-2) var(--space-4)}
@@ -93,9 +94,14 @@
 .recent-where .recent-class-label{display:inline}
 .recent-where .recent-class-label{color:inherit}
 .recent-panel{container:results / inline-size}
-@container results (max-width: 1080px){
-  /* Middle widths: the lane column goes; the program cell keeps the family. */
+@container results (max-width: 1180px){
+  /* Middle widths: the lane column goes (the program cell keeps the family) and a submission's
+     result goes under its state, so every column fits without sideways scrolling. */
   .recent-table .recent-lane-cell{display:none}
+  .recent-table td.recent-subm{white-space:normal}
+  .recent-table td.recent-subm .pick-trigger{display:inline-flex;flex-direction:column;align-items:flex-start;gap:4px}
+  .recent-table td.recent-subm .badge+.badge{margin-left:0}
+  .recent-table td.recent-class{min-width:104px}
 }
 @container results (max-width: 860px){
   /* Narrow results column: each report is a card. The header row goes, so the
@@ -113,11 +119,12 @@
   .recent-table td.recent-class .recent-class-sub{margin-left:4px}
   .recent-table td.recent-program{order:3;font-size:var(--text-xs)}
   .recent-table td.recent-program .id{display:none}
+  .recent-table td.recent-platform{order:3;width:auto;font-size:var(--text-xs);color:var(--text-2)}
   .recent-table td.date{order:4;margin-left:auto;font-size:var(--text-xs)}
   .recent-table td.recent-na{order:5;width:auto}
 }
 @container results (min-width: 860.02px){
-  .recent-table td.recent-report{min-width:240px}
+  .recent-table td.recent-report{min-width:200px}
 }
 /* A row a pill edit moved out of the filter: kept in place, dimmed, until a filter change or Refresh list. */
 .recent-table tr.is-stale>td{opacity:.55}

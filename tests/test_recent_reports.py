@@ -122,6 +122,9 @@ class IndexTests(Base):
         self.assertEqual(self.paths(query='profile xss'), ['confirmed/xss-profile.md'])  # title + path, all terms
         self.assertEqual(self.paths(query='Profile XSS'), ['confirmed/xss-profile.md'])  # case-insensitive
         self.assertEqual(self.paths(query='zebra'), [])  # body text is not matched
+        self.assertEqual(self.paths(query='Globex'), ['sqli.md'])  # program name
+        self.assertEqual(self.paths(query='acme redirect'), ['raw/redirect-evidence.md'])  # program name + title or path
+        self.assertEqual(self.paths(query='web_bounty'), [])  # the family is not part of the name
         out = self.index.recent(programs=['web_bounty/acme'], lane='web')
         programs = {p['id']: p['count'] for p in out['facets']['programs']}
         lanes = {l['name']: l['count'] for l in out['facets']['lanes']}
@@ -759,12 +762,69 @@ class DuplicateRiskTests(unittest.TestCase):
         self.assertEqual((hit['duplicate_risk'], hit['submission']['state']), (None, 'dropped'))
 
 
+class PlatformTests(unittest.TestCase):
+    """The bounty platform a program is on: filter, facet, order and item field."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='recent-platform-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / 'root'
+        facet_root(self.root)
+        write_lane(self.root, 'web_bounty', 'thirdco', 'web', findings=[], reports={'loose.md': '# Loose\n'})
+        touch(self.root / 'web_bounty/thirdco/web/reports/loose.md', 9 * 3600, time.time())
+        self.answers = {'facetco': ('hackerone', False), 'otherco': ('bugcrowd', False), 'thirdco': ('not_recorded', False)}
+        self.index = make_index(self.root, platform_of=lambda root, family, program: self.answers[program])
+        self.addCleanup(self.index.close)
+        self.index.refresh()
+
+    def names(self, **kw):
+        return [PATH.get(i['path'], i['path']) for i in self.index.recent(limit=200, **kw)['items']]
+
+    def test_filter_facet_and_item(self):
+        self.assertEqual(self.names(platforms=['bugcrowd']), ['O301', 'scratch'])
+        self.assertEqual(self.names(platforms=['bugcrowd', 'not_recorded']), ['O301', 'scratch', 'loose.md'])
+        self.assertEqual(self.names(platforms=['hackerone'], severities=['high']), ['A201', 'F101'])
+        self.assertEqual(self.names(platforms=['yeswehack']), [])
+        out = self.index.recent(platforms=['bugcrowd'], severities=['high'])
+        self.assertEqual([(f['key'], f['count']) for f in out['facets']['platforms']],
+                         [('hackerone', 2), ('bugcrowd', 1), ('intigriti', 0), ('yeswehack', 0), ('other', 0), ('not_recorded', 0)],
+                         'every platform is listed; counts ignore the platform filter and follow the others')
+        self.assertEqual({p['id']: p['count'] for p in out['facets']['programs']}, {'web_bounty/otherco': 1})
+        self.assertEqual(out['items'][0]['platform'], 'bugcrowd')
+
+    def test_order_keeps_unrecorded_last_both_ways(self):
+        def runs(order):
+            seen = [i['platform'] for i in self.index.recent(limit=200, order=order)['items']]
+            return [p for n, p in enumerate(seen) if not n or seen[n - 1] != p]
+        self.assertEqual(runs('platform'), ['bugcrowd', 'hackerone', 'not_recorded'])
+        self.assertEqual(runs('-platform'), ['hackerone', 'bugcrowd', 'not_recorded'])
+        self.assertEqual(self.names(order=['platform', 'severity'])[:3], ['O301', 'scratch', 'F102'])
+
+    def test_a_failed_lookup_is_a_warning_and_a_change_shows_after_a_pass(self):
+        self.assertNotIn('platform_unavailable', self.index.recent()['warnings'])
+        self.answers['thirdco'] = ('not_recorded', True)
+        self.index.refresh()
+        self.assertIn('platform_unavailable', self.index.recent()['warnings'])
+        self.answers['thirdco'] = ('intigriti', False)
+        self.index.refresh()
+        out = self.index.recent(platforms=['intigriti'])
+        self.assertEqual((out['total'], 'platform_unavailable' in out['warnings']), (1, False))
+
+    def test_an_index_without_a_lookup_records_none(self):
+        plain = make_index(self.root)
+        self.addCleanup(plain.close)
+        plain.refresh()
+        self.assertEqual({i['platform'] for i in plain.recent(limit=200)['items']}, {'not_recorded'})
+
+
 class FacetAPITests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='recent-facets-api-')
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / 'root'
         facet_root(self.root)
+        pull = self.root / 'scopes/otherco/scope-pull.json'
+        pull.parent.mkdir(parents=True)
+        pull.write_text(json.dumps({'platform': 'bugcrowd'}))
         self.server = make_test_server(self.root, port=0)
         self.server.search_index.interval = 0.05
         self.port = self.server.server_port
@@ -778,12 +838,14 @@ class FacetAPITests(unittest.TestCase):
                                  'order': 'severity'})
         self.assertEqual(status, 200)
         self.assertEqual([PATH[i['path']] for i in body['items']], ['F102', 'O301'])
-        self.assertEqual(set(body['facets']), {'programs', 'lanes', 'severities', 'duplicate_risks', 'classes', 'submissions'})
+        self.assertEqual(set(body['facets']), {'programs', 'platforms', 'lanes', 'severities', 'duplicate_risks', 'classes', 'submissions'})
         status, body = self.get({'submission': 'none', 'order': 'class'})
         self.assertEqual((status, [PATH[i['path']] for i in body['items']]), (200, ['notes', 'scratch']))
         status, body = self.get({'duplicate_risk': ['not_set', 'low'], 'order': 'focus'})
         self.assertEqual((status, [PATH[i['path']] for i in body['items']][:3]), (200, ['A201', 'F101', 'F102']))
         self.assertEqual(self.get({'lane': 'api'})[1]['total'], 1, 'single lane still accepted')
+        status, body = self.get({'platform': 'bugcrowd'})
+        self.assertEqual((status, [PATH[i['path']] for i in body['items']]), (200, ['O301', 'scratch']))
         self.assertEqual(self.get('within=604800&order=newest')[0], 200, 'canonical link parameters unchanged')
         status, body = self.get({'order': ['class', '-severity']})
         self.assertEqual((status, body['order']), (200, 'class,-severity'))
@@ -794,7 +856,8 @@ class FacetAPITests(unittest.TestCase):
         for bad in ('severity=urgent', 'severity=HIGH', 'severity=', 'class=bogus', 'class=XSS', 'submission=pending',
                     'lane=web&lane=bogus', 'order=popular', '&'.join(['severity=high'] * 9), '&'.join(['lane=web'] * 6),
                     '&'.join(['submission=none'] * 8), '&'.join(['class=xss'] * 20),
-                    'duplicate_risk=certain', 'duplicate_risk=LOW', 'duplicate_risk=', '&'.join(['duplicate_risk=low'] * 7)):
+                    'duplicate_risk=certain', 'duplicate_risk=LOW', 'duplicate_risk=', '&'.join(['duplicate_risk=low'] * 7),
+                    'platform=ctfbox', 'platform=HackerOne', 'platform=', '&'.join(['platform=other'] * 7)):
             with self.subTest(bad=bad[:60]):
                 status, body = self.get(bad)
                 self.assertEqual((status, body['error']), (400, 'invalid_recent_reports'))
@@ -803,6 +866,7 @@ class FacetAPITests(unittest.TestCase):
                          [f'class={k}' for k, _ in finding_facets.class_options()] +
                          [f'submission={k}' for k, _ in finding_facets.SUBMISSIONS] +
                          [f'duplicate_risk={k}' for k, _ in finding_facets.DUPLICATE_RISKS] +
+                         [f'platform={k}' for k, _ in finding_facets.PLATFORMS] +
                          [f'lane={k}' for k in sorted(set().union(*app.FAMILIES.values()))] + ['order=class', 'q=x', 'hide_na=1'])
         self.assertEqual(self.get(every)[0], 200, 'every option once is within the caps')
 

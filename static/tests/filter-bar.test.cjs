@@ -46,9 +46,11 @@ test('class order: labels A to Z, Unclassified, then No linked finding', () => {
   assert.deepEqual(labels, [...labels].sort());
 });
 test('labels match finding_facets.py', () => {
-  // Python: SUBMISSIONS, SEVERITIES and DUPLICATE_RISKS in finding_facets.py (same order and text).
+  // Python: SUBMISSIONS, SEVERITIES, DUPLICATE_RISKS and PLATFORMS in finding_facets.py (same order and text).
   const py = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../finding_facets.py'), 'utf8');
   for (const [key, label] of [...rail.SUBMISSIONS, ...rail.SEVERITIES, ...rail.DUPLICATE_RISKS]) assert.ok(py.includes(key === 'none' ? `(NONE, '${label}')` : `('${key}', '${label}')`), `${key} ${label}`);
+  const platforms = /^PLATFORMS = \(([\s\S]*?\)\))\n/m.exec(py)[1].replace('PLATFORM_NOT_RECORDED', "'not_recorded'");
+  assert.deepEqual([...platforms.matchAll(/\('(\w+)', '([^']+)'\)/g)].map(m => [m[1], m[2]]), rail.PLATFORMS);
 });
 // Review round 1, R1: a cold-start row is a copy of the server's item.finding,
 // where class is an object; it must bucket into the class the server used.

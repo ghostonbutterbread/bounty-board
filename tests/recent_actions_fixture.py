@@ -8,6 +8,7 @@ generated navigation, plus the fake BBH writer from test_ledger_actions unless
 readonly. nostate runs with the writer but without a Board state directory; norisk
 with a writer that does not know duplicate_risk. FIXTURE_FINDINGS, a JSON object
 {fid: {field: value}}, sets more ledger fields before the server starts.
+FIXTURE_TWIN=1 adds binaries/orchard, a second program with a name already in use.
 A -live suffix turns on live editing (the report editor's live branch).
 Prints the port. Synthetic data only.
 """
@@ -85,6 +86,18 @@ for name, items in programs.items():
         age += 1
         os.utime(path, (now - age * 600, now - age * 600))
     (lane / 'ledgers/ledger.json').write_text(json.dumps({'findings': ledger}))
+
+if os.environ.get('FIXTURE_TWIN') == '1':
+    twin = root / 'binaries/orchard/apk'
+    (twin / 'reports').mkdir(parents=True)
+    (twin / 'ledgers').mkdir()
+    (twin / 'ledgers/ledger.json').write_text(json.dumps({'findings': []}))
+    (twin / 'reports/apk-notes.md').write_text('# Installer notes\n')
+
+# The platform each program is on, as BBH's scope puller records it.
+for name, platform in (('orchard', 'hackerone'), ('lantern', 'bugcrowd')):
+    (root / 'scopes' / name).mkdir(parents=True)
+    (root / 'scopes' / name / 'scope-pull.json').write_text(json.dumps({'platform': platform}))
 
 writer = None
 if mode != 'readonly':

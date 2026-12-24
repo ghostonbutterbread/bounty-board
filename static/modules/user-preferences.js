@@ -11,7 +11,7 @@
     'bounty-board-recent-panel-show-na', 'bounty-board-recent-panel-order', 'bounty-board-engagement-links', 'bounty-board-hunt-set', 'bounty-board-hunt-recent',
   ];
   const fields = ['copyOnSelect', 'ctrlCCopy', 'ctrlVPaste', 'shortcut', 'dock'];
-  const listFields = ['window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'dups', 'classes'];
+  const listFields = ['window', 'order', 'nav', 'hideNa', 'programs', 'platforms', 'lanes', 'subs', 'sevs', 'dups', 'classes'];
   const lists = {recent: 'bounty-board-recent-reports', submissions: 'bounty-board-submissions'};
   const terminalKey = 'bounty-board-terminal:v1';
   const marker = 'bounty-board-preferences-migrated:v1';

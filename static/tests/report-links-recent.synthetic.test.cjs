@@ -222,9 +222,9 @@ test('Recent reports view: newest first across programs, filters, sort, links; d
   await setFacetValues(page, 'lane', ['api']);
   await rowsSettled(['API token report']);
   await setFacetValues(page, 'lane', []);
-  await page.getByLabel('Filter recent reports by title or path').fill('invoice');
+  await page.getByLabel('Filter recent reports by title, path or program').fill('invoice');
   await rowsSettled(['Invoice IDOR report']);
-  await page.getByLabel('Filter recent reports by title or path').fill('');
+  await page.getByLabel('Filter recent reports by title, path or program').fill('');
   await page.locator('#recent-order').selectOption('oldest');
   await rowsSettled(['Globex old draft', 'Acme working notes', 'API token report', 'Invoice IDOR report', 'Initech APK notes', 'Stored XSS report', 'Globex SQLi report']);
   await page.locator('#recent-order').selectOption('newest');
@@ -281,7 +281,7 @@ test('Recent view: 7-day default, every filter round-trips through the URL with 
   await page.locator('.facet-popover label.option', {hasText: 'globex'}).locator('input').check();
   await page.getByRole('button', {name: 'Done'}).click();
   await setFacetValues(page, 'lane', ['web']);
-  await page.getByLabel('Filter recent reports by title or path').pressSequentially('report', {delay: 30});
+  await page.getByLabel('Filter recent reports by title, path or program').pressSequentially('report', {delay: 30});
   await page.locator('#recent-order').selectOption('oldest');
   await setOption(page, '#recent-nav', true);
   await recentSettled(page, FULL_ROWS);
@@ -301,7 +301,7 @@ test('Recent view: 7-day default, every filter round-trips through the URL with 
   assert.equal(hashOf(cold), FULL);
   assert.match(await facetText(cold, 'window'), /All/);
   assert.equal(await facetText(cold, 'lane'), 'Lane: web');
-  assert.equal(await cold.getByLabel('Filter recent reports by title or path').inputValue(), 'report');
+  assert.equal(await cold.getByLabel('Filter recent reports by title, path or program').inputValue(), 'report');
   assert.equal(await facetText(cold, 'opts'), 'Options: generated');
   assert.equal(await cold.locator('#recent-order').inputValue(), 'oldest');
   assert.equal(await cold.locator('[data-facet-chip="program"]').count(), 2);
@@ -315,7 +315,7 @@ test('Recent view: 7-day default, every filter round-trips through the URL with 
   await cold.goto(`${url}#/recent?within=all&q=${encodeURIComponent(hostile)}&program=${encodeURIComponent('web_bounty/acme-cloud')}`);
   await cold.reload();
   await cold.locator('.recent-panel .empty').waitFor();
-  assert.equal(await cold.getByLabel('Filter recent reports by title or path').inputValue(), hostile);
+  assert.equal(await cold.getByLabel('Filter recent reports by title, path or program').inputValue(), hostile);
   assert.equal(await cold.evaluate(() => window.__pwned), undefined);
   assert.equal(await cold.locator('#app img').count(), 0);
   assert.deepEqual(coldErrors, []);

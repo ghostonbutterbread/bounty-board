@@ -24,6 +24,10 @@ DUPLICATE_RISKS = (('high', 'High'), ('medium', 'Medium'), ('low', 'Low'), ('unk
 # Best to work on first: a likely duplicate goes last, no answer sits between.
 DUPLICATE_RISK_RANK = {'low': 0, 'medium': 1, 'unknown': 2, 'not_set': 2, 'high': 3, NONE: 4}
 UNCLASSIFIED = 'unclassified'
+# The bounty platform a program is on (program_platform.py): a property of the program, not of a finding.
+PLATFORM_NOT_RECORDED = 'not_recorded'
+PLATFORMS = (('hackerone', 'HackerOne'), ('bugcrowd', 'Bugcrowd'), ('intigriti', 'Intigriti'), ('yeswehack', 'YesWeHack'),
+             ('other', 'Other'), (PLATFORM_NOT_RECORDED, 'Not recorded'))
 # Submission states that mean "not submitted yet" (finding-actions.js submission()).
 NOT_SUBMITTED = frozenset({'', 'not_submitted', 'not submitted', 'none', 'draft', 'unsubmitted'})
 RESULTS = frozenset({'valid', 'duplicate'})
@@ -118,8 +122,9 @@ def class_sort(key, label):
 # first direction or reversed with a leading "-": ["severity", "-duplicate_risk"]. static/modules/sort-stack.js
 # builds the same list from clicks on the column headers.
 SOLO_ORDERS = ('newest', 'oldest', 'focus')
-ORDER_COLUMNS = ('severity', 'duplicate_risk', 'submission', 'class', 'program', 'lane', 'title')
+ORDER_COLUMNS = ('severity', 'duplicate_risk', 'submission', 'platform', 'class', 'program', 'lane', 'title')
 _SUBMISSION_RANK = {key: i for i, (key, _) in enumerate(SUBMISSIONS)}
+_PLATFORM_LABELS = dict(PLATFORMS)
 # Highest first: what was not assessed goes last, instead of between high and medium.
 _DUPLICATE_RISK_HIGH_FIRST = {'high': 0, 'medium': 1, 'low': 2, 'unknown': 3, 'not_set': 3, NONE: 4}
 
@@ -144,13 +149,15 @@ def order_with_ties(order):
 
 def order_key(column, reverse, value, class_labels=None):
     """(missing, rank) for one row's value in one column. Rows without a value (no linked finding, unknown
-    severity, unclassified) come last in both directions; text columns are reversed by the caller."""
+    severity, unclassified, platform not recorded) come last in both directions; text columns are reversed by the caller."""
     if column == 'severity':
         return (2 if value == NONE else 1 if value == 'unknown' else 0, SEVERITY_RANK[value] * (-1 if reverse else 1))
     if column == 'duplicate_risk':
         return 0, (_DUPLICATE_RISK_HIGH_FIRST if reverse else DUPLICATE_RISK_RANK)[value]
     if column == 'submission':
         return int(value == NONE), _SUBMISSION_RANK[value] * (-1 if reverse else 1)
+    if column == 'platform':
+        return int(value == PLATFORM_NOT_RECORDED), _PLATFORM_LABELS[value].lower()
     if column == 'class':
         return class_sort(value, (class_labels or {}).get(value, value))
     return 0, value.lower()

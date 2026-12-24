@@ -998,7 +998,9 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
         live = LiveReports(live_root[0], live_edit_dir, editable=lambda relative, text: not generated_navigation(relative, text))
     from search_index import SearchIndex
     from report_publisher import generated_navigation as _generated_navigation
-    search_index = SearchIndex(root_snapshot, FAMILIES, read_file, ledger, _generated_navigation)
+    from program_platform import ProgramPlatforms
+    search_index = SearchIndex(root_snapshot, FAMILIES, read_file, ledger, _generated_navigation,
+                               platform_of=ProgramPlatforms(engagement_link).lookup)
     search_slots = threading.BoundedSemaphore(4)
     # Recon intel (recon_intel.py): read-only URL index / JS library summaries, computed in the background.
     # Scope check (scope_check.py): BBH classify through the --bbh launcher, read-only, on the recon worker.
@@ -1799,6 +1801,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
             lanes = set().union(*FAMILIES.values())
             # Repeatable filters: name -> (allowed values, most repeats).
             repeatable = {'program': (None, 100), 'lane': (lanes, len(lanes)),
+                          'platform': ({k for k, _ in finding_facets.PLATFORMS}, len(finding_facets.PLATFORMS)),
                           'severity': ({k for k, _ in finding_facets.SEVERITIES}, len(finding_facets.SEVERITIES)),
                           'duplicate_risk': ({k for k, _ in finding_facets.DUPLICATE_RISKS}, len(finding_facets.DUPLICATE_RISKS)),
                           'class': ({k for k, _ in finding_facets.class_options()}, len(finding_facets.class_options())),
@@ -1847,7 +1850,8 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                                                            include_navigation=nav == '1', na_keys=na_keys, hide_na=hide_na == '1',
                                                            severities=params.get('severity', []), classes=params.get('class', []),
                                                            submissions=params.get('submission', []),
-                                                           duplicate_risks=params.get('duplicate_risk', [])))
+                                                           duplicate_risks=params.get('duplicate_risk', []),
+                                                           platforms=params.get('platform', [])))
             finally:
                 search_slots.release()
 

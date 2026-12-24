@@ -15,7 +15,7 @@ from search_index import SearchIndex, fold, parse_terms, ranges_for
 from tests.search_fixture import small_root, write_lane
 
 
-def make_index(root):
+def make_index(root, platform_of=None):
     from report_publisher import generated_navigation
 
     def snapshot():
@@ -25,7 +25,7 @@ def make_index(root):
             return canonical, 'id', f'{canonical}:{stat.st_dev}:{stat.st_ino}'
         except OSError:
             return None
-    return SearchIndex(snapshot, app.FAMILIES, app.read_file, app.ledger, generated_navigation, interval=0.05)
+    return SearchIndex(snapshot, app.FAMILIES, app.read_file, app.ledger, generated_navigation, platform_of=platform_of, interval=0.05)
 
 
 class Base(unittest.TestCase):

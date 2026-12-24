@@ -33,6 +33,9 @@
   // How likely the finding is a duplicate. "Not set": nobody assessed it; "Unknown": someone looked and had no data.
   const DUPLICATE_RISKS = [['high', 'High'], ['medium', 'Medium'], ['low', 'Low'], ['unknown', 'Unknown'], ['not_set', 'Not set'],
     [NONE, 'No linked finding']];
+  // The bounty platform a program is on (item.platform from the server, program_platform.py).
+  const PLATFORMS = [['hackerone', 'HackerOne'], ['bugcrowd', 'Bugcrowd'], ['intigriti', 'Intigriti'], ['yeswehack', 'YesWeHack'],
+    ['other', 'Other'], ['not_recorded', 'Not recorded']];
   const DUPLICATE_RISK_RANK = {low: 0, medium: 1, unknown: 2, not_set: 2, high: 3, [NONE]: 4}; // best to work on first
   const UNCLASSIFIED = 'unclassified';
   const NOT_SUBMITTED = new Set(['', 'not_submitted', 'not submitted', 'none', 'draft', 'unsubmitted']);
@@ -212,7 +215,7 @@
   const openKey = () => open?.key || null;
   const close = () => { if (open) root.BoardUI?.closePopover(false); };
 
-  const api = {NONE, SUBMISSIONS, SEVERITIES, SEVERITY_RANK, DUPLICATE_RISKS, DUPLICATE_RISK_RANK, UNCLASSIFIED, keys, isOpen, compareFocus, classOptions, classSort, compareClass, whenReady,
+  const api = {NONE, SUBMISSIONS, SEVERITIES, SEVERITY_RANK, DUPLICATE_RISKS, DUPLICATE_RISK_RANK, PLATFORMS, UNCLASSIFIED, keys, isOpen, compareFocus, classOptions, classSort, compareClass, whenReady,
     barHtml, paintBar, chipsHtml, openFacet, refresh, openKey, close, summary, totalActive, activeCount,
     useTaxonomy: t => { taxonomy = t; }};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

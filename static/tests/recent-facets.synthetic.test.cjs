@@ -12,9 +12,9 @@ const {chromium}=require('playwright');
 
 const repo=path.resolve(__dirname,'../..');
 
-async function withBoard(mode,run,{viewport={width:1360,height:900},theme}={}){
+async function withBoard(mode,run,{viewport={width:1360,height:900},theme,env={}}={}){
   const base=fs.mkdtempSync(path.join(os.tmpdir(),'recent-actions-'));
-  const child=spawn('python3',['-u','tests/recent_actions_fixture.py',base,mode],{cwd:repo,env:{...process.env,PYTHONPATH:`${repo}:${repo}/tests`},stdio:['ignore','pipe','inherit']});
+  const child=spawn('python3',['-u','tests/recent_actions_fixture.py',base,mode],{cwd:repo,env:{...process.env,...env,PYTHONPATH:`${repo}:${repo}/tests`},stdio:['ignore','pipe','inherit']});
   let browser;
   try {
     const port=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exited ${code}`)));child.stdout.once('data',d=>resolve(Number(String(d).trim())));});
@@ -51,7 +51,7 @@ test('Recent filter bar: dropdowns with counts, OR within and AND across facets,
   const bad=[];context.on('response',r=>{if(r.url().includes('/api/recent-reports')&&r.status()>=400)bad.push(r.url());});
   await page.goto(`${url}#/recent?within=all&order=newest`);
   await page.locator(`.recent-table tr[data-path="${REPORT}"]`).waitFor();
-  assert.deepEqual(await page.locator('[data-facet-open]').evaluateAll(bs=>bs.map(b=>b.dataset.facetOpen)),['sub','sev','dup','class','window','program','lane','opts']);
+  assert.deepEqual(await page.locator('[data-facet-open]').evaluateAll(bs=>bs.map(b=>b.dataset.facetOpen)),['sub','sev','dup','class','platform','window','program','lane','opts']);
   assert.equal(await facetText(page,'window'),'Modified: All');
   assert.equal(await page.locator('[data-facet-open="window"]').evaluate(b=>b.classList.contains('is-active')),true,'All is not the 7-day default');
   assert.equal(await page.locator('[data-facet-open="sev"]').getAttribute('aria-haspopup'),'true');
@@ -222,7 +222,7 @@ test('Default Submissions empty state, and the bar at 375 px: wraps, popover ins
   assert.ok(box.x>=0 && box.x+box.width<=375,`popover inside the viewport: ${JSON.stringify(box)}`);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=375),'no horizontal overflow');
   await page.keyboard.press('Escape');
-  for(const key of ['sub','sev','dup','class','window','program','lane','opts']){
+  for(const key of ['sub','sev','dup','class','platform','window','program','lane','opts']){
     const b=await page.locator(`[data-facet-open="${key}"]`).boundingBox();
     assert.ok(b.x>=0 && b.x+b.width<=375,`${key} button fits`);
   }
@@ -256,4 +256,82 @@ test('N1: Tab and Shift+Tab stay inside an open facet popover',{timeout:90000},(
   assert.equal(await page.locator('[data-facet-open="sev"]').getAttribute('aria-expanded'),'true');
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(()=>document.activeElement?.dataset.facetOpen),'sev');
+}));
+
+test('Platform: column between Submission and Modified, filter, sort, link, memory and Show only',{timeout:120000},()=>withBoard('readonly',async({page,url})=>{
+  await page.goto(`${url}#/recent?within=all&order=newest`);
+  await page.locator(`.recent-table tr[data-path="${REPORT}"]`).waitFor();
+  const heads=await page.locator('.recent-table thead th').evaluateAll(hs=>hs.map(h=>h.querySelector('[data-recent-sort]')?.dataset.recentSort ?? null));
+  assert.deepEqual(heads.slice(heads.indexOf('submission'),heads.indexOf('modified')+1),['submission','platform','modified']);
+  const cells=()=>page.locator('.recent-table tr[data-recent-row]').evaluateAll(rs=>rs.map(r=>[r.dataset.program.split('/')[1],r.querySelector('td.recent-platform').textContent]));
+  assert.deepEqual([...new Set((await cells()).map(String))].sort(),['lantern,Bugcrowd','orchard,HackerOne']);
+  const all=(await cells()).length, lantern=(await cells()).filter(c=>c[0]==='lantern').length;
+  const pop=await facet(page,'platform');
+  assert.deepEqual((await options(pop)).map(o=>[o[0],o[1]]),[['HackerOne',String(all-lantern)],['Bugcrowd',String(lantern)],['Intigriti','0'],['YesWeHack','0'],['Other','0'],['Not recorded','0']]);
+  await pop.locator('input[value="bugcrowd"]').check();
+  await page.waitForFunction(n=>document.querySelectorAll('.recent-table tr[data-recent-row]').length===n,lantern);
+  assert.equal(await facetText(page,'platform'),'Platform: Bugcrowd');
+  assert.equal(new URL(page.url()).hash,'#/recent?within=all&platform=bugcrowd&order=newest');
+  assert.equal((await options(pop)).find(o=>o[0]==='HackerOne')[1],String(all-lantern),'counts ignore the platform selection');
+  // Filtering one platform out is ticking the others.
+  await pop.locator('input[value="hackerone"]').check();await pop.locator('input[value="bugcrowd"]').uncheck();
+  await page.waitForFunction(n=>document.querySelectorAll('.recent-table tr[data-recent-row]').length===n,all-lantern);
+  await page.keyboard.press('Escape');
+  // A visit without a link remembers it, from this browser and from the server's copy.
+  await until(()=>page.evaluate(async()=>(await (await fetch('/api/user-preferences')).json()).preferences['list.recent.platforms']==='["hackerone"]'),'saved on the server');
+  await page.goto(`${url}#/dashboard`);await page.goto(`${url}#/recent`);await page.reload();
+  await until(async()=>await facetText(page,'platform')==='Platform: HackerOne','remembered');
+  // Unknown values in a link are dropped.
+  await page.goto(`${url}#/recent?within=all&platform=ctfbox&platform=bugcrowd&order=platform`);await page.reload();
+  await page.waitForFunction(()=>location.hash==='#/recent?within=all&platform=bugcrowd&order=platform');
+  await page.locator('[data-facet-clear-all]').click();
+  await page.goto(`${url}#/recent?within=all&order=-platform`);await page.reload();
+  await until(async()=>(await cells()).length===all,'every row');
+  assert.deepEqual((await cells()).map(c=>c[1]).filter((p,i,a)=>p!==a[i-1]),['HackerOne','Bugcrowd']);
+  await page.locator(`.recent-table tr[data-path="${L010}"] .recent-link`).click({button:'right'});
+  await page.getByRole('menuitem',{name:'Show only Bugcrowd',exact:true}).click();
+  await until(async()=>(await cells()).length===lantern,'only Bugcrowd');
+  // Submissions has the same filter.
+  await page.goto(`${url}#/submissions?within=all&platform=hackerone&order=newest`);await page.reload();
+  await until(async()=>JSON.stringify(await rowPaths(page))===JSON.stringify([F002]),'HackerOne submissions');
+}));
+
+test('The text box finds a program by name; programs with the same name say which family they are in',{timeout:90000},()=>withBoard('readonly',async({page,url})=>{
+  await page.goto(`${url}#/recent?within=all&order=newest`);await page.reload();
+  await page.locator('.recent-table tr[data-path="apk-notes.md"]').waitFor();
+  await page.getByLabel('Filter recent reports by title, path or program').fill('lantern');
+  const programs=()=>page.locator('.recent-table tr[data-recent-row]').evaluateAll(rs=>[...new Set(rs.map(r=>r.dataset.program))]);
+  await until(async()=>JSON.stringify(await programs())==='["web_bounty/lantern"]','only lantern');
+  assert.ok((await rowPaths(page)).includes('scratch/unmapped-notes.md'),'also a report whose title and path do not name it');
+  await page.getByLabel('Filter recent reports by title, path or program').fill('');
+  const pop=await facet(page,'program');
+  await until(async()=>(await options(pop)).length===3,'three programs');
+  assert.deepEqual((await options(pop)).map(o=>o[0]).sort(),['lantern','orchard binaries','orchard web_bounty']);
+  await pop.locator('input[value="binaries/orchard"]').check();
+  await until(async()=>JSON.stringify(await rowPaths(page))==='["apk-notes.md"]','the binaries program only');
+  assert.equal(await facetText(page,'program'),'Program: orchard (binaries)');
+  assert.match(await page.locator('[data-facet-chip="program"]').innerText(),/orchard \(binaries\)/);
+},{env:{FIXTURE_TWIN:'1'}}));
+
+test('The dashboard report list follows the program select, in both orders and in View all',{timeout:90000},()=>withBoard('readonly',async({page,url})=>{
+  const host=page.locator('#dashboard-recent-host'), programs=()=>host.locator('[data-recent-row]').evaluateAll(rs=>[...new Set(rs.map(r=>r.dataset.program))].sort());
+  await until(async()=>(await programs()).length===2,'both programs');
+  assert.match(await host.locator('.panel-head .hint').innerText(),/^Newest first across all programs/);
+  // A slow answer for the old choice must not replace the new one.
+  let held=0;
+  await page.route('**/api/recent-reports?*',async route=>{if(!held++)await new Promise(r=>setTimeout(r,1500));await route.continue().catch(()=>{});});
+  await page.locator('#dashboard-program').selectOption('web_bounty/orchard');
+  await page.locator('#dashboard-program').selectOption('web_bounty/lantern');
+  await until(async()=>JSON.stringify(await programs())==='["web_bounty/lantern"]','only lantern');
+  await page.waitForTimeout(1800);
+  assert.deepEqual(await programs(),['web_bounty/lantern'],'the late answer is dropped');
+  assert.match(await host.locator('.panel-head .hint').innerText(),/^Newest first in web_bounty\/lantern/);
+  await host.locator('[data-recent-panel-order="focus"]').click();
+  await until(async()=>/^Open findings in web_bounty\/lantern/.test(await host.locator('.panel-head .hint').innerText()) && (await programs()).length===1,'focus order keeps the program');
+  assert.deepEqual(await programs(),['web_bounty/lantern']);
+  await host.getByRole('link',{name:'View all'}).click();
+  await page.waitForFunction(()=>location.hash==='#/recent?within=all&program=web_bounty%2Flantern&order=focus');
+  await page.locator('.nav a[data-view="dashboard"]').click();
+  await page.locator('#dashboard-program').selectOption('');
+  await until(async()=>(await programs()).length===2,'all programs again');
 }));

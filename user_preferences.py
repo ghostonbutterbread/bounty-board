@@ -19,7 +19,7 @@ KEYS = frozenset({
     'terminal.copyOnSelect', 'terminal.ctrlCCopy', 'terminal.ctrlVPaste',
     'terminal.shortcut', 'terminal.dock',
 }) | frozenset(f'list.{name}.{field}' for name in ('recent', 'submissions') for field in
-              ('window', 'order', 'nav', 'hideNa', 'programs', 'lanes', 'subs', 'sevs', 'dups', 'classes'))
+              ('window', 'order', 'nav', 'hideNa', 'programs', 'platforms', 'lanes', 'subs', 'sevs', 'dups', 'classes'))
 MAX_BYTES = 2 * 1024 * 1024
 MAX_VALUE_BYTES = 128 * 1024
 # Column sorts: the columns each list can be sorted by ('' is the list's own order).

@@ -172,3 +172,11 @@ Checked by eye. Fixed that way: the result table overflowing sideways at 1024 px
 1. Submissions shows only reports (one per finding packet). A submitted finding without a report packet (in the fixture, an EXCEPTIONAL duplicate with no report file) does not appear. Should Submissions also list such findings, as a row without a report link?
 2. Default window for Submissions is All and for Recent 7 days. OK, or should Submissions remember the last window he picked across both views?
 3. Recent's default shows every submission state. Should it default to hiding Dropped (or to Not submitted), now that Submissions covers the submitted ones?
+
+## Platform filter (2026-12-24)
+
+- Request (Ryushe): filter Recent and Submissions by bounty platform (HackerOne, Bugcrowd, ...), "after submission and between submission and modified"; make the dashboard's report list follow its program select; let the text box find a program by name; tell two programs with the same name apart.
+- Platform is a filter button and a sortable column, both right before Modified. URL key `platform` (repeats; canonical place after `class`), stored preference `list.<recent|submissions>.platforms`, and "Show only HackerOne" in the row menu. Where the value comes from: `BACKEND_API.md`, "Platform". A program with no recorded platform stays listed as Not recorded; the status line says so when a scope file could not be read.
+- The text box matches title, path or program name. In the Program filter, a name that exists in two families shows its family, also on the button and the chip.
+- "Recently updated reports" on the dashboard sends the selected program; "View all" carries it.
+- Layout: the lane column now folds at 1180 px of results width (was 1080), where a submission's result also goes under its state, so the extra column causes no sideways scrolling from a 1280 px window up.
