@@ -2240,9 +2240,9 @@
     renderRecent();
     if(focusKey){const el=app.querySelector(`${focusKey[2]?'.tabs ':''}[${focusKey[0]}="${CSS.escape(focusKey[1])}"]`);el?.focus({preventScroll:true});}
     if(state.scrollToHighlight){const row=app.querySelector(`tr.highlight`);if(row){state.scrollToHighlight=false;row.scrollIntoView({block:'center',behavior:'smooth'});}}
-    reanchorPopover();
     syncRoute();
     for(const module of window.BoardModules || []){try{module.afterRender?.(moduleContext());}catch(error){console.error('Board module failed:',module?.name,error);}}
+    reanchorPopover(); // after the modules: the lists they fill hold the button of an open filter
     refreshButton.title=liveReportOpen() ? 'Refresh this report and its data without resetting the page. Shift+click reloads the whole Board.' : 'Reload the Board data';
     queueStuck();
     if(!state.loading){loadSelectedLane();loadSelectedReports();retryDeferredApply();}

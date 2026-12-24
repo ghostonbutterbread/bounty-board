@@ -335,3 +335,24 @@ test('The dashboard report list follows the program select, in both orders and i
   await page.locator('#dashboard-program').selectOption('');
   await until(async()=>(await programs()).length===2,'all programs again');
 }));
+
+test('An open filter stays open, with its picks, when the Board finishes loading behind it',{timeout:60000},()=>withBoard('readonly',async({page,url})=>{
+  let release, held=0;const gate=new Promise(r=>{release=r;});
+  await page.route('**/api/data*',async route=>{
+    const r=route.request();if(r.headers()['x-bounty-board-phase']==='summary' || r.url().includes('phase=identity'))return route.continue();
+    held++;await gate;await route.continue().catch(()=>{});});
+  await page.goto(`${url}#/recent?within=all&order=newest`);await page.reload();
+  await page.locator('.recent-table tr[data-recent-row]').first().waitFor();
+  const pop=await facet(page,'program');
+  await pop.locator('input[value="web_bounty/lantern"]').check();
+  await page.evaluate(()=>{document.querySelector('#recent-reports-host').dataset.before='1';});
+  assert.ok(held>0,'the full load is still on its way');
+  release();
+  await until(()=>page.evaluate(()=>!document.querySelector('#recent-reports-host').dataset.before),'the page was drawn again');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.facet-popover').count(),1,'still open');
+  assert.equal(await pop.locator('input[value="web_bounty/lantern"]').isChecked(),true);
+  assert.equal(await page.locator('[data-facet-open="program"]').getAttribute('aria-expanded'),'true');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(()=>document.activeElement?.dataset.facetOpen),'program','focus returns to the new button');
+}));
