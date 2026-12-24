@@ -814,7 +814,7 @@
   function attachSocket(id, container, tabApi, q, handlers) {
     const made = tabApi.createTerm({onData: d => send({t: 'in', d}), onResize: (cols, rows) => send({t: 'resize', cols, rows})});
     let ws = null, closed = false, failed = false, retry = 0, timer = null;
-    function send(message) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(message)); }
+    function send(message) { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; }
     function open() {
       if (closed) return;
       failed = false;
@@ -849,6 +849,7 @@
       focus() { made.term.focus(); },
       refit: made.refit,
       term: made.term,
+      send,
     };
     handles.set(id, handle);
     return handle;
@@ -1100,6 +1101,41 @@
     pills);
     return h('li', {}, button);
   }
+  // -- seen: a finished agent's green "done" clears when the user is really at it ------
+  // Herdr does not count an attached view as looking, so this view says when it is looked
+  // at: on input made inside it, or when it takes the keyboard right after a click or key
+  // (opening it), and only while this window has focus. A view left open on another device
+  // says nothing, so an agent that finishes there stays "done" until someone is back.
+  const SEEN_EVERY = 1500, SEEN_OWED = 15000, SEEN_RETRY = 30000, OPENED_WITHIN = 5000;
+  let lastInput = 0;   // the last real click or key anywhere on the page
+  for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, event => { if (event.isTrusted) lastInput = Date.now(); }, {capture: true, passive: true});
+  function watchPresence(el, send) {
+    let ready = false, owed = 0, next = 0, timer = null, at = null;
+    const here = () => document.visibilityState === 'visible' && document.hasFocus();
+    function tell() {
+      clearTimeout(timer); timer = null;
+      if (!ready || !owed) return;
+      if (!here() || Date.now() - owed > SEEN_OWED) { owed = 0; return; }
+      if (Date.now() < next) { timer = setTimeout(tell, next - Date.now()); return; }
+      if (!send({t: 'seen'})) { ready = false; return; }   // told again after the next hello
+      owed = 0; next = Date.now() + SEEN_EVERY;
+    }
+    const present = () => { if (here()) { owed = Date.now(); if (!timer) tell(); } };
+    const onInput = event => { if (event.isTrusted) present(); };
+    // Browsers also send a move when the page shifts under a resting mouse: only a new position counts.
+    const onMove = event => {
+      const was = at; at = `${event.screenX},${event.screenY}`;
+      if (event.isTrusted && was !== null && was !== at) present();
+    };
+    const onFocus = () => { if (Date.now() - lastInput < OPENED_WITHIN) present(); };
+    const listeners = [['keydown', onInput], ['pointerdown', onInput], ['pointerup', onInput], ['wheel', onInput], ['pointermove', onMove], ['focusin', onFocus]];
+    for (const [type, fn] of listeners) el.addEventListener(type, fn, {capture: true, passive: true});
+    return {
+      ready() { ready = true; tell(); },
+      failed() { next = Date.now() + SEEN_RETRY; },
+      stop() { clearTimeout(timer); timer = null; ready = false; for (const [type, fn] of listeners) el.removeEventListener(type, fn, {capture: true}); },
+    };
+  }
   function connectId(item) {
     const hash = BT()?.sha256hex ? BT().sha256hex(JSON.stringify([item.pane_id, item.terminal_id, item.session_ref])).slice(0, 12) : String(Date.now());
     return `connect-${hash}`;
@@ -1160,14 +1196,21 @@
         onClose: () => { if (key === selKey) rememberConnect(item, false); },
         connect: (container, tabApi) => {
           tabApi.setMeta('Real session on Hoster, no sandbox. Typing goes to the agent.');
-          let ended = false;
-          return attachSocket(id, container, tabApi, q, {
+          let ended = false, noted = false, handle = null;
+          const presence = watchPresence(container, message => !!handle?.send(message));
+          handle = attachSocket(id, container, tabApi, q, {
             message(message) {
-              if (message.type === 'hello') tabApi.setStatus('connected', 'Connected', 'Attached to the agent through Herdr.');
+              if (message.type === 'hello') { tabApi.setStatus('connected', 'Connected', 'Attached to the agent through Herdr.'); presence.ready(); }
+              else if (message.type === 'seen') {
+                if (message.cleared) { if (noted) tabApi.note(''); noted = false; if (key === selKey) loadAgents(true); }
+                else { presence.failed(); noted = true; tabApi.note(`The agent still shows as done in Herdr: ${message.message || 'it did not answer.'}`); }
+              }
               else if (message.type === 'exit') { ended = true; tabApi.setStatus('exited', 'Ended', 'The attach ended. Close the tab and connect again from the list.'); }
             },
             ended: () => ended,
+            disposed: () => presence.stop(),
           });
+          return handle;
         }});
     }
     return id;

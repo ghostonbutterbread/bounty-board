@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import terminal_connect as tc  # noqa: E402
 import terminal_sandbox as sb  # noqa: E402
 import terminal_service as ts  # noqa: E402
+from tests import fake_herdr  # noqa: E402
 from tests import terminal_fixture as fx  # noqa: E402
 from tests.terminal_ws_client import Client  # noqa: E402
 
@@ -57,7 +58,9 @@ class ConnectTests(unittest.TestCase):
         ]
         cls.write_state(cls.agents, busy=['w1:p9'])
         env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'FAKE_HERDR_STATE': str(cls.state),
-               'FAKE_HERDR_LOG': str(cls.log), 'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
+               'FAKE_HERDR_LOG': str(cls.log), 'FAKE_HERDR_SOCKET': str(cls.base / 'herdr.sock'),
+               'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
+        cls.api = fake_herdr.serve_api(cls.state, cls.log, cls.base / 'herdr.sock')
         cls.hub = tc.ConnectHub(enabled=True, root=cls.root, herdr=tc.Herdr(FAKE_HERDR, 'test-session', env=env),
                                 max_sessions=2, grace=0.5, pty_env=env)
         cls.server = ts.make_service(cls.root, port=0, allowed_origins=[ORIGIN], allowed_users=['ryu@example.test'],
@@ -74,6 +77,8 @@ class ConnectTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.api.shutdown()
+        cls.api.server_close()
         shutil.rmtree(cls.base, ignore_errors=True)
 
     def setUp(self):
@@ -455,6 +460,82 @@ class ConnectTests(unittest.TestCase):
             self.assertIsNot(next(iter(self.hub.sessions.values())), cs)
         finally:
             again.close()
+
+    # -- seen: clearing a finished agent's "done" -------------------------------------
+    def herdr_now(self):
+        data = json.loads(self.state.read_text())
+        return data.get('focused_pane_id'), {a['pane_id']: a['agent_status'] for a in data['agents']}
+
+    def api_calls(self):
+        return [(e['api'], e['params'].get('target') or e['params'].get('pane_id')) for e in self.log_entries() if 'api' in e]
+
+    def seen_reply(self, client):
+        client.pump_until(lambda c: any(m.get('type') == 'seen' for m in c.controls))
+        return next(m for m in client.controls if m.get('type') == 'seen')
+
+    def test_only_a_seen_message_clears_done_and_herdr_focus_goes_back(self):
+        self.set_state(focused_pane_id='w1:p2')
+        client = self.ws('w1:p4', 'term_d4', 'uuid-d')
+        client.wait_output('ATTACHED w1:p4')
+        client.send_json({'t': 'resize', 'cols': 90, 'rows': 20})
+        client.send_json({'t': 'in', 'd': 'typed\n'})
+        client.wait_output('AGENT-ECHO typed')
+        self.assertEqual(self.herdr_now()[1]['w1:p4'], 'done', 'an attached view is not a look')
+        self.assertEqual(self.api_calls(), [])
+        client.send_json({'t': 'seen'})
+        self.assertEqual(self.seen_reply(client), {'type': 'seen', 'cleared': True})
+        focused, status = self.herdr_now()
+        self.assertEqual((focused, status['w1:p4']), ('w1:p2', 'idle'))
+        self.assertEqual(self.api_calls(), [('agent.get', 'w1:p4'), ('session.snapshot', None), ('agent.focus', 'w1:p4'), ('pane.focus', 'w1:p2')])
+        client.close()
+
+    def test_mark_seen_leaves_other_agents_alone(self):
+        herdr = self.hub.herdr
+        self.assertFalse(herdr.mark_seen('w1:p1', 'term_a1'), 'working: nothing to clear')
+        self.assertEqual(self.api_calls(), [('agent.get', 'w1:p1')], 'and no window moves')
+        # Herdr sits on another finished agent nobody has read: going back would clear that one.
+        agents = [{**a, 'agent_status': 'done'} if a['pane_id'] == 'w1:p2' else a for a in self.agents]
+        self.set_state(agents=agents, focused_pane_id='w1:p2')
+        self.assertTrue(herdr.mark_seen('w1:p4', 'term_d4'))
+        focused, status = self.herdr_now()
+        self.assertEqual((focused, status['w1:p4'], status['w1:p2']), ('w1:p4', 'idle', 'done'))
+        # Herdr already sits on the agent itself.
+        self.set_state(agents=self.agents, focused_pane_id='w1:p4')
+        self.assertTrue(herdr.mark_seen('w1:p4', 'term_d4'))
+        self.assertEqual(self.herdr_now()[0], 'w1:p4')
+
+    def test_mark_seen_failures_say_what_failed(self):
+        herdr = self.hub.herdr
+        def error(pane='w1:p4', terminal='term_d4', **state):
+            self.write_state(self.agents)
+            self.set_state(focused_pane_id='w1:p2', **state)
+            with self.assertRaises(tc.ConnectError) as caught:
+                herdr.mark_seen(pane, terminal)
+            return caught.exception.code
+        self.assertEqual(error(terminal='term_other'), 'agent_gone')
+        self.assertEqual(error(pane='w9:p9'), 'agent_gone')
+        self.assertEqual(error(api_error={'agent.focus': {'code': 'boom', 'message': 'x'}}), 'herdr_failed')
+        self.assertEqual(error(stuck=True), 'not_cleared')
+        self.assertEqual(self.herdr_now()[0], 'w1:p2', 'focus went back all the same')
+        # Focus that cannot go back is logged, not fatal: the status did clear.
+        self.write_state(self.agents)
+        self.set_state(focused_pane_id='w1:p2', api_error={'pane.focus': {'code': 'boom', 'message': 'x'}})
+        self.assertTrue(herdr.mark_seen('w1:p4', 'term_d4'))
+        # A Herdr that restarted elsewhere is found again; one that is gone is an error the viewer sees.
+        self.write_state(self.agents)
+        herdr.socket_path = str(self.base / 'old.sock')
+        self.assertTrue(herdr.mark_seen('w1:p4', 'term_d4'))
+        self.write_state(self.agents)
+        client = self.ws('w1:p4', 'term_d4', 'uuid-d')
+        client.wait_output('ATTACHED w1:p4')
+        real = herdr.env
+        herdr.env, herdr.socket_path = {**real, 'FAKE_HERDR_SOCKET': str(self.base / 'gone.sock')}, None
+        self.addCleanup(setattr, herdr, 'env', real)
+        client.send_json({'t': 'seen'})
+        reply = self.seen_reply(client)
+        self.assertFalse(reply['cleared'])
+        self.assertIn('Herdr did not answer', reply['message'])
+        client.close()
 
     def test_reused_pane_id_is_refused(self):
         client = self.ws('w1:p1', 'term_OLD', 'uuid-a')

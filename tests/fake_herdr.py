@@ -10,6 +10,10 @@ Implements the subset the service uses:
   herdr --session S agent prompt <TARGET> <TEXT>
   herdr --session S workspace create --cwd PATH [--label TEXT] [--no-focus]
   herdr --session S workspace close <ID>
+  herdr --session S status --json
+
+``serve_api`` is Herdr's API socket for the same state: agent.get, agent.focus,
+pane.focus and session.snapshot, where focusing a done agent makes it idle.
 
 State comes from the JSON file in ``FAKE_HERDR_STATE`` ({"agents": [...],
 "busy": [pane ids where attach fails]}). ``workspace create`` records a shell
@@ -27,9 +31,11 @@ import json
 import os
 import re
 import signal
+import socketserver
 import struct
 import sys
 import termios
+import threading
 import time
 
 
@@ -227,9 +233,57 @@ def agent_prompt(rest):
     return 0
 
 
+def serve_api(state_path, log_path, socket_path):
+    """Start the API socket (``status`` names it from FAKE_HERDR_SOCKET). The state's ``api_error``
+    ({method: {"code", "message"}}) makes a method fail."""
+    lock = threading.Lock()
+
+    def answer(data, method, params):
+        error = (data.get('api_error') or {}).get(method)
+        if error:
+            return {'error': error}
+        target = params.get('target') or params.get('pane_id')
+        found = next((a for a in data['agents'] if a['pane_id'] == target), None)
+        if method == 'session.snapshot':
+            return {'result': {'type': 'session_snapshot', 'snapshot': {
+                'focused_pane_id': data.get('focused_pane_id'), 'agents': data['agents']}}}
+        if method in ('agent.get', 'agent.focus') and found is None:
+            return {'error': {'code': 'agent_not_found', 'message': 'no such agent'}}
+        if method in ('agent.focus', 'pane.focus'):
+            data['focused_pane_id'] = target
+            if found and found['agent_status'] == 'done' and not data.get('stuck'):
+                found['agent_status'] = 'idle'
+            tmp = f'{state_path}.api.tmp'
+            with open(tmp, 'w', encoding='utf-8') as stream:
+                json.dump(data, stream)
+            os.replace(tmp, state_path)
+        return {'result': {'type': 'agent_info', 'agent': found}}
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            request = json.loads(self.rfile.readline())
+            with lock:
+                with open(state_path, encoding='utf-8') as stream:
+                    data = json.load(stream)
+                reply = answer(data, request['method'], request['params'])
+                with open(log_path, 'a', encoding='utf-8') as stream:
+                    stream.write(json.dumps({'api': request['method'], 'params': request['params']}) + '\n')
+            self.wfile.write(json.dumps({'id': request['id'], **reply}).encode() + b'\n')
+
+    class Server(socketserver.ThreadingUnixStreamServer):
+        daemon_threads = True
+
+    server = Server(str(socket_path), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def main():
     argv = sys.argv[1:]
     log({'argv': argv})
+    if argv[2:] == ['status', '--json']:
+        print(json.dumps({'server': {'running': True, 'socket': os.environ.get('FAKE_HERDR_SOCKET')}}))
+        return 0
     if len(argv) < 4 or argv[0] != '--session':
         print('usage: herdr --session S agent ...', file=sys.stderr)
         return 2

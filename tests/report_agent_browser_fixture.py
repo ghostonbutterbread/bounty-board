@@ -32,6 +32,7 @@ import terminal_connect as tc  # noqa: E402
 import terminal_report_agent as ra  # noqa: E402
 import terminal_sandbox as sb  # noqa: E402
 import terminal_service as ts  # noqa: E402
+from tests import fake_herdr  # noqa: E402
 from tests import fake_model_upstream as fu  # noqa: E402
 from tests import terminal_fixture as fx  # noqa: E402
 from tests.terminal_browser_fixture import free_port, front_proxy  # noqa: E402
@@ -98,7 +99,9 @@ def main():
                                     relay_ssl_context=fu.client_context(cert), stop_grace=1.0)
         if 'noconnect' not in modes:
             env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'FAKE_HERDR_STATE': str(herdr_state),
-                   'FAKE_HERDR_LOG': str(herdr_log), 'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
+                   'FAKE_HERDR_LOG': str(herdr_log), 'FAKE_HERDR_SOCKET': str(target / 'herdr.sock'),
+                   'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
+            fake_herdr.serve_api(herdr_state, herdr_log, target / 'herdr.sock')
             connect = tc.ConnectHub(enabled=True, root=root, herdr=tc.Herdr(FAKE_HERDR, 'test-session', env=env),
                                     max_sessions=4, grace=0.5, pty_env=env, labels_path=target / 'term-state' / 'agent-labels.json')
         server = ts.make_service(root, port=term_port, allowed_origins=[f'http://127.0.0.1:{front}'],

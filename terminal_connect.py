@@ -17,6 +17,11 @@ attach re-runs ``agent list`` and requires the pane to still carry the same
 attach client after a short grace (SIGHUP, then SIGTERM, to the process group
 the service spawned); the agent's own process is never signalled.
 
+Seen: Herdr keeps an agent "done" (green) until someone looks at it, and an
+attached view does not count as looking. The browser says ``{"t": "seen"}`` when
+the user acts inside the agent's view (static/modules/report-agent.js), and only
+then ``Herdr.mark_seen`` clears it. An open view nobody touches clears nothing.
+
 Every string from Herdr is display-escaped (control, bidi and invisible
 characters become ``\\xNN``/``\\uNNNN``) and items carry ``unsafe_chars`` when
 the raw value had any.
@@ -38,7 +43,9 @@ import os
 import re
 import secrets
 import signal
+import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -67,6 +74,7 @@ SPAWN_UNSAFE = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f
 WORKSPACE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}')
 CREATE_TIMEOUT = 30
 START_TIMEOUT = 45
+API_TIMEOUT = 3         # seconds for one request on Herdr's API socket
 # Same sets as recon_intel (UNSAFE_CHARS for the flag, DISPLAY_ESCAPE for display).
 UNSAFE_CHARS = re.compile('[\x00-\x1f\x7f-\x9f­؜​-‏‪-‮⁠-⁩  ﻿]')
 DISPLAY_ESCAPE = re.compile('[\x00-\x1f\x7f-\x9f­؜​‎‏‪-‮⁠-⁩  ﻿]')
@@ -108,6 +116,8 @@ class Herdr:
     def __init__(self, binary, session, env=None):
         self.binary, self.session = str(binary), session
         self.env = env
+        self.socket_path = None
+        self.focus_lock = threading.Lock()
 
     def list_agents(self):
         try:
@@ -154,6 +164,86 @@ class Herdr:
         except (ValueError, UnicodeError, AttributeError):
             return None, 'herdr_failed'
         return (out, None) if isinstance(out, dict) else (None, 'herdr_failed')
+
+    def _connect(self):
+        """A connection to the session's API socket; Herdr says where it is."""
+        for path in (self.socket_path, None):
+            if path is None:
+                try:
+                    result = subprocess.run([self.binary, '--session', self.session, 'status', '--json'], capture_output=True,
+                                            timeout=LIST_TIMEOUT, env=self.env, stdin=subprocess.DEVNULL)
+                    path = json.loads(result.stdout.decode('utf-8'))['server']['socket']
+                except (OSError, subprocess.TimeoutExpired, ValueError, UnicodeError, KeyError, TypeError):
+                    path = None
+                if not isinstance(path, str) or not path:
+                    raise ConnectError(502, 'herdr_failed', 'Herdr did not say where its socket is. Is the Herdr server running?')
+            conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            conn.settimeout(API_TIMEOUT)
+            try:
+                conn.connect(path)
+            except OSError:
+                conn.close()
+                self.socket_path = None
+                continue
+            self.socket_path = path
+            return conn
+        raise ConnectError(502, 'herdr_failed', 'Herdr did not answer. Is the Herdr server running?')
+
+    def request(self, method, params):
+        """One API request; the result object, or ConnectError. For what the CLI has no command for."""
+        data = b''
+        try:
+            with self._connect() as conn:
+                conn.sendall(json.dumps({'id': 'bounty-board', 'method': method, 'params': params}).encode() + b'\n')
+                while not data.endswith(b'\n') and len(data) <= LIST_MAX:
+                    chunk = conn.recv(1 << 16)
+                    if not chunk:
+                        break
+                    data += chunk
+        except OSError:
+            raise ConnectError(502, 'herdr_failed', f'Herdr did not answer {method}.') from None
+        try:
+            reply = json.loads(data.decode('utf-8'))
+            error, result = reply.get('error'), reply.get('result')
+        except (ValueError, UnicodeError, AttributeError):
+            error = result = None
+        if isinstance(error, dict):
+            if error.get('code') == 'agent_not_found':
+                raise ConnectError(409, 'agent_gone', 'That agent is no longer running.')
+            raise ConnectError(502, 'herdr_failed', f'Herdr refused {method} ({escape(error.get("code"))}).')
+        if not isinstance(result, dict):
+            raise ConnectError(502, 'herdr_failed', f'Herdr returned something unexpected for {method}.')
+        return result
+
+    def mark_seen(self, pane, terminal_id):
+        """Clear the agent's "done" in Herdr. True when it was done and is not any more.
+
+        Focusing is Herdr's only way to mark an agent seen, and it takes the open Herdr
+        windows along. So focus goes straight back to where it was. The exception: when
+        the pane it would go back to is itself waiting as done, going back would clear
+        that one unread, so focus stays on the agent just opened.
+        """
+        with self.focus_lock:   # two at once would each go "back" to the other's agent
+            agent = self.request('agent.get', {'target': pane}).get('agent')
+            if not isinstance(agent, dict) or agent.get('terminal_id') != terminal_id:
+                raise ConnectError(409, 'agent_gone', 'That agent is no longer in that pane.')
+            if agent.get('agent_status') != 'done':
+                return False
+            result = self.request('session.snapshot', {})
+            snapshot = result.get('snapshot') if isinstance(result.get('snapshot'), dict) else result
+            back, agents = _str(snapshot.get('focused_pane_id')), snapshot.get('agents')
+            if not isinstance(agents, list):
+                raise ConnectError(502, 'herdr_failed', 'Herdr returned something unexpected for session.snapshot.')
+            unread = any(isinstance(a, dict) and a.get('pane_id') == back and a.get('agent_status') == 'done' for a in agents)
+            after = self.request('agent.focus', {'target': pane}).get('agent')
+            if back and back != pane and not unread:
+                try:
+                    self.request('pane.focus', {'pane_id': back})
+                except ConnectError as error:   # cleared all the same; its windows now show this agent
+                    print(f'agent connect: Herdr focus did not return to {escape(back)}: {error.message}', file=sys.stderr, flush=True)
+            if not isinstance(after, dict) or after.get('agent_status') == 'done':
+                raise ConnectError(502, 'not_cleared', 'Herdr still shows this agent as done.')
+            return True
 
     def create_workspace(self, cwd, label):
         """(workspace_id, pane_id) of a new unfocused workspace whose root pane is a shell."""
@@ -260,6 +350,7 @@ class ConnectSession:
         self.pty = None
         self.closed = False
         self.grace_timer = None
+        self.marking = False    # one mark_seen at a time per agent
         self.lock = threading.Lock()
 
 
@@ -551,6 +642,25 @@ class ConnectHub:
                                'agent': {'pane_id': escape(cs.pane), 'terminal_id': escape(cs.terminal_id)}})
         return ConnectTarget(self, cs, viewer)
 
+    def seen(self, cs, viewer):
+        """The user is at this agent: clear its done status, off the thread that reads their keys."""
+        with cs.lock:
+            if cs.marking:
+                return
+            cs.marking = True
+        threading.Thread(target=self._mark_seen, args=(cs, viewer), daemon=True, name='bbterm-seen').start()
+
+    def _mark_seen(self, cs, viewer):
+        try:
+            if self.herdr.mark_seen(cs.pane, cs.terminal_id):
+                viewer.send_control({'type': 'seen', 'cleared': True})
+        except ConnectError as error:
+            print(f'agent connect: done status of {cs.pane} not cleared: {error.message}', file=sys.stderr, flush=True)
+            viewer.send_control({'type': 'seen', 'cleared': False, 'message': error.message})
+        finally:
+            with cs.lock:
+                cs.marking = False
+
     def _ended(self, cs, code):
         with self.lock:
             cs.closed = True
@@ -621,6 +731,9 @@ class ConnectTarget:
 
     def resize(self, cols, rows):
         self.cs.pty.resize(cols, rows)
+
+    def seen(self):
+        self.hub.seen(self.cs, self.viewer)
 
     def detach(self):
         self.hub.detach(self.cs, self.viewer)

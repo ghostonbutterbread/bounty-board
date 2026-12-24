@@ -706,6 +706,62 @@ test('connect list: lane matches first, Show all, escaped strings; a connect tab
   });
 });
 
+test('a finished agent clears in Herdr when it is opened or used, never from an idle or unfocused view',{timeout:120000},async()=>{
+  await withFixture('',async({base,newPage,herdr_state})=>{
+    const page=await newPage();
+    const read=()=>JSON.parse(fs.readFileSync(herdr_state,'utf8')), status=()=>read().agents.find(a=>a.pane_id==='w1:p4').agent_status;
+    const write=change=>{const data=read();change(data);fs.writeFileSync(herdr_state+'.t',JSON.stringify(data));fs.renameSync(herdr_state+'.t',herdr_state);};
+    const finish=()=>write(d=>{d.agents.find(a=>a.pane_id==='w1:p4').agent_status='done';});
+    const becomes=async(want,label)=>{for(let i=0;i<80&&status()!==want;i++)await page.waitForTimeout(50);assert.equal(status(),want,label);};
+    const stays=async(ms,label)=>{await page.waitForTimeout(ms);assert.equal(status(),'done',label);};
+    write(d=>{d.focused_pane_id='w1:p2';});
+    await openReport(page,base);
+    await barToTop(page);
+    await agentButton(page).click();
+    await popover(page).locator('.ra-row[data-agent-pane="w1:p4"]').waitFor({timeout:15000});
+    await stays(300,'listing it is not opening it');
+    await popover(page).locator('.ra-row[data-agent-pane="w1:p4"]').click();
+    const id=await page.evaluate(()=>window.BoardTerminal.activeTab());
+    await waitTab(page,id,/ATTACHED w1:p4/,'attached');
+    await becomes('idle','opening it clears it');
+    assert.equal(read().focused_pane_id,'w1:p2','Herdr went back to where it was');
+    // It finishes again with the mouse resting in the open view and the page moving under it: nobody is there.
+    const box=await page.locator(`[data-term-tab-screen="${id}"]`).boundingBox(), x=box.x+box.width/2, y=box.y+box.height/2;
+    await page.mouse.move(x,y);await page.mouse.move(x+5,y);
+    await page.waitForTimeout(2000);
+    finish();
+    await page.evaluate(()=>{document.querySelector('#term-drawer').style.transform='translateY(3px)';});
+    await stays(2500,'an open view nobody touches');
+    await page.evaluate(()=>{document.querySelector('#term-drawer').style.transform='';});
+    await page.mouse.move(x+40,y+10);
+    await becomes('idle','moving the mouse over it');
+    // Input while another window has the focus does not count; the next key once it is back does.
+    await page.waitForTimeout(1600);
+    finish();
+    await page.evaluate(()=>{document.hasFocus=()=>false;});
+    await page.mouse.move(x,y);
+    await stays(1800,'the Board window is not focused');
+    await page.evaluate(()=>{delete document.hasFocus;});
+    await typeInTab(page,id,'a');
+    await becomes('idle','typing in it');
+    // Working elsewhere on the page is not looking at the agent.
+    await page.waitForTimeout(1600);
+    finish();
+    await page.locator('#live-report-host .CodeMirror').click({position:{x:80,y:20}});await page.keyboard.press('ArrowRight');
+    await stays(1800,'using the report beside it');
+    // Reloading brings the tab back by itself; that is not a look either.
+    await page.reload();
+    await waitTab(page,id,/ATTACHED w1:p4/,'attached again');
+    await stays(1800,'a tab that came back after a reload');
+    // A failure says so and leaves the status alone.
+    write(d=>{d.api_error={'agent.focus':{code:'boom',message:'x'}};});
+    await typeInTab(page,id,'b');
+    await page.locator('#term-drawer').getByText('still shows as done in Herdr').waitFor({timeout:5000});
+    assert.equal(status(),'done');
+    assert.deepEqual(page.errors,[]);
+  });
+});
+
 // -- agent controls (Ryu, 2026-12-11): named models, reasoning, permission modes, Update Claude --------
 const SECOND_REPORT='D10-xss/example-com-xss-D10.md';
 test('agent controls: reasoning and permissions in Settings and the popover, Make default, Update Claude; the mode reaches the CLI',{timeout:240000},async()=>{

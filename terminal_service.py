@@ -653,6 +653,8 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
                         cols, rows = command.get('cols'), command.get('rows')
                         if type(cols) is int and type(rows) is int and 2 <= cols <= 500 and 2 <= rows <= 300:
                             target.resize(cols, rows)
+                    elif command.get('t') == 'seen' and kind == 'connect':
+                        target.seen()
             finally:
                 stop.set()
                 target.detach()
