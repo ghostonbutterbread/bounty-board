@@ -83,13 +83,13 @@ test('not-submitted filter, program search and explicit workspace target', {time
   assert.equal(await stat(page, 'Finding records').innerText(), '17');
   await page.getByLabel('Show archived').uncheck();
   assert.match(await page.locator('.target-note').innerText(), /First program; none chosen yet/);
-  await page.getByRole('button', {name: 'Not submitted', exact: true}).click();
-  assert.equal(await page.getByRole('button', {name: 'Not submitted', exact: true}).getAttribute('aria-pressed'), 'true');
+  await page.locator('[data-dash-work="open"]').click();
+  assert.equal(await page.locator('[data-dash-work="open"]').getAttribute('aria-pressed'), 'true');
   // Missing submission records default to not submitted (BBH semantics).
   assert.equal(await stat(page, 'Finding records').innerText(), '11');
   await page.reload();
   await page.getByRole('heading', {name: 'Portfolio overview'}).waitFor();
-  assert.equal(await page.getByRole('button', {name: 'Not submitted', exact: true}).getAttribute('aria-pressed'), 'true', 'preference persists');
+  assert.equal(await page.locator('[data-dash-work="open"]').getAttribute('aria-pressed'), 'true', 'preference persists');
   await page.getByRole('button', {name: 'All records', exact: true}).click();
   const search = page.getByRole('searchbox', {name: 'Search programs'});
   await search.fill('north');
