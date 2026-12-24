@@ -1,8 +1,9 @@
 /* Linked items: everything the Board knows that belongs to one finding.
  *
  * Its report and evidence, the gadgets and MapStore entries of its lane that name it
- * by ID, and findings of the same class, in this program and in others. The same list
- * opens two ways:
+ * by ID, and open findings of the same class, in this program and in others. Submitted,
+ * dropped, archived and closed ones are left out: the list is for what can still be
+ * worked on. The finding's own report and evidence always show. The list opens two ways:
  *  - a panel from any finding row (the link icon, or "Linked" in the Findings ledger);
  *  - a card beside an open report (#report-linked-host, app.js).
  *
@@ -14,7 +15,8 @@
   'use strict';
   const PEERS = 5;
   const text = value => value == null ? '' : String(value);
-  const isArchived = row => ['archive', 'archived'].includes(text(row?.status).trim().toLowerCase());
+  // Statuses that end a finding even when no submission is recorded for it.
+  const CLOSED = /^(closed|merged|duplicate|dropped)/i;
   const STOP = new Set('with from that this into when then than have allows allow using used user users without their there which while lets any all and the for via can not are has was its'.split(' '));
 
   // ---- pure helpers (exported for Node tests) ------------------------------
@@ -39,11 +41,12 @@
   }
   const naming = (items, id) => Array.isArray(items) ? namedIndex(items).get(text(id).toUpperCase()) || [] : null;
   const titleWords = row => new Set((text(row?.title).toLowerCase().match(/[a-z][a-z0-9]{3,}/g) || []).filter(w => !STOP.has(w)));
-  // Findings of the same class: same recorded class first, then the most title words in common, then severity.
-  function peers(entry, entries, classOf, rank) {
+  // Open findings of the same class: same recorded class first, then the most title words in common, then severity.
+  // isOpen is the Board's rule (filter-bar.js): not submitted, not dropped, not archived.
+  function peers(entry, entries, classOf, rank, isOpen) {
     const own = classOf(entry.row); if (!own) return null;
     const words = titleWords(entry.row), raw = text(entry.row.class).toLowerCase();
-    return entries.filter(e => e.row !== entry.row && !isArchived(e.row) && classOf(e.row) === own)
+    return entries.filter(e => e.row !== entry.row && isOpen(e.row) && !CLOSED.test(text(e.row.status).trim()) && classOf(e.row) === own)
       .map(e => ({...e, same: text(e.row.class).toLowerCase() === raw, shared: [...titleWords(e.row)].filter(w => words.has(w)).length}))
       .sort((a, b) => b.same - a.same || b.shared - a.shared || rank(a.row.severity) - rank(b.row.severity));
   }
@@ -91,7 +94,7 @@
       : group('gadgets', 'Gadgets that name it', gadgets.length, gadgets.length ? rows(gadgets, g => row(gadgetHref(g), 'puzzle-piece', g.title || 'Untitled gadget', esc([g.surface, g.status].filter(Boolean).join(' · ')), text(g.path)), 'gadgets') : none(`None names ${esc(fid)}.`)));
     const paths = new Set((gadgets || []).map(g => g.path)), entries = (naming(lane.map, fid) || []).filter(m => !paths.has(m.path));
     if (entries.length) out.push(group('map', 'MapStore entries that name it', entries.length, rows(entries, m => row(ctx.hrefFor({...here, section: 'map'}), 'map-o', m.title || 'Untitled entry', esc([m.surface, m.status].filter(Boolean).join(' · ')), text(m.path)), 'map')));
-    const same = peers(entry, allFindings(), classOf, root.BoardUI.severityRank);
+    const same = peers(entry, allFindings(), classOf, root.BoardUI.severityRank, root.BoardFilterBar.isOpen);
     if (!same) out.push(group('class', 'Same class', null, none('This finding has no class recorded.')));
     else {
       const label = taxonomy()?.normalizeClass(finding.class)?.label?.split(' > ')[0] || text(finding.class);
@@ -99,9 +102,9 @@
       const inside = same.filter(e => e.program === program), outside = same.filter(e => e.program !== program);
       // Lanes nobody has read yet could hold more: say so, never "none".
       const waiting = programs => { const n = programs.flatMap(p => list(p.lanes) || []).filter(l => !list(l.findings) && l.unscanned).length; return n ? `${n} ${n === 1 ? 'lane is' : 'lanes are'} not loaded yet.` : ''; };
-      const part = (name, title, items, where, programs) => { const gap = waiting(programs); out.push(group(name, title, gap && !items.length ? null : items.length, (items.length ? rows(items, peer(where), name) : gap ? '' : none('No other finding in this class.')) + (gap ? none(gap) : ''))); };
-      part('class-here', `${esc(label)} in this program`, inside, false, [program]);
-      part('class-elsewhere', `${esc(label)} in other programs`, outside, true, ctx.programs().filter(p => p !== program));
+      const part = (name, title, items, where, programs) => { const gap = waiting(programs); out.push(group(name, title, gap && !items.length ? null : items.length, (items.length ? rows(items, peer(where), name) : gap ? '' : none('No other open finding in this class.')) + (gap ? none(gap) : ''))); };
+      part('class-here', `Open ${esc(label)} in this program`, inside, false, [program]);
+      part('class-elsewhere', `Open ${esc(label)} in other programs`, outside, true, ctx.programs().filter(p => p !== program));
     }
     const category = taxonomy()?.normalizeClass(finding.class)?.category, known = category && category !== 'unclassified';
     out.push(`<p class="linked-next">${known ? `<a class="link-button" href="${esc(ctx.hrefFor({view: 'hunt', query: new URLSearchParams({p: text(program.id), c: category}).toString()}))}">What was tried in this class</a><a class="link-button" href="${esc(ctx.hrefFor({view: 'recent', query: new URLSearchParams({within: 'all', class: category}).toString()}))}">Reports in this class</a>` : ''}<a class="link-button" href="${esc(ctx.hrefFor({...here, section: 'coverage'}))}">Coverage of this lane</a></p>`);

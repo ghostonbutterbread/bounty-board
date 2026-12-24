@@ -107,11 +107,19 @@ test('Linked panel: report, evidence and class peers of one finding; Escape retu
   await panel.waitFor();
   assert.equal(await panel.locator(`a[href$="${encodeURIComponent(REPORT)}"]`).count(),1);
   assert.match(await panel.locator('[data-linked-group="class-here"]').innerText(),/Reflected XSS in search suggestions/);
-  assert.match(await panel.locator('[data-linked-group="class-elsewhere"]').innerText(),/Stored XSS in shared board titles/);
+  // L013 has the same class but was submitted: only open findings are listed.
+  assert.match(await panel.locator('[data-linked-group="class-elsewhere"]').innerText(),/No other open finding in this class/);
   assert.equal(await panel.getByText('not loaded yet').count(),0);
   await page.keyboard.press('Escape');
   await panel.waitFor({state:'detached'});
   assert.equal(await button.evaluate(n=>n===document.activeElement),true);
+  // From the submitted finding itself, the open ones elsewhere are listed.
+  await page.goto(`${url}#/programs/web_bounty%2Flantern/web/findings`);
+  await page.locator('tr[data-finding-id="L013"] [data-linked-open]').click();
+  const sent=page.getByRole('dialog').filter({hasText:'Linked to L013'});
+  const elsewhere=sent.locator('[data-linked-group="class-elsewhere"]');
+  await elsewhere.waitFor();
+  assert.deepEqual((await elsewhere.locator('.id').allInnerTexts()).sort(),['F001','F006']);
 }));
 
 test('a report opens on its text: list beside it when wide, below it when narrow',{timeout:120000},()=>withBoard(async({page,url})=>{
