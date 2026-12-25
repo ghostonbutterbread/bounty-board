@@ -230,8 +230,7 @@
       if(id){submitted.add(id);rejected.delete(id);}
       const response = await fetch('/api/user-preferences', {method: 'POST', signal:controller.signal, headers: {'Content-Type': 'application/json', 'X-Requested-With': 'Bounty-Board'}, body: JSON.stringify({set: {[key]:value}, expected: {[key]:base}})});
       if (response.status === 409 || response.status === 400) {
-        const settled = id && !uncertain.has(id);
-        if(settled) {
+        if(id && !uncertain.has(id)) {
           rejected.add(id);
           if(pendingIds[key]!==id && created.has(id)) {
             if(!superseded.has(key))superseded.set(key,new Set());
@@ -239,10 +238,10 @@
           }
         }
         if (response.status === 400) { refused.add(id || key); setFailed(true); return; }
-        // Save a list choice on top when it was made here (another tab or device saved before it) or is what
-        // the server already holds (a save whose answer never arrived). Any other leftover still asks.
+        // Save a list choice on top when it was made on this page (another tab or device saved before it) or
+        // is what the server already holds (a save whose answer never arrived). Any other leftover still asks.
         const current = isListChoice(key) ? await response.json() : null, revision = current?.revisions?.[key];
-        const newest = pendingIds[key] !== id || (settled && created.has(id)) || current?.preferences?.[key] === value;
+        const newest = created.has(pendingIds[key]) || current?.preferences?.[key] === value;
         if (Number.isSafeInteger(revision) && revision > base && newest) {
           pendingBases[key] = revision;
           if (pendingIds[key]) put(pendingIds[key], JSON.stringify({owner,key,value:pending[key],base:revision,stamp:pendingStamps[key]}));

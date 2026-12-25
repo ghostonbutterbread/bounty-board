@@ -352,6 +352,14 @@ test('a sort whose save was never answered does not stop later sorts from saving
   await unanswered(['severity','class']);
   await page.evaluate(()=>BoardPreferences.list('recent','order',['severity','lane'])); await waitSaved(page);
   assert.equal(stored(),'["severity","lane"]'); assert.equal(await page.locator('#preferences-save-error').count(),0);
+  // Another device sorts, then a sort made here is lost on its way: the retry saves it on top.
+  const other=await browser.newPage(); await other.goto(base);
+  await other.evaluate(()=>BoardPreferences.list('recent','order','focus')); await waitSaved(other);
+  await page.route('**/api/user-preferences',route=>route.request().method()==='POST'?route.abort('failed'):route.continue());
+  await page.evaluate(()=>BoardPreferences.list('recent','order',['class','lane'])); await page.locator('#preferences-save-error').waitFor();
+  assert.equal(stored(),'"focus"'); await page.unroute('**/api/user-preferences');
+  await page.evaluate(()=>window.dispatchEvent(new Event('online'))); await waitSaved(page);
+  assert.equal(stored(),'["class","lane"]'); assert.equal(await page.locator('#preferences-save-error').count(),0);
 }));
 
 test('failed older same-key edit does not overwrite a newer device', {timeout:60000}, () => withEmptyBoard(null,async({browser,base,config})=>{
