@@ -148,7 +148,7 @@ Not changed (accepted by the reviewer): the host-address list refreshes every 60
 | `GET /api/settings` / `POST /api/settings` `{ports_tailscale}` | yes (POST + Origin + CSRF) | preview-ports settings; see sandbox-ports.md |
 | `GET /api/ports?…` | yes | `{ports, preview_ports, ports_tailscale}`; see sandbox-ports.md |
 | `GET/POST /api/agent/*`, `GET /api/agents/active` | yes (POST + Origin + CSRF) | report agent and agent connect; see report-agent.md |
-| `GET /ws?…` (WebSocket) | yes + Origin | `kind=agent` / `kind=connect` attach the report agent or a Herdr agent (report-agent.md); client text `{"t":"in","d":…}`, `{"t":"resize","cols","rows"}`; server binary = terminal output, text = `hello{session}`, `viewers{count}`, `reset`, `exit`, `error{code,message}`, `closed{message}` |
+| `GET /ws?…` (WebSocket) | yes + Origin | `kind=agent` / `kind=connect` attach the report agent or a Herdr agent (report-agent.md); client text `{"t":"in","d":…}`, `{"t":"resize","cols","rows"}`; server binary = terminal output, text = `hello{session}`, `size{cols,rows,yours,viewers}` (right after `hello`, and whenever the shared size or the viewer that set it changes; `yours`: this viewer set it), `viewers{count}`, `reset`, `exit`, `error{code,message}`, `closed{message}` |
 
 Session info: `{id, created, pause_after, remove_after, idle_timeout, folder, workdir, mount_reason, mount_rule, fid, viewers, notes, running, paused, ports}` (`ports` is `[]` unless `--preview-ports`; the WebSocket also sends `{"type":"ports","ports":[…]}` on change). The WebSocket `hello` carries `event`: `started`, `attached`, `resumed`, `recreated_idle`, `recreated_vanished` or `reset`. Errors on attach include `low_memory` and `too_many_sessions`.
 

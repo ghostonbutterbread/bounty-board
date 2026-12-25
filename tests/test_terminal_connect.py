@@ -400,6 +400,9 @@ class ConnectTests(unittest.TestCase):
             first.wait_output('AGENT-ECHO status please')
             first.send_json({'t': 'resize', 'cols': 90, 'rows': 20})
             second.wait_output('SIZE 90x20')
+            size = [m for m in second.controls if m.get('type') == 'size'][-1]
+            self.assertEqual((size['cols'], size['rows'], size['yours'], size['viewers']), (90, 20, False, 2))
+            first.pump_until(lambda c: any(m.get('type') == 'size' and m['yours'] for m in c.controls))
             self.assertTrue([i for i in self.get(fx.selector())[1]['agents'] if i['pane_id'] == 'w1:p1'][0]['connected'])
         finally:
             first.close()

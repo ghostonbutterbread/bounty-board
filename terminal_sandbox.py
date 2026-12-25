@@ -326,6 +326,13 @@ def set_winsize(fd, cols, rows):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
 
 
+def send_size(viewers, size, owner, to=None):
+    """Tell every viewer (or only ``to``) the shared terminal's size and whether its own screen set it."""
+    for viewer in list(viewers) if to is None else [to]:
+        viewer.send_control({'type': 'size', 'cols': size[0], 'rows': size[1], 'yours': viewer is owner,
+                             'viewers': len(viewers)})
+
+
 def spawn_pty(argv, *, cols=100, rows=30, cwd=None, env=None):
     """Start argv as a session leader with a new PTY as its controlling terminal."""
     master, slave = os.openpty()
@@ -607,6 +614,7 @@ class Session:
         self.closed = False
         self.paused = False
         self.size = (100, 30)
+        self.sized_by = None   # the viewer whose screen set the size
         self.scrollback = bytearray()
         self.modes = terminal_modes.Modes()
         self.transcript = collections.deque()
@@ -726,14 +734,17 @@ class Session:
             master = self.master
         write_all(master, data)
 
-    def resize(self, cols, rows):
+    def resize(self, cols, rows, viewer=None):
         with self.lock:
-            self.size = (cols, rows)
+            if self.size == (cols, rows) and self.sized_by is viewer:
+                return
+            self.size, self.sized_by = (cols, rows), viewer
             if self.master is not None:
                 try:
                     set_winsize(self.master, cols, rows)
                 except OSError:
                     pass
+            send_size(self.viewers, self.size, self.sized_by)
 
     def folder_moved(self):
         """'folder_moved' when the mounted folder is no longer where the report's folder is."""
@@ -914,6 +925,7 @@ class SessionManager:
             session.notes.append(moved)
         session.viewers.add(viewer)
         viewer.send_control({'type': 'hello', 'event': event, 'session': session.info()})
+        send_size(session.viewers, session.size, session.sized_by, viewer)  # before the output drawn for it
         if session.scrollback:
             viewer.send_output(session.modes.prefix() + bytes(session.scrollback))
         if session.proc is None:
@@ -943,6 +955,8 @@ class SessionManager:
         with session.lock:
             if viewer in session.viewers:
                 session.viewers.discard(viewer)
+                if session.sized_by is viewer:
+                    session.sized_by = None
                 if not session.viewer_count():
                     session.left_at = self.clock()
                 session._broadcast({'type': 'viewers', 'count': len(session.viewers)})

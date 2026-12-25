@@ -730,7 +730,7 @@ class ConnectTarget:
         self.cs.pty.write(data)
 
     def resize(self, cols, rows):
-        self.cs.pty.resize(cols, rows)
+        self.cs.pty.resize(cols, rows, self.viewer)
 
     def seen(self):
         self.hub.seen(self.cs, self.viewer)

@@ -159,7 +159,7 @@ const off = BoardTerminal.registerTab({
   heading: 'Hoster',           // optional: replaces the drawer title ("Sandbox") while the tab shows
   closable: false, onClose() {},
   connect(container, api) {    // returns {dispose(), focus?(), refit?()}
-    const {term, refit, dispose} = api.createTerm({onData, onResize});  // shared factory: same key handler, copy, paste guard, theme
+    const {term, size, refit, dispose} = api.createTerm({onData});  // shared factory: same key handler, copy, paste guard, theme; size: see terminal-ux.md, Several devices on one terminal
     api.setStatus('working', 'Working', 'tooltip');   // drawer pill and tab dot while the tab shows
     api.note('text'); api.setMeta('text'); api.flash('Copied', 'ok');
   },

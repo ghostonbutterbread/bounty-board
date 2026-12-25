@@ -172,6 +172,42 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(anonymous.status, 401)
         anonymous.close()
 
+    def test_ws_every_viewer_is_told_the_shared_size(self):
+        sel = fx.selector()
+        sizes = lambda client: [(m['cols'], m['rows'], m['yours'], m['viewers']) for m in client.controls if m['type'] == 'size']
+        a = self.ws(sel)
+        a.pump_until(lambda c: any(m['type'] == 'viewers' for m in c.controls))
+        self.assertEqual([m['type'] for m in a.controls], ['hello', 'size', 'viewers'])
+        self.assertEqual(sizes(a), [(100, 30, False, 1)])  # nobody's yet
+        # A page from before the size messages sends the same resize and ignores the rest.
+        a.send_json({'t': 'resize', 'cols': 120, 'rows': 40})
+        a.pump_until(lambda c: len(sizes(c)) == 2)
+        self.assertEqual(sizes(a)[-1], (120, 40, True, 1))
+        b = self.ws(sel)
+        b.pump_until(lambda c: any(m['type'] == 'viewers' for m in c.controls))
+        self.assertEqual(sizes(b), [(120, 40, False, 2)])
+        a.send_json({'t': 'resize', 'cols': 120, 'rows': 40})  # the same again: nothing to say
+        a.send_json({'t': 'in', 'd': 'echo same-$((3+4))\r'})
+        a.wait_output('same-7')  # and it was read before the other device's
+        self.assertEqual(len(sizes(a)), 2)
+        b.send_json({'t': 'resize', 'cols': 80, 'rows': 20})
+        b.pump_until(lambda c: len(sizes(c)) == 2)
+        a.pump_until(lambda c: len(sizes(c)) == 3)
+        self.assertEqual((sizes(a)[-1], sizes(b)[-1]), ((80, 20, False, 2), (80, 20, True, 2)))
+        # The same size asked for by the other device changes only whose it is.
+        a.send_json({'t': 'resize', 'cols': 80, 'rows': 20})
+        a.pump_until(lambda c: len(sizes(c)) == 4)
+        self.assertEqual(sizes(a)[-1], (80, 20, True, 2))
+        a.send_json({'t': 'in', 'd': 'stty size\r'})
+        b.wait_output('20 80')
+        a.close()
+        b.pump_until(lambda c: [m['count'] for m in c.controls if m['type'] == 'viewers'][-1] == 1)
+        again = self.ws(sel)
+        again.pump_until(lambda c: any(m['type'] == 'size' for m in c.controls))
+        self.assertEqual(sizes(again), [(80, 20, False, 2)])  # the size stays; the one that set it is gone
+        again.close()
+        b.close()
+
     def test_ws_shared_session_scrollback_and_evidence(self):
         sel = fx.selector()
         a = self.ws(sel)

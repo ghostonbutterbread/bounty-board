@@ -1525,7 +1525,7 @@ class AgentTarget:
         self.agent.pty.write(data)
 
     def resize(self, cols, rows):
-        self.agent.pty.resize(cols, rows)
+        self.agent.pty.resize(cols, rows, self.viewer)
 
     def detach(self):
         self.agent.pty.detach(self.viewer)
@@ -1547,7 +1547,7 @@ class LoginTarget:
         self.entry['pty'].write(data)
 
     def resize(self, cols, rows):
-        self.entry['pty'].resize(cols, rows)
+        self.entry['pty'].resize(cols, rows, self.viewer)
 
     def detach(self):
         self.hub._login_detach(self.cli_id, self.entry, self.viewer)

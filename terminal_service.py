@@ -673,7 +673,7 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
             self.session.write(data)
 
         def resize(self, cols, rows):
-            self.session.resize(cols, rows)
+            self.session.resize(cols, rows, self.viewer)
 
         def detach(self):
             manager.detach(self.session, self.viewer)

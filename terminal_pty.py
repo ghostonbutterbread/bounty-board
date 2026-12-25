@@ -27,6 +27,7 @@ class PtyFanout:
         self.argv = list(argv)
         self.env, self.cwd = env, cwd
         self.size = size
+        self.sized_by = None   # the viewer whose screen set the size
         self.scrollback_limit = scrollback
         self.clock = clock
         self.on_exit = on_exit
@@ -133,6 +134,7 @@ class PtyFanout:
         with self.lock:
             self.viewers.add(viewer)
             viewer.send_control(hello)
+            sb.send_size(self.viewers, self.size, self.sized_by, viewer)  # before the output drawn for it
             if self.scrollback:
                 viewer.send_output(self.modes.prefix() + bytes(self.scrollback))
             self.broadcast({'type': 'viewers', 'count': len(self.viewers)})
@@ -142,6 +144,8 @@ class PtyFanout:
         with self.lock:
             if viewer in self.viewers:
                 self.viewers.discard(viewer)
+                if self.sized_by is viewer:
+                    self.sized_by = None
                 self.broadcast({'type': 'viewers', 'count': len(self.viewers)})
             return len(self.viewers)
 
@@ -165,11 +169,15 @@ class PtyFanout:
             return
         sb.write_all(master, data)
 
-    def resize(self, cols, rows):
+    def resize(self, cols, rows, viewer=None):
+        """One size for every viewer: the last one asked for. The pages decide when to ask (terminal-size.js)."""
         with self.lock:
-            self.size = (cols, rows)
+            if self.size == (cols, rows) and self.sized_by is viewer:
+                return
+            self.size, self.sized_by = (cols, rows), viewer
             if self.master is not None:
                 try:
                     sb.set_winsize(self.master, cols, rows)
                 except OSError:
                     pass
+            sb.send_size(self.viewers, self.size, self.sized_by)

@@ -24,7 +24,7 @@
   const PROMPTED = new Set(['console', 'shell-session', 'sh-session', 'terminal']);
   const PREVIEWS = '.editor-preview, .editor-preview-side, #report-preview';
   let ctx = null, base = null, sel = null, selKey = '';
-  let drawer = null, term = null, fit = null, ws = null, wsKey = '', xtermLoad = null;
+  let drawer = null, term = null, termSize = null, ws = null, wsKey = '', xtermLoad = null;
   let status = 'idle', info = null, connectTimer = null, retry = 0, pending = [];
   let checks = {}, checksKey = '', checksOk = false, pollTimer = null, resetArmed = null;
   // Result of /api/mount for this report: null while unknown (then the button stays usable),
@@ -277,10 +277,9 @@
     if (term) return;
     const made = makeTerm(drawer.querySelector('[data-term-screen]'), {
       onData: data => send({t: 'in', d: data}),
-      onResize: (cols, rows) => send({t: 'resize', cols, rows}),
       note: text => note(text),
     });
-    term = made.term; fit = made.fit;
+    term = made.term; termSize = made.size;
     refit();
   }
 
@@ -310,6 +309,10 @@
     t.attachCustomKeyEventHandler(termKeyHandler(t));
     if (onData) t.onData(onData);
     if (onResize) t.onResize(({cols, rows}) => onResize(cols, rows));
+    // Fit only while visible: a hidden tab keeps its size until it shows again. First on screenEl, so a
+    // key or a paste takes the terminal's size before its text goes out.
+    const size = window.BoardTerminalSize.share({term: t, fit: f, el: screenEl, signal,
+      visible: () => screenEl.isConnected && screenEl.offsetParent !== null && (independent || (!!drawer && !drawer.hidden))});
     // Copy on select: when a mouse selection (drag, double or triple click) ends.
     // Capture phase: full-screen agents (Claude Code, OMP through Herdr) enable mouse
     // reporting, and xterm handles those mouse events before they bubble; only a
@@ -461,9 +464,7 @@
     };
     screenEl.addEventListener('compositionend', scrubArea, capture);
     screenEl.addEventListener('input', scrubArea, capture);
-    // Fit only while visible: a hidden tab keeps its size until it shows again.
-    const refitThis = () => { if (screenEl.isConnected && screenEl.offsetParent !== null && (independent || (drawer && !drawer.hidden))) { try { f.fit(); } catch {} } };
-    const resizeObserver = new ResizeObserver(() => refitThis());
+    const resizeObserver = new ResizeObserver(() => size.refit());
     resizeObserver.observe(screenEl);
     const themeObserver = new MutationObserver(() => { t.options.theme = themeColors(); });
     themeObserver.observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
@@ -477,7 +478,7 @@
       try { t.write('', () => requestAnimationFrame(() => setTimeout(finish, 0))); } catch { finish(); }
       setTimeout(finish, 2000);   // a hidden page has no animation frames
     };
-    return {term: t, fit: f, refit: refitThis, dispose};
+    return {term: t, fit: f, size, refit: size.refit, dispose};
   }
 
   // xterm key handler: false means xterm ignores the key (nothing is sent).
@@ -542,7 +543,7 @@
   }
   function refit() {
     if (!drawer || drawer.hidden) return;
-    if (activeTab === 'terminal') { if (fit) { try { fit.fit(); } catch {} } }
+    if (activeTab === 'terminal') termSize?.refit();
     else tabs.get(activeTab)?.handle?.refit?.();
   }
   function send(message) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(message)); return true; } return false; }
@@ -577,11 +578,13 @@
     const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}ws?${query(sel)}`);
     socket.binaryType = 'arraybuffer';
     ws = socket; wsKey = key;
-    socket.onopen = () => { if (ws !== socket) return; refit(); send({t: 'resize', cols: term.cols, rows: term.rows}); };
+    termSize.attach(send, {fresh: !retry});
+    socket.onopen = () => { if (ws === socket) refit(); };
     socket.onmessage = event => {
       if (ws !== socket) return;
       if (typeof event.data !== 'string') { term.write(new Uint8Array(event.data)); return; }
       let message; try { message = JSON.parse(event.data); } catch { return; }
+      termSize.message(message);
       if (message.type === 'hello') {
         term.reset(); info = message.session; retry = 0; setStatus('connected');
         const notes = [];
@@ -591,12 +594,14 @@
         if (info?.notes?.includes('folder_moved')) notes.push('The report folder moved or was renamed. Reset sandbox to open the new location.');
         if (message.event !== 'reset') note(notes.join(' '));
         if (message.event === 'resumed') window.BoardUI?.toast?.('Resumed', 'success', {timeout: 4000});
-        send({t: 'resize', cols: term.cols, rows: term.rows});
         if (wantFocus) { wantFocus = false; term.focus(); }
         emitSession();
+      } else if (message.type === 'viewers') {   // the last message of an attach: the terminal has its size now
+        if (info) info.viewers = message.count;
+        paint();
         const queued = pending; pending = [];
         queued.forEach(fn => fn());
-      } else if (message.type === 'viewers') { if (info) info.viewers = message.count; paint(); }
+      }
       else if (message.type === 'reset') { term.reset(); note('Sandbox reset.'); emitSession(); }
       else if (message.type === 'exit') { if (info) info.running = false; paint(); }
       else if (message.type === 'error') { note(message.message || 'The sandbox could not start.'); setStatus('error'); }
@@ -1044,8 +1049,9 @@
   //   registerTab({id, label, title?, heading?, closable?, onClose?, connect(container, api)})
   // heading replaces the drawer title ("Sandbox") while the tab shows.
   // connect runs when the tab is first shown while the drawer is open and returns
-  // {dispose(), focus?(), refit?()}. api: {createTerm({onData, onResize, agent?, localDrag?}) ->
-  // {term, fit, refit, dispose} (the same key handler, copy, paste guard and theme as the shell),
+  // {dispose(), focus?(), refit?()}. api: {createTerm({onData, onResize?, agent?, localDrag?}) -> {term, fit,
+  // size, refit, dispose} (the same key handler, copy, paste guard and theme as the shell;
+  // size sends the terminal's size over the tab's socket: see terminal-size.js),
   // setStatus(state, label, title?), note(text), setMeta(text), flash(text, tone)}.
   // Switching tabs keeps the others attached (hidden). Closing the drawer detaches
   // every tab (dispose); opening it again reconnects the active one. A report change
@@ -1239,6 +1245,7 @@
     if (!prefs.open) toggle(true);
     if (activeTab !== 'terminal') selectTab('terminal');
     const action = () => {
+      termSize.used();   // the text goes to a terminal of this screen's size
       // Without bracketed paste a multi-line block would run line by line; only Run may do that.
       if (!run && text.includes('\n') && !term.modes?.bracketedPasteMode) { note('This shell does not accept multi-line typing safely. Use Run, or type the lines one by one.'); return; }
       term.paste(text);
@@ -1522,10 +1529,9 @@
   async function connectTerminal(container, url, handlers = {}) {
     await loadXterm();
     let ws = null, closed = false;
-    const send = message => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(message)); };
+    const send = message => { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; };
     const made = makeTerm(container, {independent: true,
       onData: data => send({t: 'in', d: data}),
-      onResize: (cols, rows) => send({t: 'resize', cols, rows}),
       note: text => handlers.note?.(text),
     });
     const open = () => {
@@ -1533,16 +1539,17 @@
       const socket = new WebSocket(url);
       socket.binaryType = 'arraybuffer';
       ws = socket;
+      made.size.attach(send);
       socket.onopen = () => {
         if (ws !== socket) return;
         made.refit();
-        send({t: 'resize', cols: made.term.cols, rows: made.term.rows});
         handlers.open?.();
       };
       socket.onmessage = event => {
         if (ws !== socket) return;
         if (typeof event.data !== 'string') { made.term.write(new Uint8Array(event.data)); return; }
         let message; try { message = JSON.parse(event.data); } catch { return; }
+        made.size.message(message);
         if (message.type === 'hello') made.term.reset();
         handlers.msg?.(message);
       };
