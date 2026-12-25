@@ -596,7 +596,8 @@ class SearchIndex:
 
         `order`: newest, oldest, focus (what to work on:
         finding_facets.focus_rank, then newest), or one or more columns, most
-        significant first, "-" reversing one (finding_facets.ORDER_COLUMNS).
+        significant first, "-" reversing one (finding_facets.ORDER_COLUMNS),
+        with newest or oldest allowed after them.
         Ties: severity highest first, duplicate risk lowest first, then newest.
         Rows without a value in a column come last in either direction.
 
@@ -682,7 +683,7 @@ class SearchIndex:
                         'program': lambda m: names[m[0][1]][0], 'platform': lambda m: platform_of[m[0][1]], 'lane': lambda m: m[0][2]}
 
         def order_rows(rows):
-            rows.sort(key=lambda m: m[0], reverse=order != ['oldest'])
+            rows.sort(key=lambda m: m[0], reverse=order[-1] != 'oldest')
             if order == ['focus']:
                 rows.sort(key=lambda m: m[4])
             elif order[0] not in finding_facets.SOLO_ORDERS:

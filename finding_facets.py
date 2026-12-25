@@ -122,9 +122,11 @@ def class_sort(key, label):
 
 
 # `order` of /api/recent-reports: one of SOLO_ORDERS alone, or columns most significant first, each in its
-# first direction or reversed with a leading "-": ["severity", "-duplicate_risk"]. static/modules/sort-stack.js
-# builds the same list from clicks on the column headers.
-SOLO_ORDERS = ('newest', 'oldest', 'focus')
+# first direction or reversed with a leading "-": ["severity", "-duplicate_risk"]. A date (DATE_ORDERS) or a
+# title can close the list: ["severity", "oldest"]. static/modules/sort-stack.js builds the same list from
+# clicks on the column headers; both sides run the cases in static/tests/facet-cases.json ("orders").
+DATE_ORDERS = ('newest', 'oldest')
+SOLO_ORDERS = (*DATE_ORDERS, 'focus')
 ORDER_COLUMNS = ('severity', 'duplicate_risk', 'submission', 'platform', 'class', 'program', 'lane', 'title')
 _SUBMISSION_RANK = {key: i for i, (key, _) in enumerate(SUBMISSIONS)}
 _PLATFORM_LABELS = dict(PLATFORMS)
@@ -138,14 +140,18 @@ def parse_order(values):
     columns = [v.removeprefix('-') for v in order]
     if order[0] in SOLO_ORDERS and len(order) == 1:
         return order
-    if len(set(columns)) != len(columns) or any(c not in ORDER_COLUMNS for c in columns):
+    leading = columns[:-1] if order[-1] in DATE_ORDERS else columns
+    if (not leading or len(set(columns)) != len(columns) or any(c not in ORDER_COLUMNS for c in leading)
+            or 'title' in columns[:-1]):
         raise ValueError('invalid order')
     return order
 
 
 def order_with_ties(order):
     """The columns that decide a column order: the chosen ones, then severity (highest first) and duplicate
-    risk (lowest first) unless chosen. Newest first settles what is left."""
+    risk (lowest first) unless chosen. Newest first settles what is left. A closing date settles it instead."""
+    if order[-1] in DATE_ORDERS:
+        return order[:-1]
     columns = {v.removeprefix('-') for v in order}
     return [*order, *(c for c in ('severity', 'duplicate_risk') if c not in columns)]
 

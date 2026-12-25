@@ -1,5 +1,5 @@
 {
- "notes": "Shared facet-key cases (synthetic). tests/test_finding_facets.py runs them against finding_facets.py and static/tests/filter-bar.test.cjs against BoardFilterBar.keys, so the server filter and the browser's \"No longer matches\" check bucket findings the same way. finding null = a report with no linked finding. duplicate_risk: one key per recorded value. focus_order: findings best to work on first; every adjacent pair must compare that way on both sides (equal entries share a rank). hard_path: its report carries the Board's Hard path mark.",
+ "notes": "Shared facet-key cases (synthetic). tests/test_finding_facets.py runs them against finding_facets.py and static/tests/filter-bar.test.cjs against BoardFilterBar.keys, so the server filter and the browser's \"No longer matches\" check bucket findings the same way. finding null = a report with no linked finding. duplicate_risk: one key per recorded value. focus_order: findings best to work on first; every adjacent pair must compare that way on both sides (equal entries share a rank). hard_path: its report carries the Board's Hard path mark. orders: whether a list of `order` values is one the API sorts by and a link keeps (tests/test_finding_facets.py, static/tests/column-sort.synthetic.test.cjs).",
  "cases": [
   {"name": "no linked finding", "finding": null, "submission": "none", "severity": "none", "class": "none"},
   {"name": "missing submission", "finding": {"severity": "HIGH", "class_name": "xss"}, "submission": "not_submitted", "severity": "high", "class": "xss"},
@@ -70,5 +70,14 @@
   {"name": "archived critical, high", "rank": 12, "finding": {"severity": "CRITICAL", "duplicate_risk": "HIGH", "status": "archive"}},
   {"name": "hard path submitted critical, low", "rank": 13, "hard_path": true, "finding": {"severity": "CRITICAL", "duplicate_risk": "LOW", "submission": {"state": "submitted"}}},
   {"name": "no linked finding", "rank": 14, "finding": null}
+ ],
+ "orders": [
+  {"order": ["newest"], "ok": true}, {"order": ["oldest"], "ok": true}, {"order": ["focus"], "ok": true}, {"order": ["-title"], "ok": true},
+  {"order": ["severity", "-duplicate_risk", "class"], "ok": true}, {"order": ["severity", "newest"], "ok": true}, {"order": ["-severity", "program", "oldest"], "ok": true},
+  {"order": ["lane", "-title"], "ok": true},
+  {"order": ["newest", "severity"], "ok": false}, {"order": ["title", "severity"], "ok": false}, {"order": ["title", "newest"], "ok": false}, {"order": ["newest", "oldest"], "ok": false},
+  {"order": ["severity", "focus"], "ok": false}, {"order": ["focus", "severity"], "ok": false}, {"order": ["severity", "-newest"], "ok": false}, {"order": ["-newest"], "ok": false},
+  {"order": ["modified"], "ok": false}, {"order": ["severity", "modified"], "ok": false}, {"order": ["severity", "-severity"], "ok": false}, {"order": ["popular"], "ok": false},
+  {"order": ["constructor"], "ok": false}, {"order": ["--class"], "ok": false}
  ]
 }

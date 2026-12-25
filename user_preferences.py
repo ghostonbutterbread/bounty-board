@@ -25,7 +25,7 @@ MAX_VALUE_BYTES = 128 * 1024
 # Column sorts: the columns each list can be sorted by ('' is the list's own order).
 SORT_COLUMNS = {
     'bounty-board-finding-sort': ('', 'focus', 'title', 'severity', 'duplicate_risk', 'class', 'status', 'id', 'first_seen', 'last_seen'),
-    'bounty-board-program-sort': ('', 'program', 'lanes', 'findings', 'not_submitted', 'severity'),
+    'bounty-board-program-sort': ('', 'program', 'lanes', 'findings', 'not_submitted', 'severity', 'worked'),
     'bounty-board-report-list-sort': ('', 'modified', 'title', 'severity', 'duplicate_risk', 'submission'),
 }
 

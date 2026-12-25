@@ -750,6 +750,17 @@ class DuplicateRiskTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 self.index.recent(order=bad)
 
+    def test_a_date_or_title_settles_the_columns_before_it(self):
+        rows = {PATH[i['path']]: i for i in self.index.recent(limit=200)['items']}
+        plain, scale = self.ids(order='severity'), ('exceptional', 'critical', 'high', 'medium', 'low', 'info', 'unknown', 'none')
+        severity = {k: scale.index((rows[k]['finding'] or {}).get('severity_key', 'none')) for k in rows}
+        self.assertLess(len(set(severity.values())), len(severity), 'the data has severity ties to settle')
+        for last, key in (('newest', lambda k: -rows[k]['modified']), ('oldest', lambda k: rows[k]['modified']), ('title', lambda k: rows[k]['title'].lower())):
+            got = self.ids(order=['severity', last])
+            self.assertEqual(got, sorted(got, key=lambda k: (severity[k], key(k))), last)
+            self.assertEqual(sorted(got), sorted(plain))
+        self.assertNotEqual(self.ids(order=['severity', 'oldest']), self.ids(order=['severity', 'newest']))
+
     def test_hidden_na_rows_keep_their_place_in_focus_order(self):
         key = 'web_bounty/facetco/api/' + FID['A201']
         out = self.index.recent(na_keys={key}, hide_na=True, order='focus', limit=1, offset=1)

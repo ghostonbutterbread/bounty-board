@@ -322,6 +322,46 @@ test('unknown-base edit requires explicit resolution after config repair', {time
   assert.equal(await page.locator('#preferences-save-error').count(),0);
 }));
 
+test('a refused or conflicting save does not hold back the others, and a new sort replaces a refused one', {timeout:60000}, () => withEmptyBoard(null,async({browser,base,config})=>{
+  const page=await browser.newPage(), other=await browser.newPage(); await page.goto(base); await other.goto(base);
+  const stored=async(key,value)=>{const end=Date.now()+4000;let got;while(Date.now()<end){try{got=JSON.parse(fs.readFileSync(config))[key];if(got===value)return;}catch{}await page.waitForTimeout(50);}assert.equal(got,value,key);};
+  await page.evaluate(()=>{BoardPreferences.set('bounty-board-program-sort','{"key":"gone","dir":"asc"}');BoardPreferences.list('recent','order','oldest');});
+  await stored('list.recent.order','"oldest"');
+  await page.locator('#preferences-save-error').waitFor();
+  await page.evaluate(()=>BoardPreferences.set('bounty-board-program-sort','{"key":"worked","dir":"desc"}'));
+  await stored('bounty-board-program-sort','{"key":"worked","dir":"desc"}'); await waitSaved(page);
+  assert.equal(await page.locator('#preferences-save-error').count(),0);
+  // The theme changed elsewhere still asks which to keep; the sort beside it is saved at once.
+  await other.evaluate(()=>BoardPreferences.set('bounty-board-theme','dark')); await waitSaved(other);
+  await page.evaluate(()=>{BoardPreferences.set('bounty-board-theme','dusk');BoardPreferences.set('bounty-board-finding-sort','{"key":"severity","dir":"asc"}');});
+  await stored('bounty-board-finding-sort','{"key":"severity","dir":"asc"}');
+  await waitResolutionReady(page); await stored('bounty-board-theme','dark');
+}));
+
+test('a sort whose save was never answered does not stop later sorts from saving', {timeout:60000}, () => withEmptyBoard(null,async({browser,base,config})=>{
+  const page=await browser.newPage(); await page.goto(base);
+  const key='list.recent.order', stored=()=>JSON.parse(fs.readFileSync(config))[key];
+  const unanswered=async value=>{
+    await page.route('**/api/user-preferences',async route=>{if(route.request().method()!=='POST')return route.continue();await route.fetch();await route.abort('failed');});
+    await page.evaluate(v=>BoardPreferences.list('recent','order',v),value);
+    await page.locator('#preferences-save-error').waitFor(); assert.equal(stored(),JSON.stringify(value),'the server has it');
+    await page.unroute('**/api/user-preferences');
+  };
+  await unanswered('oldest'); await page.reload(); await waitSaved(page);
+  assert.equal(await page.locator('#preferences-save-error').count(),0,'the server already holds that sort: nothing to ask');
+  await unanswered(['severity','class']);
+  await page.evaluate(()=>BoardPreferences.list('recent','order',['severity','lane'])); await waitSaved(page);
+  assert.equal(stored(),'["severity","lane"]'); assert.equal(await page.locator('#preferences-save-error').count(),0);
+  // Another device sorts, then a sort made here is lost on its way: the retry saves it on top.
+  const other=await browser.newPage(); await other.goto(base);
+  await other.evaluate(()=>BoardPreferences.list('recent','order','focus')); await waitSaved(other);
+  await page.route('**/api/user-preferences',route=>route.request().method()==='POST'?route.abort('failed'):route.continue());
+  await page.evaluate(()=>BoardPreferences.list('recent','order',['class','lane'])); await page.locator('#preferences-save-error').waitFor();
+  assert.equal(stored(),'"focus"'); await page.unroute('**/api/user-preferences');
+  await page.evaluate(()=>window.dispatchEvent(new Event('online'))); await waitSaved(page);
+  assert.equal(stored(),'["class","lane"]'); assert.equal(await page.locator('#preferences-save-error').count(),0);
+}));
+
 test('failed older same-key edit does not overwrite a newer device', {timeout:60000}, () => withEmptyBoard(null,async({browser,base,config})=>{
   const a=await browser.newPage(), b=await browser.newPage();
   await a.goto(base); await b.goto(base);

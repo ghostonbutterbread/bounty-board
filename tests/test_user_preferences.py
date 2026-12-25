@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 
 import app
-from user_preferences import validate
+from user_preferences import SORT_COLUMNS, validate
 
 
 class UserPreferencesTests(unittest.TestCase):
@@ -197,7 +198,8 @@ class UserPreferencesTests(unittest.TestCase):
     def test_combined_sorts_are_accepted(self):
         good = {'bounty-board-finding-sort': '{"key":"severity","dir":"asc","then":[{"key":"duplicate_risk","dir":"desc"}]}',
                 'bounty-board-program-sort': '{"key":"not_submitted","dir":"desc"}', 'bounty-board-report-list-sort': '{"key":"","dir":"asc"}',
-                'bounty-board-recent-panel-order': 'focus', 'list.recent.order': '["severity","-duplicate_risk"]'}
+                'bounty-board-recent-panel-order': 'focus', 'list.recent.order': '["severity","-duplicate_risk"]',
+                'list.submissions.order': '["severity","oldest"]'}
         self.assertEqual(validate(good), good)
         for key, value in (('bounty-board-finding-sort', '{"key":"severity","dir":"asc","then":[{"key":"severity","dir":"desc"}]}'),
                            ('bounty-board-finding-sort', '{"key":"severity","dir":"asc","then":[{"key":"","dir":"asc"}]}'),
@@ -206,6 +208,14 @@ class UserPreferencesTests(unittest.TestCase):
                            ('list.recent.order', '[]'), ('list.recent.order', '["severity","severity"]'), ('list.recent.order', '["newest","class"]'), ('list.recent.order', '[1]')):
             with self.assertRaises(ValueError, msg=(key, value)):
                 validate({key: value})
+
+    def test_every_sortable_column_can_be_remembered(self):
+        # The page offers the columns named in app.js; one missing here is a sort that is never saved.
+        source = (Path(__file__).resolve().parent.parent / 'static/app.js').read_text(encoding='utf-8')
+        for name, key in (('FINDING_SORT', 'bounty-board-finding-sort'), ('PROGRAM_SORT', 'bounty-board-program-sort'), ('REPORT_SORT', 'bounty-board-report-list-sort')):
+            columns = re.findall(r'(\w+):(?:\{(?:label|\.\.\.)|SEVERITY_COLUMN|DUP_COLUMN)', re.search(rf'const {name}=(.*);\n', source).group(1))
+            self.assertGreaterEqual(len(columns), 5, name)
+            self.assertEqual({'', *columns}, set(SORT_COLUMNS[key]), name)
 
     def test_symlink_directory_is_not_followed(self):
         outside = Path(self.temp.name) / 'elsewhere'

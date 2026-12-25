@@ -4,12 +4,14 @@
  * A sort is a list of steps, most significant first: [{key, dir}, ...].
  *  - Clicking a column adds it after the ones already chosen, in its natural
  *    first direction (severity high first, duplicate risk low first, names A to
- *    Z, dates newest first). Clicking it again flips it; a third click removes it.
- *    So Severity then Dup risk is "high findings, least likely to be duplicates
- *    first", and each of the two can be flipped on its own.
+ *    Z, dates newest first). Clicking it again flips it. So Severity then Dup
+ *    risk is "high findings, least likely to be duplicates first", and each of
+ *    the two can be flipped on its own.
+ *  - A third click removes the column if it is the last one; an earlier one flips
+ *    back instead. So a click never moves or renumbers the other columns.
  *  - A `solo` column (a title, a date) has almost no equal values, so a column
- *    after it would change nothing: it sorts alone, and choosing another column
- *    replaces it.
+ *    after it would change nothing: it always comes last, and the next column
+ *    chosen takes its place.
  *  - Removing the last step returns to the list's own order (an empty list).
  * Each list owns its columns: {key: {label, name, first, asc, desc, solo, inverted}},
  * where asc and desc are the words for each direction ("high first").
@@ -26,9 +28,9 @@
   function click(steps, key, columns) {
     const column = columns[key]; if (!column) return steps;
     const at = steps.findIndex(s => s.key === key);
-    if (at < 0) return column.solo ? [{key, dir: first(column)}] : [...steps.filter(s => columns[s.key] && !columns[s.key].solo), {key, dir: first(column)}];
-    if (steps[at].dir === first(column)) return steps.map((s, i) => i === at ? {key, dir: flip(s.dir)} : s);
-    return steps.filter((_, i) => i !== at);
+    if (at < 0) return [...steps.filter(s => columns[s.key] && !columns[s.key].solo), {key, dir: first(column)}];
+    if (steps[at].dir === first(column) || at < steps.length - 1) return steps.map((s, i) => i === at ? {key, dir: flip(s.dir)} : s);
+    return steps.slice(0, -1);
   }
   // Stored form: {key, dir} as before, plus `then` when columns are combined.
   function save(steps) {
@@ -40,7 +42,7 @@
     if (!value || typeof value !== 'object' || !value.key) return [];
     const steps = [value, ...(Array.isArray(value.then) ? value.then : [])].map(s => ({key: s?.key, dir: s?.dir}));
     const ok = steps.every(s => typeof s.key === 'string' && Object.hasOwn(columns, s.key) && ['asc', 'desc'].includes(s.dir))
-      && new Set(steps.map(s => s.key)).size === steps.length && (steps.length === 1 || steps.every(s => !columns[s.key].solo));
+      && new Set(steps.map(s => s.key)).size === steps.length && steps.slice(0, -1).every(s => !columns[s.key].solo);
     return ok ? steps : [];
   }
   // `inverted`: the stored asc shows high values first (severity), so it reads as descending.
@@ -51,9 +53,9 @@
 
   function buttonHtml(key, steps, columns, attr) {
     const column = columns[key], at = steps.findIndex(s => s.key === key), step = steps[at];
-    const start = first(column), solo = column.solo || !steps.some(s => columns[s.key] && !columns[s.key].solo);
-    const next = !step ? `${solo ? 'Sort' : 'Then sort'} by ${words({key, dir: start}, columns)}`
-      : step.dir === start ? `Sorted ${column[step.dir]}. Click for ${column[flip(step.dir)]}` : `Sorted ${column[step.dir]}. Click to stop sorting by this`;
+    const start = first(column), joins = steps.some(s => columns[s.key] && !columns[s.key].solo);
+    const next = !step ? `${joins ? 'Then sort' : 'Sort'} by ${words({key, dir: start}, columns)}`
+      : step.dir === start || at < steps.length - 1 ? `Sorted ${column[step.dir]}. Click for ${column[flip(step.dir)]}` : `Sorted ${column[step.dir]}. Click to stop sorting by this`;
     const icon = !step ? 'sort' : descending(step, column) ? 'sort-desc' : 'sort-asc';
     const rank = step && steps.length > 1 ? `<span class="sort-rank" aria-hidden="true">${at + 1}</span>` : '';
     const state = step ? `<span class="sr-only">, sorted ${esc(column[step.dir])}${steps.length > 1 ? `, ${at + 1} of ${steps.length}` : ''}</span>` : '';
