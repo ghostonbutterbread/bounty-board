@@ -187,6 +187,9 @@ class ServiceTests(unittest.TestCase):
         b.pump_until(lambda c: any(m['type'] == 'viewers' for m in c.controls))
         self.assertEqual(sizes(b), [(120, 40, False, 2)])
         a.send_json({'t': 'resize', 'cols': 120, 'rows': 40})  # the same again: nothing to say
+        a.send_json({'t': 'in', 'd': 'echo same-$((3+4))\r'})
+        a.wait_output('same-7')  # and it was read before the other device's
+        self.assertEqual(len(sizes(a)), 2)
         b.send_json({'t': 'resize', 'cols': 80, 'rows': 20})
         b.pump_until(lambda c: len(sizes(c)) == 2)
         a.pump_until(lambda c: len(sizes(c)) == 3)

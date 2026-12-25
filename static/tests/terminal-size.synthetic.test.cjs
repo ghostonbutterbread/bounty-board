@@ -31,7 +31,10 @@ async function withFixture(script,mode,fn){
       await page.addInitScript(older=>{
         const Real=window.WebSocket;window.__sent=[];window.__sockets=[];
         window.WebSocket=class extends Real{
-          constructor(...a){super(...a);window.__sockets.push(this);if(older)this.addEventListener('message',e=>{if(typeof e.data==='string'&&JSON.parse(e.data).type==='size')e.stopImmediatePropagation();});}
+          constructor(...a){super(...a);window.__sockets.push(this);
+            // __lag: messages reach the page that many ms late, in order.
+            this.addEventListener('message',e=>{if(!window.__lag||e.late)return;e.stopImmediatePropagation();setTimeout(()=>{const late=new MessageEvent('message',{data:e.data});late.late=true;this.dispatchEvent(late);},window.__lag);});
+            if(older)this.addEventListener('message',e=>{if(typeof e.data==='string'&&JSON.parse(e.data).type==='size')e.stopImmediatePropagation();});}
           send(d){try{window.__sent.push(JSON.parse(d));}catch{}return super.send(d);}
         };
       },older);
@@ -255,8 +258,28 @@ test('the click and the key that take the size arrive once and where they were m
     for(const page of [big,small,big,small,big])await page.keyboard.type('.');
     await until(()=>log.input().endsWith('.....'),'every key arrived');
     await settle(1200);
-    assert.equal(log.size(),bigSize);
+    assert.equal(log.size(),bigSize,JSON.stringify(log.read().slice(-14)));
     assert.ok(log.sizes().length-from<=5,`at most one size per switch: ${JSON.stringify(log.sizes().slice(from))}`);
+
+    // The big device has not heard yet that the small one took the size: its own later key still wins.
+    await big.evaluate(()=>{window.__lag=700;});
+    await small.keyboard.type(',');
+    await until(()=>log.size()===smallSize,'the small device took it');
+    await big.keyboard.type(';');
+    await until(()=>log.size()===bigSize,'the later key wins');
+    await settle(1800);
+    assert.equal(log.size(),bigSize);
+    let v=await view(big);assert.deepEqual([v.size,v.scaled],[bigSize,false]);
+    v=await view(small);assert.deepEqual([v.size,v.scaled],[bigSize,true]);
+    // Both hear everything late: still the last use wins, and both draw what the program has.
+    await small.evaluate(()=>{window.__lag=400;});
+    for(const [pages,size] of [[[small,big,small,small,big,small],smallSize],[[big,small,small,big],bigSize]]){
+      for(const page of pages){await page.keyboard.type('.');await settle(120);}
+      await settle(2500);
+      assert.equal(log.size(),size,JSON.stringify(log.read().slice(-20)));
+      const now=[await view(big),await view(small)];
+      assert.deepEqual(now.map(x=>[x.size,x.scaled]),[[size,size!==bigSize],[size,size!==smallSize]]);
+    }
     assert.deepEqual([...big.errors,...small.errors],[]);
   });
 });
@@ -417,5 +440,30 @@ test('a phone beside a desktop: readable letters, and the box scrolls to the res
     await until(()=>log.size()===phoneSize,'a tap is');
     assert.equal((await view(phone)).font,13);
     assert.deepEqual([...phone.errors,...desktop.errors],[]);
+  });
+});
+
+test('a press and its release reach the program at one cell, whatever happens in between',{timeout:240000},async()=>{
+  await withFixture('terminal_browser_fixture.py','tailnet',async({device,base,lane})=>{
+    const big=await device(BIG),small=await device(SMALL);
+    await openShell(big,base);
+    const log=await runProbe(big,lane,'mouse'),bigSize=await room(big);
+    await openShell(small,base);
+    const smallSize=await room(small);
+    await until(async()=>log.size()===smallSize&&(await view(big)).scaled,'the small device is in use');
+    // The button goes down here, the other device leaves, a key is typed, and only then is it released.
+    const box=await screenBox(big),[cols,rows]=smallSize.split('x').map(Number),at=log.read().length;
+    await big.mouse.move(box.x+(39+.5)*box.width/cols,box.y+(9+.5)*box.height/rows);
+    await big.mouse.down();
+    await small.close();
+    await big.keyboard.type('h');
+    await settle(4500);
+    assert.equal(log.size(),smallSize,'no new size while the button is down');
+    await big.mouse.up();
+    await until(()=>log.size()===bigSize,'after the release');
+    const events=log.read().slice(at);
+    assert.equal(events.filter(e=>e.in).map(e=>e.in).join(''),'\x1b[<0;40;10Mh\x1b[<0;40;10m');
+    assert.ok(events.findIndex(e=>e.size)>events.findLastIndex(e=>e.in));
+    assert.deepEqual(big.errors,[]);
   });
 });

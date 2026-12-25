@@ -16,9 +16,9 @@
  * transform), so clicks, selections and links still find their cells. What is too
  * big for MIN_FONT scrolls inside its box.
  *
- * An older service sends no `size`: a page cannot see that another device took it.
- * With others attached it then says its size again on every use, window and layout
- * changes count only while someone is at this page, and nothing is scaled.
+ * With others attached every use says the size again: this page may not have heard yet
+ * that another one took it. An older service sends no `size` at all: then window and
+ * layout changes count only while someone is at this page, and nothing is scaled.
  *
  * share({term, fit, el, visible, signal}) -> {attach, message, refit, used}. The
  * owner of the WebSocket calls attach(post, {fresh}) for every new socket (fresh:
@@ -54,21 +54,30 @@
     let told = false, asked = false;      // the service says whose size it is; it has not answered this page's yet
     let other = null, scaled = false;     // {cols, rows} while the size is another device's; drawn smaller for it
     let quiet = false;
-    let held = false, picked = false, tap = null, left = null;
+    let left = null;                      // timer: the others just left
+    let held = false, tap = null;         // the button is down; timer: it was just released
+    let picked = false, late = false, due = false;   // meanwhile: text was selected; to take the size after it; to fit after it
     const font = term.options.fontSize;
 
-    const refit = () => { if (other) follow(); else if (visible()) { try { fit.fit(); } catch {} } };
+    // A press and its release must reach the program at one cell (sandbox-terminal.js may send both at the
+    // release), so nothing changes the size or the layout from the press until the click is over.
+    const busy = () => held || !!tap;
+    const refit = () => { due = busy(); if (due) return; if (other) follow(); else if (visible()) { unscale(); try { fit.fit(); } catch {} } };
     function say() { return post({t: 'resize', cols: term.cols, rows: term.rows}); }
     function take() {
       clearTimeout(left); left = null;
       mine = true; asked = told; other = null;
-      quiet = true; unscale(); refit(); quiet = false;   // one message, with the final size
+      quiet = true; refit(); quiet = false;   // one message, with the final size
       if (say() === false) wanted = true;     // not connected: once it is
     }
+    function takeSoon() { if (busy()) left = setTimeout(takeSoon, TAP_MS); else take(); }
     function used() {
-      clearTimeout(tap); tap = null;
+      if (held) { late = true; return; }
+      clearTimeout(tap); tap = null; late = false;
       if (!ready) wanted = true;
       else if (left || (told ? !mine : viewers > 1)) take();
+      else if (viewers > 1) say();   // another device may have taken it a moment ago, unheard here: the last use wins
+      if (due) refit();
     }
     term.onResize(() => {
       if (!ready || quiet) return;
@@ -84,17 +93,28 @@
     function message(m) {
       if (m.type === 'size') {
         told = true;
-        if (m.yours) { mine = true; asked = false; }
+        if (m.yours) {
+          mine = true; asked = false;
+          if (other) {              // the other one's size and this page's crossed
+            other = null;
+            quiet = true; refit(); quiet = false;   // silently: the other device may have been used since
+            if (!due && visible() && (term.cols !== m.cols || term.rows !== m.rows)) say();   // laid out anew meanwhile
+          }
+        }
         else if (!asked) {          // else it crossed this page's own size, which comes next
           mine = false; other = {cols: m.cols, rows: m.rows};
           count(m.viewers);
           if (other) {              // not taken: draw at that size what the program sends from here on
             const at = other;
-            term.write('', () => { if (other === at && !signal.aborted) follow(); });
+            term.write('', () => {
+              if (other !== at || signal.aborted) return;
+              if (busy()) late = true;   // used here last: its release is still to come
+              refit();
+            });
           }
         }
       } else if (m.type === 'viewers') {
-        if (!told && other) { other = null; unscale(); refit(); }   // reconnected to an older service
+        if (!told && other) { other = null; refit(); }   // reconnected to an older service
         count(m.count);
       }
     }
@@ -102,8 +122,8 @@
       const first = !ready;
       ready = true; viewers = n;
       clearTimeout(left); left = null;
-      if (first) { if (viewers < 2 || wanted) { wanted = false; take(); } }
-      else if (viewers < 2 && !(told && mine)) left = setTimeout(take, LEFT_MS);
+      if (first) { if (viewers < 2 || wanted) { wanted = false; takeSoon(); } }
+      else if (viewers < 2 && !(told && mine)) left = setTimeout(takeSoon, LEFT_MS);
     }
 
     // -- another device's size, drawn here ------------------------------------------
@@ -156,9 +176,12 @@
     on(window, 'pointerup', () => {
       if (!held) return;
       held = false;
-      tap = setTimeout(() => { tap = null; if (!picked || !term.hasSelection()) used(); }, TAP_MS);
+      tap = setTimeout(() => ended(!picked || !term.hasSelection()), TAP_MS);
     });
-    on(window, 'pointercancel', () => { held = false; });   // a touch that scrolls
+    const ended = click => { held = false; tap = null; if (click || late) used(); else if (due) refit(); };
+    const noClick = () => { if (held) ended(false); };
+    on(window, 'pointercancel', noClick);   // a touch that scrolls
+    on(window, 'pointermove', event => { if (event.isPrimary && !event.buttons) noClick(); });   // released out of sight
     on(el, 'wheel', event => { if (!event.ctrlKey && scrolls(event.deltaX, event.deltaY)) event.stopPropagation(); });
     on(el, 'touchstart', event => { finger = event.touches[0]; });
     on(el, 'touchmove', event => { if (finger && scrolls(finger.clientX - event.touches[0].clientX, finger.clientY - event.touches[0].clientY)) event.stopPropagation(); });
