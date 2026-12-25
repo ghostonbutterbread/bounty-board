@@ -812,7 +812,7 @@
 
   // Shared WebSocket attach for a tab: same messages for kind=agent and kind=connect.
   function attachSocket(id, container, tabApi, q, handlers) {
-    const made = tabApi.createTerm({onData: d => send({t: 'in', d}), onResize: (cols, rows) => send({t: 'resize', cols, rows})});
+    const made = tabApi.createTerm({onData: d => send({t: 'in', d})});
     let ws = null, closed = false, failed = false, retry = 0, timer = null;
     function send(message) { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; }
     function open() {
@@ -822,12 +822,14 @@
       const socket = new WebSocket(wsUrl(q));
       socket.binaryType = 'arraybuffer';
       ws = socket;
-      socket.onopen = () => { if (ws !== socket) return; made.refit(); send({t: 'resize', cols: made.term.cols, rows: made.term.rows}); };
+      made.size.attach(send, {fresh: !retry});
+      socket.onopen = () => { if (ws === socket) made.refit(); };
       socket.onmessage = event => {
         if (ws !== socket) return;
         if (typeof event.data !== 'string') { made.term.write(new Uint8Array(event.data)); handlers.output?.(); return; }
         let message; try { message = JSON.parse(event.data); } catch { return; }
-        if (message.type === 'hello') { made.term.reset(); retry = 0; tabApi.note(''); send({t: 'resize', cols: made.term.cols, rows: made.term.rows}); }
+        made.size.message(message);
+        if (message.type === 'hello') { made.term.reset(); retry = 0; tabApi.note(''); }
         if (message.type === 'error') { failed = true; tabApi.note(message.message || 'Could not attach.'); tabApi.setStatus('error', 'Error'); }
         if (message.type === 'closed') tabApi.note(message.message || 'The session closed.');
         handlers.message?.(message);
