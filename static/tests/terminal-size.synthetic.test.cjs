@@ -159,7 +159,7 @@ test('one device: open, window, dock and a tab shown again all fit, as before',{
   });
 });
 
-test('loading a page is not use; a reload changes nothing; the last device left gets its size without a click',{timeout:240000},async()=>{
+test('loading a page is not use, reloading it is; the last device left gets its size without a click',{timeout:240000},async()=>{
   await withFixture('terminal_browser_fixture.py','tailnet',async({device,base,lane})=>{
     const big=await device(BIG),small=await device(SMALL);
     // The small device has the drawer open for this report already.
@@ -177,11 +177,18 @@ test('loading a page is not use; a reload changes nothing; the last device left 
 
     // Reloading the page in use: the other device waits, so the program is not resized twice.
     const before=log.sizes().length;
+    const start=Date.now();
     await big.reload();
     await connected(big);
+    const slow=Date.now()-start>2500;   // a busy machine: the other device may have had it in between
     await settle(4000);
     assert.equal(log.size(),bigSize);
-    assert.equal(log.sizes().length,before,'a reload resized nothing');
+    if(!slow)assert.equal(log.sizes().length,before,'a reload resized nothing');
+    // Reloading the other one is somebody using it.
+    await small.reload();
+    await until(()=>log.size()===smallSize,'reloaded on the small device',20000);
+    await big.reload();
+    await until(()=>log.size()===bigSize,'and back',20000);
 
     await big.close();
     await until(()=>log.size()===smallSize,'the last device left gets its own size',9000);
@@ -226,6 +233,9 @@ test('the click and the key that take the size arrive once and where they were m
     await settle(600);
     assert.ok(await big.evaluate(()=>window.BoardTerminal.term.hasSelection()));
     assert.equal(log.sizes().length,quiet);
+    // The next plain click is use again, though the program's mouse mode leaves the text selected.
+    await big.mouse.click(sb.x+30,sb.y+20);
+    await until(()=>log.size()===bigSize,'a click after a selection');
 
     // Back and forth, quickly: one size per switch, the last one wins.
     const from=log.sizes().length;

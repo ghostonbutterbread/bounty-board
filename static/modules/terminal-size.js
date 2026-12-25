@@ -7,7 +7,7 @@
  *
  * The terminal service counts the attached devices (`viewers`):
  *  - alone: this screen's size applies, always, as for any terminal;
- *  - with others: opening the terminal here, or using it, takes the size;
+ *  - with others: opening the terminal here, reloading its page, or using it takes the size;
  *  - the others left: this screen's size applies after LEFT_MS, long enough for
  *    the other device to reload its page or get over a dropped connection.
  * A page cannot see that another device took the size, so with others attached it
@@ -22,8 +22,8 @@
   'use strict';
   const TAP_MS = 250;       // a click counts once it is over: the program sees it on the screen it was made on, and a double click stays one
   const LEFT_MS = 3000;     // longer than the first reconnect (2 s)
-  const OPENED_MS = 5000;   // focus or a new terminal right after a click or key is the user's doing
-  const HERE_MS = 15000;    // someone is at this page
+  const OPENED_MS = 5000;   // focus right after a click or key is the user's doing
+  const HERE_MS = 15000;    // someone is at this page (so a terminal opened now is opened by them)
 
   let lastInput = 0, lastHere = 0, pointerAt = null;
   const page = {capture: true, passive: true};
@@ -35,13 +35,15 @@
     if (event.isTrusted && was !== null && was !== pointerAt) lastHere = Date.now();
   }, page);
   const within = (at, ms) => Date.now() - at < ms;
+  // The user reloaded this page (the browser did not, for a tab it had unloaded): as good as a click.
+  if (performance.getEntriesByType?.('navigation')[0]?.type === 'reload' && !document.wasDiscarded) lastInput = lastHere = Date.now();
 
   function share({term, fit, el, visible, signal}) {
     let post = () => false;
     let ready = false, viewers = 0;       // since this socket's first `viewers` message
     let mine = false, wanted = false;     // took the size last, as far as this page knows; take it once connected
     let quiet = false;
-    let held = false, tap = null, left = null;
+    let held = false, picked = false, tap = null, left = null;
 
     const refit = () => { if (visible()) { try { fit.fit(); } catch {} } };
     function say() { return post({t: 'resize', cols: term.cols, rows: term.rows}); }
@@ -64,7 +66,7 @@
     function attach(next, {fresh = true} = {}) {
       clearTimeout(left); left = null;
       post = next; ready = false; mine = false;
-      if (fresh && within(lastInput, OPENED_MS)) wanted = true;
+      if (fresh && within(lastInput, HERE_MS)) wanted = true;
     }
     function message(m) {
       if (m.type !== 'viewers') return;
@@ -76,15 +78,16 @@
     }
 
     // Use of this terminal. Keys and pastes take the size before their text goes out; a click after it is
-    // over, and not while text is selected here (the user is copying, and a new size would drop the selection).
+    // over, unless it selected text (the user is copying, and a new size would drop the selection).
     term.onKey(used);
     const on = (target, type, fn) => target.addEventListener(type, fn, {...page, signal});
     for (const type of ['paste', 'input', 'compositionend']) on(el, type, used);
-    on(el, 'pointerdown', event => { if (event.isPrimary && !event.button) { held = true; clearTimeout(tap); tap = null; } });
+    on(el, 'pointerdown', event => { if (event.isPrimary && !event.button) { held = true; picked = false; clearTimeout(tap); tap = null; } });
+    term.onSelectionChange(() => { picked = true; });
     on(window, 'pointerup', () => {
       if (!held) return;
       held = false;
-      tap = setTimeout(() => { tap = null; if (!term.hasSelection()) used(); }, TAP_MS);
+      tap = setTimeout(() => { tap = null; if (!picked || !term.hasSelection()) used(); }, TAP_MS);
     });
     on(window, 'pointercancel', () => { held = false; });   // a touch that scrolls
     on(el, 'focusin', () => { if (!held && !tap && within(lastInput, OPENED_MS)) used(); });

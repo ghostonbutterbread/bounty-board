@@ -59,9 +59,9 @@
 A program has one terminal size, however many devices show it. The size follows the device in use:
 
 - **Alone**: this screen's size applies on open, window resize, dock change and when a hidden tab shows again.
-- **With others attached**: the last device where the user clicked, typed, pasted or moved the keyboard focus into the terminal, or that opened the terminal with a click or key. Reconnecting, waking up, loading the page and layout changes of an idle device never change the size. Two browser tabs count as two devices.
+- **With others attached**: the last device where the user clicked, typed, pasted or moved the keyboard focus into the terminal, or that opened the terminal with a click or key, or reloaded its page. Reconnecting, waking up, loading the page and layout changes of an idle device never change the size. Two browser tabs count as two devices.
 - **The other devices left**: the remaining one's size applies after 3 s (a page reload or a dropped connection on the other device is over by then). With two or more left, the size stays until one of them is used.
-- A key or paste takes the size before its text goes out. A click takes it 250 ms after it is over, so the program sees the click on the screen it was made on; a click that leaves text selected does not (the user is copying).
+- A key or paste takes the size before its text goes out. A click takes it 250 ms after it is over, so the program sees the click on the screen it was made on; a click that selects text does not (the user is copying).
 - The rule covers every terminal: the shell, the report agent, connected Herdr agents and the provider login. The owner of a WebSocket calls `size.attach(post, {fresh})` for a new socket and `size.message(m)` for every message; nothing else sends `resize`.
 
 ### Settings registry (`window.BoardSettings`)
