@@ -101,7 +101,7 @@ test('lane-first warnings retain their owners until complete snapshot replaces t
     await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Apply loaded reports') || [...document.querySelectorAll('button')].some(b=>b.textContent==='Load entire portfolio' && b.parentElement.hidden));
     const apply=page.getByRole('button',{name:'Apply loaded reports'});if(await apply.isVisible())await apply.click();
     await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Load entire portfolio' && b.parentElement.hidden));
-    await summary.locator('summary').click();
+    // Opened above: the loaded data is shown in it and does not close it (keep-place.js).
     const full=await summary.innerText();
     assert.match(full,/Map inaccessible or invalid:\s*1 lane/);
     assert.doesNotMatch(full,/Ledger inaccessible or invalid|Reports inaccessible or invalid/);

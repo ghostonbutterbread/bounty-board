@@ -241,7 +241,7 @@
   }
   async function loadRecon() {
     try { view.recon = await getJSON('/api/recon/overview'); } catch { view.recon = null; }
-    paint();
+    window.BoardPlace.refresh(paint);
   }
   // Activity and live agents decide the set: reload the matrix when the set changed, else repaint.
   async function loadSources(refresh = false) {
@@ -249,7 +249,7 @@
     view.activity = activity?.programs || [];
     view.sourcesLoaded = true;
     if (!alive) return;
-    if (JSON.stringify(currentSet()) !== view.loadedKey) load(); else paint();
+    if (JSON.stringify(currentSet()) !== view.loadedKey) load(); else window.BoardPlace.refresh(paint);
   }
   // {agents, note}: agents is null when the list is unavailable, and note says why.
   async function liveAgents(base) {

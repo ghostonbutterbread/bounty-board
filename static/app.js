@@ -145,6 +145,13 @@
       headerHtml:(key,steps,columns,attr,extra='')=>`<th ${extra}>${esc(columns[key].label)}</th>`};
   }
   const BoardSort = window.BoardSort;
+  if(!window.BoardPlace){
+    console.warn('modules/keep-place.js did not load: lists go back to the top when the page updates.');
+    window.BoardPlace={hold:paint=>paint(),take:()=>null,put:()=>{},drop:()=>{},whenStill:fn=>fn(),refresh:paint=>paint()};
+  }
+  const BoardPlace = window.BoardPlace;
+  // New data is not painted under somebody who is scrolling right now.
+  const scrollingDone = () => new Promise(resolve=>BoardPlace.whenStill(resolve));
   const DUP_LABELS=Object.fromEntries(FB?.DUPLICATE_RISKS || []);
   const dupKey = finding => FB ? FB.keys.duplicateRisk(finding) : 'none';
   const dupRank = finding => FB ? FB.DUPLICATE_RISK_RANK[dupKey(finding)] : 0;
@@ -592,7 +599,7 @@
       if(state.view==='dashboard' && idle && (selectionChanged || before!==JSON.stringify([state.showArchived,state.showUnconfirmed,state.sort,state.programSort,state.dashWork,state.classGroupBy,state.reportHideNa])))render();
       const details=app.querySelector('[data-report-browser]');
       if(details && !details.contains(document.activeElement)) {
-        if(oldHide!==state.reportHideNa && Array.isArray(rows('reports'))) {details.outerHTML=reportBrowser(listedReports(rows('reports'))); applyReportFilter();}
+        if(oldHide!==state.reportHideNa && Array.isArray(rows('reports'))) BoardPlace.hold(()=>{details.outerHTML=reportBrowser(listedReports(rows('reports'))); applyReportFilter();});
         else details.open=readStore('bounty-board-report-list-open',true)!==false;
       }
     }
@@ -706,6 +713,8 @@
           const identity=await BoardAPI.rootInstance();
           if(!current() || check!==applyGeneration)return;
           if(identity.root_instance!==snapshot.root_instance)throw new Error('Root changed');
+          await scrollingDone();
+          if(!current() || check!==applyGeneration)return;
           if(view!==renderGeneration || !safeToApply()){lane._deferred=selection;phaseMessage(DEFER_LANE,apply,'Apply selected lane');if(view!==renderGeneration)retryDeferredApply();return;}
           const indexed=lane._reportsLoaded ? {reports:lane.reports,reports_unscanned:false,
             warnings:mergeWarnings((list(result.lane.warnings)||[]).filter(w=>!reportWarning(w)),lane._reportWarnings||[])} : null;
@@ -735,6 +744,8 @@
       const identity=await BoardAPI.rootInstance();
       if(!current())return;
       if(identity.root_instance!==snapshot.root_instance)throw new Error('Root changed');
+      await scrollingDone();
+      if(!current())return;
       lane.reports=result.reports;lane._reportsLoaded=true;delete lane.reports_unscanned;
       // The report endpoint rereads the ledger for ownership. Once the lane
       // scan has arrived, its ledger/map/coverage warnings own those sources;
@@ -751,10 +762,13 @@
   // retried automatically once it can no longer disturb focus or edits.
   let pendingApply=null, autoApplyQueued=false;
   function phaseMessage(text, apply, label='Apply loaded reports') {
-    phaseStatus.replaceChildren();phaseStatus.hidden=!text;
     pendingApply=apply ? {apply,label} : null;
-    if(text)phaseStatus.append(document.createTextNode(text));
-    if(apply){const button=document.createElement('button');button.className='button sm';button.textContent=label;button.addEventListener('click',()=>apply());phaseStatus.append(' ',button);}
+    // The message sits above the page: showing or hiding it must not move what is being read.
+    BoardPlace.hold(()=>{
+      phaseStatus.replaceChildren();phaseStatus.hidden=!text;
+      if(text)phaseStatus.append(document.createTextNode(text));
+      if(apply){const button=document.createElement('button');button.className='button sm';button.textContent=label;button.addEventListener('click',()=>apply());phaseStatus.append(' ',button);}
+    });
   }
   const editingInApp = () => {
     const el=document.activeElement;
@@ -786,6 +800,7 @@
         if(hasUnrecoverableDraft()){phaseMessage('Reports loaded, but a draft needs recovery before applying them.');return;}
         try {
           const current=await BoardAPI.rootInstance();
+          await scrollingDone();
           if(stale())return;
           if(current.root_instance!==summary.root_instance)throw new Error('Root changed');
         } catch {
@@ -835,6 +850,7 @@
     ++laneGeneration;
     phaseMessage('');
     let finishRefresh;pendingReportRefresh=new Promise(resolve=>{finishRefresh=resolve;});
+    openedObservations.clear();
     state.loading=true; state.error=''; render();
     try {
       // A refresh with browser drafts must reconcile their source versions
@@ -1223,7 +1239,7 @@
   const repaintPrograms = () => {
     const table=app.querySelector('.program-table');if(!table)return;
     const active=table.contains(document.activeElement) ? document.activeElement : null, key=active && ['data-open-program','data-program-sort'].find(attr=>active.hasAttribute(attr)), value=key && active.getAttribute(key);
-    table.outerHTML=programTable(dashboardPrograms());applyProgramSearch();
+    BoardPlace.hold(()=>{table.outerHTML=programTable(dashboardPrograms());applyProgramSearch();});
     if(key)app.querySelector(`.program-table [${key}="${CSS.escape(value)}"]`)?.focus({preventScroll:true});
   };
   // overview.js: when an agent last worked on each program, {program id: seconds}.
@@ -1385,6 +1401,10 @@
   }
   function unavailable(name){return `<section class="panel panel-pad"><h2>${esc(name)}</h2><div class="state">This collection was not provided by the backend.</div></section>`;}
   function records(key,label,description) {return recordList(rows(key),label,description);}
+  // Opened observation texts, so a repaint leaves them open. A full reload forgets them: the files may have changed.
+  const openedObservations=new Map();
+  const observationKey=(section,path)=>JSON.stringify([state.program,state.lane,section,path]);
+  const observationBody=text=>`<pre class="observation-body">\n${esc(text)}</pre>`; // HTML drops the first newline of a <pre>
   function observations(key, label) {
     const items=rows(key);
     if(!items) return unavailable(label);
@@ -1393,7 +1413,8 @@
     return `<section class="panel panel-pad"><h2>${esc(label)}</h2><p class="hint">Index metadata; archived and residual labels are preserved. Bodies are loaded only when opened.</p>${batched(`observations:${key}`,items,(item,i)=>{
       if(!item || typeof item!=='object') return '<div class="record">Invalid index entry</div>';
       const metadata=fields.map(k=>`<p class="hint record-value"><b>${esc(k)}:</b> ${esc(item[k] == null || item[k] === '' ? 'Not recorded' : display(item[k]))}</p>`).join('');
-      const action=typeof item.path==='string' && item.path ? `<button data-observation="${i}">Open observation</button><div data-observation-body role="status"></div>` : '<p>Observation path not recorded.</p>';
+      const opened=openedObservations.get(observationKey(key,item.path));
+      const action=typeof item.path==='string' && item.path ? `<button data-observation="${i}">Open observation</button><div data-observation-body role="status">${opened===undefined ? '' : observationBody(opened)}</div>` : '<p>Observation path not recorded.</p>';
       return `<div class="record"><strong>${esc(item.title || 'Untitled observation')}</strong>${metadata}${action}</div>`;
     })}</section>`;
   }
@@ -2190,7 +2211,19 @@
     const where=programLabel(program)+((list(program.lanes)||[]).length>1 && state.lane ? ` / ${state.lane}` : '');
     return [report ? String(report.title || report.name || report.id) : evidence,(sections.find(([k])=>k===state.section)||[])[1],where,'Bounty Board'].filter(Boolean).join(' · ');
   }
+  // A repaint keeps the reader's place (modules/keep-place.js) unless they asked for something
+  // else to be shown: another page (the address follows only after the repaint), a filter or a sort.
+  // The lists that repaint themselves (reportSort, programSort, the report filter) are not part of it.
+  let listsShown='', wentElsewhere=false;
+  const listsAsked=()=>JSON.stringify([{...state.filters,reports:''},state.sort,state.showArchived,state.showUnconfirmed,state.reportNav,state.reportHideNa,state.dashWork,state.classGroupBy,state.dashboardProgram]);
+  function placeToKeep() {
+    const lists=listsAsked(), moved=wentElsewhere || routeFor()!==location.hash || lists!==listsShown;
+    listsShown=lists;wentElsewhere=false;
+    if(moved)BoardPlace.drop();
+    return moved ? null : BoardPlace.take();
+  }
   function render() {
+    let place=placeToKeep();
     const oldPath=app.querySelector('#saved-shared-path'), focus=oldPath && document.activeElement===oldPath ? {key:oldPath.dataset.recoveryKey,start:oldPath.selectionStart,end:oldPath.selectionEnd,direction:oldPath.selectionDirection} : null;
     const active=document.activeElement, focusKey=active && app.contains(active) ? ['data-sort','data-sort-menu','data-rationale-toggle','data-need','data-grid-cell','data-breakdown','data-dash-work','data-class-group','data-section','data-fbar'].map(attr=>active.hasAttribute(attr)?[attr,active.getAttribute(attr),!!active.closest('.tabs')]:null).find(Boolean) : null;
     ++renderGeneration;
@@ -2241,9 +2274,10 @@
     applyReportFilter();
     renderRecent();
     if(focusKey){const el=app.querySelector(`${focusKey[2]?'.tabs ':''}[${focusKey[0]}="${CSS.escape(focusKey[1])}"]`);el?.focus({preventScroll:true});}
-    if(state.scrollToHighlight){const row=app.querySelector(`tr.highlight`);if(row){state.scrollToHighlight=false;row.scrollIntoView({block:'center',behavior:'smooth'});}}
+    if(state.scrollToHighlight){const row=app.querySelector(`tr.highlight`);if(row){state.scrollToHighlight=false;place=null;row.scrollIntoView({block:'center',behavior:'smooth'});}}
     syncRoute();
     for(const module of window.BoardModules || []){try{module.afterRender?.(moduleContext());}catch(error){console.error('Board module failed:',module?.name,error);}}
+    BoardPlace.put(place,{more:state.loading}); // after the modules: they fill the lists
     reanchorPopover(); // after the modules: the lists they fill hold the button of an open filter
     refreshButton.title=liveReportOpen() ? 'Refresh this report and its data without resetting the page. Shift+click reloads the whole Board.' : 'Reload the Board data';
     queueStuck();
@@ -2386,7 +2420,7 @@
     state.highlight=next.highlight ?? '';state.scrollToHighlight=!!next.highlight;
     state.routeNotice=missingProgram ? `The linked program "${next.program}" was not found. Showing another program instead.` : '';
     if(state.view==='program' && next.program!==undefined && !options.fromHistory)markProgramUsed();
-    routePush=!options.fromHistory;
+    routePush=!options.fromHistory;wentElsewhere=true;
     closePopover(false);
     render();
   }
@@ -2428,7 +2462,7 @@
         const result=await BoardAPI.observation(program,lane,item.path,partial ? state.data.root_instance : undefined);
         if(!box.isConnected || currentProgram()!==program || state.lane!==lane || state.section!==section)return;
         if(typeof result.content!=='string')throw new Error('Invalid response');
-        const pre=document.createElement('pre');pre.className='observation-body';pre.textContent=result.content;box.replaceChildren(pre);
+        openedObservations.set(observationKey(section,item.path),result.content);box.innerHTML=observationBody(result.content);
       } catch {if(box.isConnected)box.textContent='Observation unavailable or no longer indexed.';}
       finally {if(target.isConnected)target.disabled=false;}
     }
