@@ -141,6 +141,17 @@ test('data that loads in the background keeps the place, opened details, Show al
   assert.equal(await entry.locator('.observation-body').textContent(),'Body of orchard entry 060\n');
 }));
 
+test('a menu that is open when background data arrives stays open; the data is shown once it closes',{timeout:90000},()=>withBoard('readonly',async({open})=>{
+  const {page,release}=await open('#/dashboard','[data-program-picker]',{hold:/phase=complete/});
+  await page.getByRole('button',{name:'Switch program'}).click();
+  const picker=page.getByRole('combobox',{name:'Search programs'});await picker.fill('orch');
+  const done=answered(page,'phase=complete');release();await done;await page.waitForTimeout(1200);
+  assert.equal(await picker.count(),1,'the picker was not closed by the new data');
+  assert.equal(await picker.inputValue(),'orch');assert.equal(await picker.evaluate(el=>el===document.activeElement),true,'and still has the keyboard');
+  assert.equal(await page.locator('.toast').count(),0,'the data waits');
+  await page.keyboard.press('Escape');
+  await page.locator('.toast',{hasText:'Reports loaded'}).waitFor();
+}));
 test('a sort, a filter, another page or another view chosen by the reader is not held back',{timeout:120000},()=>withBoard('writer',async({open})=>{
   const {page}=await open(`${LANE}findings`,FINDINGS[0]);
   await scrollTo(page,FINDINGS,1500);await page.locator('.table-wrap [data-sort="title"]').click();await page.waitForTimeout(300);

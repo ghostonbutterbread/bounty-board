@@ -150,8 +150,11 @@
     window.BoardPlace={hold:paint=>paint(),take:()=>null,put:()=>{},drop:()=>{},whenStill:fn=>fn(),refresh:paint=>paint()};
   }
   const BoardPlace = window.BoardPlace;
-  // New data is not painted under somebody who is scrolling right now.
-  const scrollingDone = () => new Promise(resolve=>BoardPlace.whenStill(resolve));
+  // New data is not painted under somebody who is scrolling right now, or whose open menu a repaint would close.
+  let onMenuClosed=[];
+  const readerReady = () => new Promise(resolve=>BoardPlace.whenStill(()=>{
+    if(popover && !popover.reanchor?.())onMenuClosed.push(()=>readerReady().then(resolve));else resolve();
+  }));
   const DUP_LABELS=Object.fromEntries(FB?.DUPLICATE_RISKS || []);
   const dupKey = finding => FB ? FB.keys.duplicateRisk(finding) : 'none';
   const dupRank = finding => FB ? FB.DUPLICATE_RISK_RANK[dupKey(finding)] : 0;
@@ -240,6 +243,7 @@
     const {el,trigger,onClose}=popover;popover=null;el.remove();
     if(trigger?.isConnected){trigger.setAttribute('aria-expanded','false');if(restoreFocus)trigger.focus();}
     onClose?.();
+    if(onMenuClosed.length){const waiting=onMenuClosed;onMenuClosed=[];setTimeout(()=>waiting.forEach(go=>go()),0);} // after a menu that opens in its place
   }
   // Opens content anchored to trigger. reanchor() re-finds the trigger after a
   // full render so a popover (for example a multi-select filter) can stay open.
@@ -713,7 +717,7 @@
           const identity=await BoardAPI.rootInstance();
           if(!current() || check!==applyGeneration)return;
           if(identity.root_instance!==snapshot.root_instance)throw new Error('Root changed');
-          await scrollingDone();
+          await readerReady();
           if(!current() || check!==applyGeneration)return;
           if(view!==renderGeneration || !safeToApply()){lane._deferred=selection;phaseMessage(DEFER_LANE,apply,'Apply selected lane');if(view!==renderGeneration)retryDeferredApply();return;}
           const indexed=lane._reportsLoaded ? {reports:lane.reports,reports_unscanned:false,
@@ -744,7 +748,7 @@
       const identity=await BoardAPI.rootInstance();
       if(!current())return;
       if(identity.root_instance!==snapshot.root_instance)throw new Error('Root changed');
-      await scrollingDone();
+      await readerReady();
       if(!current())return;
       lane.reports=result.reports;lane._reportsLoaded=true;delete lane.reports_unscanned;
       // The report endpoint rereads the ledger for ownership. Once the lane
@@ -800,7 +804,7 @@
         if(hasUnrecoverableDraft()){phaseMessage('Reports loaded, but a draft needs recovery before applying them.');return;}
         try {
           const current=await BoardAPI.rootInstance();
-          await scrollingDone();
+          await readerReady();
           if(stale())return;
           if(current.root_instance!==summary.root_instance)throw new Error('Root changed');
         } catch {
