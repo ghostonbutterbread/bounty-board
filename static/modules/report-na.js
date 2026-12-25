@@ -83,7 +83,7 @@
       if (focusKey) requestAnimationFrame(() => {
         const box = document.querySelector(`[data-na-scope="${CSS.escape(focusKey)}"]`);
         const again = box && [...box.querySelectorAll(`[data-${attr}-toggle]`)].find(b => b.dataset.naProgram === program && b.dataset.naLane === lane && b.dataset.naPath === path);
-        (again || box?.querySelector('[data-na-show-hidden]'))?.focus();
+        (again || box?.querySelector('[data-na-show-hidden]'))?.focus({preventScroll: true});
       });
       return true;
     }

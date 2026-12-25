@@ -216,6 +216,9 @@
     if (active && active !== document.body && active !== document.documentElement) return;
     findMark(host, focusMemo)?.focus({preventScroll: true});
   }
+  // Rows and what is on screen stay where they are (keep-place.js); a background repaint waits for scrolling to stop.
+  const hold = paint => window.BoardPlace.hold(paint);
+  const whenStill = (background, fn) => background ? window.BoardPlace.whenStill(fn) : fn();
   // Repaint a box, keeping keyboard focus on the same control; identical markup is left alone.
   function keepFocus(box, paint, html) {
     if (!box) return;
@@ -365,7 +368,7 @@
     }
     async function load({quiet = false} = {}) {
       clearTimeout(L.timer);
-      const mine = ++L.seq;
+      const mine = ++L.seq, keep = L.keep; // false: the filter, sort or page was changed (fresh)
       L.controller?.abort(); L.controller = new AbortController();
       L.loading = true; L.source = ctx.state.data;
       if (!quiet) paintStatus();
@@ -383,7 +386,7 @@
         if (error.status === 503 && L.retry++ < 10) { L.error = 'Recent reports are busy. Retrying.'; L.timer = setTimeout(() => load({quiet: true}), 1000); }
         else L.error = `${cfg.noun} are unavailable. Use Refresh to try again.`;
       } finally {
-        if (mine === L.seq) { L.loading = false; paint(); }
+        if (mine === L.seq) { L.loading = false; whenStill(quiet, () => { if (mine === L.seq) paint(keep); }); }
       }
     }
     // A filter, sort or page change, or Refresh list: kept rows leave.
@@ -535,7 +538,8 @@
       if (m) FB().refresh(m);
     }
     function paintStatus() { const box = inHost('[data-recent-status]'); if (box) { const html = statusHtml(); if (box.innerHTML !== html) box.innerHTML = html; } }
-    function paint() {
+    function paint(keep = true) { if (keep) hold(paintAll); else paintAll(); }
+    function paintAll() {
       paintStatus();
       const box = inHost('[data-recent-results]'); if (box) { const html = resultsHtml(); keepFocus(box, () => { box.innerHTML = html; }, html); }
       paintControls(); // counts and chips follow the server's facets
@@ -641,7 +645,7 @@
       : d.na_hidden_page > 0 || (!d.items.length && d.na_hidden > 0) ? `<span class="na-hidden-note">${d.na_hidden_page || d.na_hidden} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-recent-panel-na="show">show</button></span>` : '';
     return `<section class="panel recent-dash" aria-label="Recently updated reports" data-na-scope="recent-panel"><div class="panel-head"><div><h2>${focus ? 'Work on first' : 'Recently updated reports'}</h2><p class="hint">${esc(focus ? `Open findings ${where}: highest severity, then lowest duplicate risk, Hard path ones last` : `Newest first ${where}`)}${d?.index_state === 'building' ? '; the report index is still building' : ''}.${hidden ? ' ' : ''}${hidden}</p></div><div class="recent-dash-actions"><div class="segmented" role="group" aria-label="Order of this list"><button type="button" data-recent-panel-order="newest" aria-pressed="${!focus}">Newest</button><button type="button" data-recent-panel-order="focus" aria-pressed="${focus}" title="What to work on first">Focus</button></div><a class="button sm" href="${esc(ctx.hrefFor({view: 'recent', query: all.toString()}))}">${icon('clock-o')}<span>View all</span></a></div></div>${body}</section>`;
   }
-  function paintPanel() { const host = ctx.app.querySelector('#dashboard-recent-host'); if (host) { const html = panelHtml(); keepFocus(host, () => { host.innerHTML = html; }, html); } }
+  function paintPanel() { const host = ctx.app.querySelector('#dashboard-recent-host'); if (host) { const html = panelHtml(); hold(() => keepFocus(host, () => { host.innerHTML = html; }, html)); } }
 
   // ---- Recon program page: reports of one program and lane -------------------
   async function loadScoped(program, lane) {
@@ -673,7 +677,7 @@
     const count = d ? (d.total > d.items.length ? `Newest ${d.items.length} of ${d.total}` : `${d.total} ${d.total === 1 ? 'report' : 'reports'}`) : 'Reports';
     return `<section class="panel recent-dash" aria-label="Reports in this lane" data-na-scope="recon-reports"><div class="panel-head"><div><h2>Reports</h2><p class="hint">${esc(count)}, newest first.${hidden ? ' ' : ''}${hidden}</p></div><a class="button sm" href="${esc(all)}">${icon('file-text-o')}<span>All reports</span></a></div>${body}</section>`;
   }
-  function paintScoped() { const host = ctx.app.querySelector('#recon-reports-host'); if (host) { const html = scopedHtml(host); keepFocus(host, () => { host.innerHTML = html; }, html); } }
+  function paintScoped() { const host = ctx.app.querySelector('#recon-reports-host'); if (host) { const html = scopedHtml(host); hold(() => keepFocus(host, () => { host.innerHTML = html; }, html)); } }
   function mountScoped(host) {
     host.innerHTML = host.__html = scopedHtml(host);
     host.onclick = onPanelClick; host.oncontextmenu = onRowMenu; host.onkeydown = onRowKey;
@@ -738,7 +742,7 @@
     const list = where === '#dashboard-recent-host' ? panel.data?.items : where === '#recon-reports-host' ? scoped.data?.items : where === '#submissions-host' ? lists.submissions.data?.items : lists.recent.data?.items;
     return (list || []).find(i => i.path === row.dataset.path && String(i.program) === row.dataset.program && String(i.lane) === row.dataset.lane) || null;
   }
-  function refocus(selector) { return () => requestAnimationFrame(() => ctx.app.querySelector(selector)?.focus()); }
+  function refocus(selector) { return () => requestAnimationFrame(() => ctx.app.querySelector(selector)?.focus({preventScroll: true})); }
   const pickSelector = (item, kind, scope) => `${scope} [data-recent-pick="${kind}"][data-program="${CSS.escape(String(item.program))}"][data-lane="${CSS.escape(String(item.lane))}"][data-fid="${CSS.escape(String(item.finding.fid))}"]`;
   function openPick(button) {
     const item = itemFor(button), entry = item && entryFor(item);
