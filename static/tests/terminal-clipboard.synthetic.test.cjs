@@ -243,3 +243,21 @@ test('copy works without the async clipboard: selection in a Herdr agent, and an
     assert.deepEqual(page.errors,[]);
   });
 });
+
+test('a viewer that joins after the replay limit gets the program\'s modes: mouse, alternate screen, paste',{timeout:180000},async()=>{
+  await withFixture(async({newPage,given})=>{
+    const first=await newPage();
+    await openHerdr(first);
+    await flood(first);
+    const second=await newPage();
+    await openHerdr(second);
+    await waitText(second,/FLOOD-DONE/);
+    const state=page=>page.evaluate(()=>{const t=window.__term();return {mouse:t.modes.mouseTrackingMode,paste:t.modes.bracketedPasteMode,wrap:t.modes.wraparoundMode,screen:t.buffer.active.type};});
+    assert.deepEqual(await state(second),{mouse:'any',paste:true,wrap:false,screen:'alternate'});
+    assert.deepEqual(await state(second),await state(first));
+    const at=await words(second),from=given('herdr').length;
+    await second.mouse.move(...at(1));await second.mouse.wheel(0,-200);
+    await until(()=>/\x1b\[<64;/.test(given('herdr',from)),'the wheel reaches the agent from the second viewer');
+    assert.deepEqual([...first.errors,...second.errors],[]);
+  });
+});

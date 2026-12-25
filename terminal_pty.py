@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 
+import terminal_modes
 import terminal_sandbox as sb
 
 
@@ -34,6 +35,7 @@ class PtyFanout:
         self.lock = threading.RLock()
         self.viewers = set()
         self.scrollback = bytearray()
+        self.modes = terminal_modes.Modes()   # those switched on before the scrollback begins
         self.proc = None
         self.master = None
         self.exit_code = None
@@ -90,8 +92,10 @@ class PtyFanout:
         with self.lock:
             self.last_output = self.clock()
             self.scrollback += data
-            if len(self.scrollback) > self.scrollback_limit:
-                del self.scrollback[:len(self.scrollback) - self.scrollback_limit]
+            extra = len(self.scrollback) - self.scrollback_limit
+            if extra > 0:
+                self.modes.drop(bytes(self.scrollback[:extra]))
+                del self.scrollback[:extra]
             for viewer in list(self.viewers):
                 viewer.send_output(data)
 
@@ -130,7 +134,7 @@ class PtyFanout:
             self.viewers.add(viewer)
             viewer.send_control(hello)
             if self.scrollback:
-                viewer.send_output(bytes(self.scrollback))
+                viewer.send_output(self.modes.prefix() + bytes(self.scrollback))
             self.broadcast({'type': 'viewers', 'count': len(self.viewers)})
 
     def detach(self, viewer):

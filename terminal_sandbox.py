@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 
 import report_artifacts as ra
+import terminal_modes
 
 SCROLLBACK_BYTES = 256 * 1024
 def write_all(fd, data):
@@ -607,6 +608,7 @@ class Session:
         self.paused = False
         self.size = (100, 30)
         self.scrollback = bytearray()
+        self.modes = terminal_modes.Modes()
         self.transcript = collections.deque()
         self.transcript_bytes = 0
         self.transcript_dropped = False
@@ -696,8 +698,10 @@ class Session:
     def _output(self, data):
         with self.lock:
             self.scrollback += data
-            if len(self.scrollback) > self.manager.scrollback_bytes:
-                del self.scrollback[:len(self.scrollback) - self.manager.scrollback_bytes]
+            extra = len(self.scrollback) - self.manager.scrollback_bytes
+            if extra > 0:
+                self.modes.drop(bytes(self.scrollback[:extra]))
+                del self.scrollback[:extra]
             self.transcript.append((time.time(), bytes(data)))
             self.transcript_bytes += len(data)
             while self.transcript_bytes > self.manager.transcript_bytes and len(self.transcript) > 1:
@@ -745,6 +749,7 @@ class Session:
 
     def clear_output(self):
         self.scrollback = bytearray()
+        self.modes = terminal_modes.Modes()
         self.transcript.clear()
         self.transcript_bytes = 0
         self.transcript_dropped = False
@@ -910,7 +915,7 @@ class SessionManager:
         session.viewers.add(viewer)
         viewer.send_control({'type': 'hello', 'event': event, 'session': session.info()})
         if session.scrollback:
-            viewer.send_output(bytes(session.scrollback))
+            viewer.send_output(session.modes.prefix() + bytes(session.scrollback))
         if session.proc is None:
             viewer.send_output(b'\r\n[Shell exited. Press Enter to start a new shell.]\r\n')
         session._broadcast({'type': 'viewers', 'count': len(session.viewers)})
