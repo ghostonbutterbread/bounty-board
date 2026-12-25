@@ -106,7 +106,7 @@ test('a stale Recent pick is refused, not overwritten; context menu offers the f
   // Right-click on a mapped row.
   await panelRow(page,REPORT).locator('.recent-where').click({button:'right'});
   const menu=page.locator('.context-menu');await menu.waitFor();
-  assert.deepEqual(await menuNames(menu),['Open report in new tab','Open finding','Change severity…','Duplicate risk…','Submission…','Copy ID','Mark N/A']);
+  assert.deepEqual(await menuNames(menu),['Open report in new tab','Open finding','Change severity…','Duplicate risk…','Submission…','Copy ID','Mark Hard path','Mark N/A']);
   const [tab]=await Promise.all([context.waitForEvent('page'),menu.getByRole('menuitem',{name:'Open report in new tab'}).click()]);
   assert.match(tab.url(),/#\/programs\/web_bounty%2Forchard\/web\/reports\/F001-stored-xss%2Forchard\.example-xss-F001\.md$/);
   await tab.close();
@@ -208,11 +208,91 @@ test('N/A toggle: strikethrough and opacity, Hide N/A filter in the URL, hidden 
   assert.equal(await page.locator('#report-hide-na').isChecked(),false);
 }));
 
-test('no Board state directory: N/A toggles are disabled with the reason',{timeout:90000},()=>withBoard('nostate',async({page})=>{
-  const toggle=panelRow(page,REPORT).locator('[data-na-toggle]');
-  await toggle.waitFor();
-  assert.equal(await toggle.isDisabled(),true);
-  assert.match(await toggle.getAttribute('title'),/unavailable/);
+test('Hard path: right-click or icon marks a report, tags it everywhere, Path filters it, Focus lists it last, Undo',{timeout:150000},()=>withBoard('writer',async({page,url,base})=>{
+  const viewRow=file=>page.locator(`.recent-table tr[data-path="${file}"]`);
+  const paths=()=>page.locator('.recent-table tr[data-recent-row]').evaluateAll(rs=>rs.map(r=>r.dataset.path));
+  const toast=text=>page.locator('.toast').filter({hasText:text});
+  const stored=()=>Object.keys(JSON.parse(fs.readFileSync(path.join(base,'state/report-hard-path.json'),'utf8')));
+  // Dashboard: right-click marks. The row stays, tagged, neither struck through nor dimmed.
+  const row=panelRow(page,REPORT);await row.waitFor();
+  assert.equal(await row.locator('.hard-tag').count(),0);
+  await row.locator('.recent-where').click({button:'right'});
+  await page.locator('.context-menu').getByRole('menuitem',{name:'Mark Hard path'}).click();
+  await toast('Marked Hard path').waitFor();
+  await row.locator('.hard-tag',{hasText:'Hard path'}).waitFor();
+  assert.deepEqual(stored(),[`web_bounty/orchard/web/${REPORT}`]);
+  assert.equal(fs.existsSync(path.join(base,'state/report-na.json')),false,'N/A is a separate mark');
+  assert.equal(await row.evaluate(n=>getComputedStyle(n).opacity),'1');
+  assert.equal(await row.locator('.na-title').evaluate(n=>getComputedStyle(n).textDecorationLine),'none');
+  // The dashboard's finding rows for F001 carry the tag too.
+  await page.getByRole('button',{name:'By class',exact:true}).click();
+  await page.locator('[data-breakdown="class:xss"]').click();
+  await page.locator('.drill li[data-finding-id="F001"] .hard-tag').waitFor();
+  assert.equal(await page.locator('.drill li[data-finding-id="F006"] .hard-tag').count(),0);
+  // Focus: F001 (HIGH) was the first open finding of orchard; now every other open one comes before it.
+  await page.goto(`${url}#/recent?within=all&program=web_bounty%2Forchard&sub=not_submitted&order=focus`);await page.reload();
+  await viewRow(REPORT).waitFor();
+  assert.equal((await paths()).at(-1),REPORT);
+  // The full list's menu is long: the marks are in view without scrolling it.
+  await viewRow(REPORT3).locator('.recent-path').click({button:'right'});
+  const item=page.locator('.context-menu').getByRole('menuitem',{name:'Mark Hard path'});await item.waitFor();
+  assert.equal(await item.evaluate(n=>{const a=n.getBoundingClientRect(),b=n.closest('.context-menu').getBoundingClientRect();return a.top>=b.top && a.bottom<=b.bottom;}),true,'in view');
+  await page.keyboard.press('Escape');
+  // The row icon marks a second report; the keyboard keeps its place.
+  const icon=viewRow(REPORT3).getByRole('button',{name:/^Mark Hard path/});
+  await icon.focus();await page.keyboard.press('Enter');
+  await viewRow(REPORT3).locator('.hard-tag').waitFor();
+  await until(()=>page.evaluate(()=>document.activeElement?.getAttribute('aria-label')?.startsWith('Unmark Hard path')),'focus stays on the toggle');
+  // Path filter: counts, only the easy ones, and it is remembered on the server.
+  const pop=await facet(page,'path');
+  await until(async()=>(await pop.locator('label.option',{hasText:'Hard path'}).locator('.count').innerText())==='2','count of marked reports');
+  await pop.locator('input[value="unmarked"]').check();await closeFacet(page);
+  await until(async()=>!(await paths()).some(p=>p===REPORT||p===REPORT3),'hard ones filtered out');
+  assert.ok((await paths()).length>0);
+  assert.match(await page.evaluate(()=>location.hash),/[?&]path=unmarked(&|$)/);
+  await until(()=>page.evaluate(async()=>(await (await fetch('/api/user-preferences')).json()).preferences['list.recent.paths']==='["unmarked"]'),'filter saved to shared preferences');
+  // Marking under that filter dims the row in place, so a slip can be undone; Undo brings it back.
+  const third='findings/medium/F006 - Reflected XSS in search suggestions.md';
+  await viewRow(third).getByRole('button',{name:/^Mark Hard path/}).click({force:true});
+  await until(async()=>(await viewRow(third).getAttribute('data-stale'))==='true','no longer matches');
+  await toast('Marked Hard path: F006').getByRole('button',{name:'Undo'}).click();
+  await until(async()=>(await viewRow(third).getAttribute('data-stale'))===null,'undone');
+  assert.equal(stored().length,2);
+  // Program Reports list: tag, and the text filter finds it.
+  await page.goto(`${url}#/programs/web_bounty%2Forchard/web/reports`);await page.reload();
+  const list=page.locator('[data-report-browser]');
+  await list.locator('[data-report-row].is-hard .hard-tag').first().waitFor();
+  assert.equal(await list.locator('[data-report-row].is-hard').count(),2);
+  await page.locator('#report-filter').fill('hard path');
+  await until(async()=>await list.locator('[data-report-row]:visible').count()===2,'filter by the words');
+  // An open report has the same toggle, by name. An open packet file marks its main report, the row lists show.
+  const side='F001-stored-xss/DRAFT.md';fs.writeFileSync(path.join(base,'data/web_bounty/orchard/web/reports',side),'# Draft\n');
+  await page.goto(`${url}#/programs/web_bounty%2Forchard/web/reports/${encodeURIComponent(side)}`);await page.reload();
+  const bar=page.locator('#report-finding-host').getByRole('button',{name:/^Unmark Hard path/});await bar.waitFor();
+  assert.equal(await bar.innerText(),'Hard path');
+  await bar.click();
+  await until(()=>!stored().includes(`web_bounty/orchard/web/${REPORT}`),'main report unmarked');
+  await page.locator('#report-finding-host').getByRole('button',{name:/^Mark Hard path/}).waitFor();
+}));
+
+test('a Board server without Hard path marks: the toggle is off and the list says so, N/A still works',{timeout:90000},()=>withBoard('writer',async({page,url})=>{
+  // New browser code against the old server (a merge before the restart): its answers lack the new fields.
+  const strip=async(route,edit)=>{const response=await route.fetch();const body=await response.json();edit(body);await route.fulfill({response,json:body});};
+  await page.route('**/api/recent-reports?*',route=>strip(route,b=>{delete b.hard_path_available;delete b.facets.hard_paths;for(const i of b.items)delete i.hard_path;}));
+  await page.goto(`${url}#/recent?within=all&order=newest`);await page.reload();
+  const row=page.locator(`.recent-table tr[data-path="${REPORT}"]`);await row.waitFor();
+  assert.equal(await row.locator('[data-hard-toggle]').isDisabled(),true);
+  assert.equal(await row.locator('[data-na-toggle]').isDisabled(),false);
+  assert.match(await page.locator('[data-recent-status]').innerText(),/Hard path marks are unavailable/);
+}));
+
+test('no Board state directory: N/A and Hard path toggles are disabled with the reason',{timeout:90000},()=>withBoard('nostate',async({page})=>{
+  for(const kind of ['na','hard']){
+    const toggle=panelRow(page,REPORT).locator(`[data-${kind}-toggle]`);
+    await toggle.waitFor();
+    assert.equal(await toggle.isDisabled(),true);
+    assert.match(await toggle.getAttribute('title'),/unavailable/);
+  }
 }));
 
 // Geometry of every expanded drill-down row (shared by the layout tests).

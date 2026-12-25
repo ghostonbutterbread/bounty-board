@@ -838,7 +838,8 @@ class FacetAPITests(unittest.TestCase):
                                  'order': 'severity'})
         self.assertEqual(status, 200)
         self.assertEqual([PATH[i['path']] for i in body['items']], ['F102', 'O301'])
-        self.assertEqual(set(body['facets']), {'programs', 'platforms', 'lanes', 'severities', 'duplicate_risks', 'classes', 'submissions'})
+        self.assertEqual(set(body['facets']), {'programs', 'platforms', 'lanes', 'severities', 'duplicate_risks', 'classes', 'submissions',
+                                               'hard_paths'})
         status, body = self.get({'submission': 'none', 'order': 'class'})
         self.assertEqual((status, [PATH[i['path']] for i in body['items']]), (200, ['notes', 'scratch']))
         status, body = self.get({'duplicate_risk': ['not_set', 'low'], 'order': 'focus'})

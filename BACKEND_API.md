@@ -193,6 +193,12 @@ Storage: `report-na.json` in the private state directory (`--state-dir`, refused
 
 Lane report entries in `/api/data` and `/api/lane-reports` carry `na` (bool); `/api/data` adds `capabilities.report_na = {enabled}` and `/api/lane-reports` adds `na_available`.
 
+## `POST /api/report-hard-path`
+
+Board-only "Hard path" mark on one report file: the bug is real, the way to it is the weak part (many victim steps, a race, an unlikely setup). Same request, checks, answers and storage rules as `POST /api/report-na` above, with the key `hard_path` in place of `na`, the errors `invalid_report_hard_path` and `report_hard_path_unavailable`, and its own file `report-hard-path.json`; the two marks do not affect each other, and one unreadable file leaves the other mark working.
+
+Lane report entries in `/api/data` and `/api/lane-reports` carry `hard_path` (bool); `/api/data` adds `capabilities.report_hard_path = {enabled}` and `/api/lane-reports` adds `hard_path_available`. In `GET /api/recent-reports` every item carries `hard_path`, the response adds `hard_path_available`, `hard_path` is another repeatable filter (`marked`, `unmarked`) and `facets.hard_paths` lists both with counts that ignore that filter. When the marks cannot be read (`hard_path_available: false`) every report counts as `unmarked`. `order=focus` puts marked reports last within their group (`finding_facets.focus_rank`): after the other open findings, still before submitted ones. No other order changes.
+
 ## `GET /api/report-artifacts?family=web_bounty&program=example&lane=web&path=D04%2FREPORT.md`
 
 Read-only. Lists files associated with one report (its dedicated folder, paths in the owning finding's artifact fields, relative Markdown links; all inside the lane) with `relative`, `size`, `modified`, `category`, `sensitive`, `preview` and the reasons each is linked. `GET /api/report-artifact?…&artifact=<relative>` streams one listed file as an `application/octet-stream` attachment with `nosniff` and a sandbox CSP (Range supported); `/api/report-artifact-media` serves raster images and audio/video inline; `/api/report-artifacts.zip` streams non-sensitive files as a zip (512 MiB cap). Files are reopened per request with `O_NOFOLLOW` walks and must still be associated. Contract and rule: `docs/integrations/report-artifacts.md`.

@@ -24,7 +24,7 @@ test('shared duplicate risk cases match finding_facets.py', () => {
 });
 test('shared Focus order matches finding_facets.py', () => {
   for (const a of shared.focus_order) for (const b of shared.focus_order)
-    assert.equal(Math.sign(rail.compareFocus(a.finding, b.finding)), Math.sign(a.rank - b.rank), `${a.name} / ${b.name}`);
+    assert.equal(Math.sign(rail.compareFocus(a.finding, b.finding, f => (f === a.finding ? a : b).hard_path === true)), Math.sign(a.rank - b.rank), `${a.name} / ${b.name}`);
   assert.equal(rail.isOpen({}), true);
   for (const f of [{submission: {state: 'submitted'}}, {submission: {state: 'dropped'}}, {submission: {state: 'submitted', result: 'valid'}}, {submission_status: 'submitted'}, {status: 'archived'}])
     assert.equal(rail.isOpen(f), false, JSON.stringify(f));
@@ -51,6 +51,8 @@ test('labels match finding_facets.py', () => {
   for (const [key, label] of [...rail.SUBMISSIONS, ...rail.SEVERITIES, ...rail.DUPLICATE_RISKS]) assert.ok(py.includes(key === 'none' ? `(NONE, '${label}')` : `('${key}', '${label}')`), `${key} ${label}`);
   const platforms = /^PLATFORMS = \(([\s\S]*?\)\))\n/m.exec(py)[1].replace('PLATFORM_NOT_RECORDED', "'not_recorded'");
   assert.deepEqual([...platforms.matchAll(/\('(\w+)', '([^']+)'\)/g)].map(m => [m[1], m[2]]), rail.PLATFORMS);
+  const hard = /^HARD_PATHS = \((.*)\)\n/m.exec(py)[1];
+  assert.deepEqual([...hard.matchAll(/\('(\w+)', '([^']+)'\)/g)].map(m => [m[1], m[2]]), rail.HARD_PATHS);
 });
 // Review round 1, R1: a cold-start row is a copy of the server's item.finding,
 // where class is an object; it must bucket into the class the server used.

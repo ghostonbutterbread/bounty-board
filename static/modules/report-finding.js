@@ -7,7 +7,7 @@
  *    the dashboard's own pickers
  *    (BoardFindingActions: same BBH write paths, revisions, Undo and
  *    conflict checks; nothing is sent to a platform).
- *  - N/A: the Board-only mark on this report file (report-na.js).
+ *  - Hard path and N/A: the Board-only marks on this report (report-na.js).
  *  - More actions: the dashboard's finding menu (open finding, move to
  *    Gadgets/MapStore, copy ID, delete/archive, restore), plus the submission
  *    dialog with the platform report reference, the severity rationale and the
@@ -58,10 +58,13 @@
     `<button type="button" class="pick-trigger fbar-pick" data-fbar="${kind}" aria-haspopup="${kind === 'class' ? 'dialog' : 'menu'}" aria-expanded="false" aria-label="${esc(label)}"${extra}>${inner}${icon('angle-down')}</button>`;
   const field = (key, control) => `<span class="fbar-field"><span class="fbar-key" aria-hidden="true">${esc(key)}</span>${control}</span>`;
 
-  function naToggle({program, lane, report}) {
-    const na = NA();
+  function markToggles({program, lane, report}) {
+    const na = NA(), hard = window.BoardReportHardPath;
     if (!na || !report?.path) return '';
-    return field('Report', na.toggleHtml({program: program.id, lane: lane.name, path: String(report.path), na: report.na === true, label: String(report.name || report.path)}));
+    const mark = (kind, target, value) => kind.toggleHtml({program: program.id, lane: lane.name, path: String(target.path), value, label: String(target.name || target.path)});
+    // Lists show a packet as its main report, so Hard path goes on that one even while another packet file is open.
+    const main = report.kind === 'packet_file' && report.packet_main != null ? (lane.reports || []).find(r => String(r.path) === String(report.packet_main)) || report : report;
+    return field('Report', `${hard ? mark(hard, main, main.hard_path === true) : ''}${mark(na, report, report.na === true)}`);
   }
 
   // Persistent bottom-right status dock. Save state is mirrored from the live
@@ -116,7 +119,7 @@
     if (found.pending) return `<div class="finding-bar is-pending" data-finding-bar><span class="hint">${icon('circle-o-notch fa-spin')} Loading this report's finding…</span></div>`;
     if (found.none) {
       const why = found.missing ? `Finding ${found.missing} is not in this lane's ledger anymore.` : 'This report is not linked to a finding.';
-      return `<div class="finding-bar is-unlinked" data-finding-bar data-na-scope="finding-bar"><div class="fbar-who"><span class="fbar-kicker">${icon('chain-broken')} No finding</span><span class="hint">${esc(why)} Submission, severity and class are recorded on a finding.</span></div><div class="fbar-fields">${naToggle(place)}</div></div>`;
+      return `<div class="finding-bar is-unlinked" data-finding-bar data-na-scope="finding-bar"><div class="fbar-who"><span class="fbar-kicker">${icon('chain-broken')} No finding</span><span class="hint">${esc(why)} Submission, severity and class are recorded on a finding.</span></div><div class="fbar-fields">${markToggles(place)}</div></div>`;
     }
     const {program, lane, row} = found.entry;
     const fa = FA(), archived = fa.isArchived(row);
@@ -135,7 +138,7 @@
         ${risk ? `<span class="fbar-field">${ui.duplicateRiskWritable() ? trigger('dup', `${ui.duplicateRiskText(row)} Change duplicate risk`, risk, off) : risk}</span>` : ''}
         ${field('Class', trigger('class', `Class: ${klass || 'not recorded'}. Change class`, `<span class="badge outline fbar-class">${esc(klass || 'Not recorded')}</span>`, off))}
         ${field('Status', trigger('status', `Status: ${status || 'not recorded'}. Change status`, status ? ui.statusBadge(status) : '<span class="badge outline">Not recorded</span>', off))}
-        ${naToggle(place)}
+        ${markToggles(place)}
         <button type="button" class="button ghost icon-only sm fbar-more" data-fbar="more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions for finding ${esc(row.id)}" data-tip="More actions">${icon('ellipsis-h')}</button>
       </div>
       ${reason ? `<p class="fbar-dup-reason"><strong>Dup risk reason:</strong> ${esc(reason)}</p>` : ''}

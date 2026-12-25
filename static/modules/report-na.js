@@ -1,94 +1,112 @@
-/* Report N/A marker (feat/board-recent-actions).
+/* Report marks: N/A (feat/board-recent-actions) and Hard path (feat/report-hard-path).
  *
- * A Board-only "not applicable" mark on a report file, for noise: the row is
- * struck through and dimmed, and lists can hide marked rows. It never changes
- * the ledger or the file. The server keeps the marks in the Board's private
- * state directory (POST /api/report-na), so they show on every device.
+ * Two Board-only yes/no marks on a report file. Neither changes the ledger or
+ * the file. The server keeps them in the Board's private state directory
+ * (POST /api/report-na, POST /api/report-hard-path), so they show on every device.
+ *  - N/A: noise. The row is struck through and dimmed, and lists can hide it.
+ *  - Hard path: the bug is real, the way to it is the weak part (many victim
+ *    steps, a race, an unlikely setup). The row gets a "Hard path" tag before a
+ *    quieter title, lists can filter on it, and Focus puts it last.
  *
- *  - toggleHtml(...) renders the compact check-style toggle; one document-level
- *    click handler handles every [data-na-toggle] (Recent view and panel, the
- *    program Reports list, report links in finding rows).
+ *  - toggleHtml(...) renders the compact toggle; one document-level click
+ *    handler handles every [data-na-toggle] and [data-hard-toggle] (Recent view
+ *    and panel, the program Reports list, the bar above an open report).
  *  - After a save the flag is copied into the loaded lane reports
- *    (ctx.state.data) and a "board-report-na" event tells other modules
+ *    (ctx.state.data) and a "board-report-na" or "board-report-hard-path" event
+ *    ({program, lane, path, na | hard_path}) tells other modules
  *    (recent-reports.js) to update their own copies; then the app re-renders.
  *  - Undo toast posts the opposite value.
  * Keys are the report path relative to the lane's reports/ folder, so moving
- * or renaming a report drops its mark.
+ * or renaming a report drops its marks.
  */
 (() => {
   'use strict';
   let ctx = null;
   let busy = false;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const UNAVAILABLE = 'N/A marks are unavailable: the Board has no private state directory.';
-
-  // Marks are Board state: they work with the BBH writer off, but need the state dir.
-  const available = () => ctx?.state?.data?.capabilities?.report_na?.enabled === true;
   const split = programId => { const s = String(programId), i = s.indexOf('/'); return i > 0 ? [s.slice(0, i), s.slice(i + 1)] : [null, null]; };
 
-  function toggleHtml({program, lane, path, na, label = '', disabled = null}) {
-    const off = disabled == null ? !available() : disabled;
-    const action = na ? 'Unmark N/A' : 'Mark N/A';
-    const tip = off ? UNAVAILABLE : na ? 'Marked N/A on the Board. Click to unmark.' : 'Mark N/A: strikes through and dims this report on the Board. The file and ledger are unchanged.';
-    return `<button type="button" class="na-toggle" data-na-toggle data-na-program="${esc(program)}" data-na-lane="${esc(lane)}" data-na-path="${esc(path)}" aria-pressed="${na ? 'true' : 'false'}" aria-label="${esc(action)}${label ? `: ${esc(label)}` : ''}" title="${esc(tip)}"${off ? ' disabled' : ''}><i class="fa fa-check" aria-hidden="true"></i><span class="na-toggle-text">N/A</span></button>`;
-  }
+  // field: the flag on a report and in the request; attr: the toggle's data-<attr>-toggle.
+  function createMark({field, attr, endpoint, name, icon, cls = '', on, off}) {
+    const UNAVAILABLE = `${name} marks are unavailable: the Board has no private state directory.`;
+    // Marks are Board state: they work with the BBH writer off, but need the state dir.
+    const available = () => ctx?.state?.data?.capabilities?.[`report_${field}`]?.enabled === true;
 
-  async function post(program, lane, path, na) {
-    const [family, name] = split(program);
-    const response = await fetch('/api/report-na', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'Bounty-Board'},
-      body: JSON.stringify({family, program: name, lane, path, na})});
-    let body = null; try { body = await response.json(); } catch {}
-    if (!response.ok) throw Object.assign(new Error(`N/A failed (${response.status})`), {status: response.status, code: body?.error});
-    if (body?.path !== path || body?.na !== na) throw new Error('Unverified N/A');
-    return body;
-  }
-  // Copies the saved flag into every loaded copy, then re-renders.
-  function apply(program, lane, path, na) {
-    const p = (ctx?.programs?.() || []).find(x => String(x.id) === String(program));
-    const l = (Array.isArray(p?.lanes) ? p.lanes : []).find(x => String(x.name) === String(lane));
-    for (const r of Array.isArray(l?.reports) ? l.reports : []) if (String(r.path ?? r.id) === path) r.na = na;
-    window.dispatchEvent(new CustomEvent('board-report-na', {detail: {program: String(program), lane: String(lane), path, na}}));
-    ctx?.render?.();
-  }
-  const reason = error => error?.status === 503 ? UNAVAILABLE : error?.status === 404 ? 'That report is no longer in the lane. Refresh the board.'
-    : error?.status === 403 ? 'The request was refused.' : 'The N/A mark was not saved.';
-
-  async function set(program, lane, path, na, {undo = true, focusKey = null} = {}) {
-    if (busy) return false;
-    busy = true;
-    try {
-      await post(program, lane, path, na);
-    } catch (error) {
-      ctx.ui.toast(reason(error), 'warning');
-      return false;
-    } finally { busy = false; }
-    apply(program, lane, path, na);
-    const name = path.split('/').pop();
-    const toast = ctx.ui.toast(na ? `Marked N/A: ${name}. Board only; the file and ledger are unchanged.` : `Unmarked N/A: ${name}.`, 'success', {timeout: undo ? 10000 : 4500});
-    if (undo && toast) {
-      const button = document.createElement('button');
-      button.type = 'button'; button.className = 'toast-action'; button.textContent = 'Undo';
-      button.addEventListener('click', () => { toast.remove(); set(program, lane, path, !na, {undo: false}); });
-      toast.querySelector('.toast-text')?.after(button);
+    // compact: the icon alone, for list rows; the name stays in the label and tooltip.
+    function toggleHtml({program, lane, path, value, label = '', disabled = null, compact = false}) {
+      const blocked = disabled == null ? !available() : disabled;
+      const action = value ? `Unmark ${name}` : `Mark ${name}`;
+      return `<button type="button" class="na-toggle${cls}${compact ? ' is-compact' : ''}" data-${attr}-toggle data-na-program="${esc(program)}" data-na-lane="${esc(lane)}" data-na-path="${esc(path)}" aria-pressed="${value ? 'true' : 'false'}" aria-label="${esc(action)}${label ? `: ${esc(label)}` : ''}" title="${esc(blocked ? UNAVAILABLE : value ? on : off)}"${blocked ? ' disabled' : ''}><i class="fa fa-${icon}" aria-hidden="true"></i>${compact ? '' : `<span class="na-toggle-text">${esc(name)}</span>`}</button>`;
     }
-    // Keep keyboard users on the same toggle when it is still shown.
-    // When a hidden-N/A list drops the row, focus goes to its "show" control.
-    if (focusKey) requestAnimationFrame(() => {
-      const box = document.querySelector(`[data-na-scope="${CSS.escape(focusKey)}"]`);
-      const again = box && [...box.querySelectorAll('[data-na-toggle]')].find(b => b.dataset.naProgram === program && b.dataset.naLane === lane && b.dataset.naPath === path);
-      (again || box?.querySelector('[data-na-show-hidden]'))?.focus();
-    });
-    return true;
-  }
 
-  document.addEventListener('click', event => {
-    const button = event.target.closest?.('[data-na-toggle]');
-    if (!button || !ctx || button.disabled) return;
-    event.preventDefault(); event.stopPropagation();
-    const scope = button.closest('[data-na-scope]')?.dataset.naScope || null;
-    set(button.dataset.naProgram, button.dataset.naLane, button.dataset.naPath, button.getAttribute('aria-pressed') !== 'true', {focusKey: scope});
-  }, true);
+    async function post(program, lane, path, value) {
+      const [family, programName] = split(program);
+      const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'Bounty-Board'},
+        body: JSON.stringify({family, program: programName, lane, path, [field]: value})});
+      let body = null; try { body = await response.json(); } catch {}
+      if (!response.ok) throw Object.assign(new Error(`${name} failed (${response.status})`), {status: response.status, code: body?.error});
+      if (body?.path !== path || body?.[field] !== value) throw new Error(`Unverified ${name}`);
+      return body;
+    }
+    // Copies the saved flag into every loaded copy, then re-renders.
+    function apply(program, lane, path, value) {
+      const p = (ctx?.programs?.() || []).find(x => String(x.id) === String(program));
+      const l = (Array.isArray(p?.lanes) ? p.lanes : []).find(x => String(x.name) === String(lane));
+      for (const r of Array.isArray(l?.reports) ? l.reports : []) if (String(r.path ?? r.id) === path) r[field] = value;
+      window.dispatchEvent(new CustomEvent(endpoint.replace('/api/', 'board-'), {detail: {program: String(program), lane: String(lane), path, [field]: value}}));
+      ctx?.render?.();
+    }
+    const reason = error => error?.status === 503 ? UNAVAILABLE
+      : error?.status === 404 ? (error.code === 'report_not_found' ? 'That report is no longer in the lane. Refresh the board.' : `This Board server does not know ${name} marks yet. Restart it, then reload.`)
+        : error?.status === 403 ? 'The request was refused.' : `The ${name} mark was not saved.`;
+
+    async function set(program, lane, path, value, {undo = true, focusKey = null} = {}) {
+      if (busy) return false;
+      busy = true;
+      try {
+        await post(program, lane, path, value);
+      } catch (error) {
+        ctx.ui.toast(reason(error), 'warning');
+        return false;
+      } finally { busy = false; }
+      apply(program, lane, path, value);
+      const file = path.split('/').pop();
+      const toast = ctx.ui.toast(value ? `Marked ${name}: ${file}. Board only; the file and ledger are unchanged.` : `Unmarked ${name}: ${file}.`, 'success', {timeout: undo ? 10000 : 4500});
+      if (undo && toast) {
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'toast-action'; button.textContent = 'Undo';
+        button.addEventListener('click', () => { toast.remove(); set(program, lane, path, !value, {undo: false}); });
+        toast.querySelector('.toast-text')?.after(button);
+      }
+      // Keep keyboard users on the same toggle when it is still shown.
+      // When a hidden-N/A list drops the row, focus goes to its "show" control.
+      if (focusKey) requestAnimationFrame(() => {
+        const box = document.querySelector(`[data-na-scope="${CSS.escape(focusKey)}"]`);
+        const again = box && [...box.querySelectorAll(`[data-${attr}-toggle]`)].find(b => b.dataset.naProgram === program && b.dataset.naLane === lane && b.dataset.naPath === path);
+        (again || box?.querySelector('[data-na-show-hidden]'))?.focus();
+      });
+      return true;
+    }
+
+    document.addEventListener('click', event => {
+      const button = event.target.closest?.(`[data-${attr}-toggle]`);
+      if (!button || !ctx || button.disabled) return;
+      event.preventDefault(); event.stopPropagation();
+      const scope = button.closest('[data-na-scope]')?.dataset.naScope || null;
+      set(button.dataset.naProgram, button.dataset.naLane, button.dataset.naPath, button.getAttribute('aria-pressed') !== 'true', {focusKey: scope});
+    }, true);
+    return {toggleHtml, set, available, UNAVAILABLE, icon, name};
+  }
 
   window.registerBoardModule({name: 'report-na', afterRender(context) { ctx = context; }});
-  window.BoardReportNa = {toggleHtml, set, available, UNAVAILABLE};
+  window.BoardReportNa = createMark({field: 'na', attr: 'na', endpoint: '/api/report-na', name: 'N/A', icon: 'check',
+    on: 'Marked N/A on the Board. Click to unmark.',
+    off: 'Mark N/A: strikes through and dims this report on the Board. The file and ledger are unchanged.'});
+  const HARD_ICON = 'code-fork';
+  window.BoardReportHardPath = {
+    ...createMark({field: 'hard_path', attr: 'hard', endpoint: '/api/report-hard-path', name: 'Hard path', icon: HARD_ICON, cls: ' hard-toggle',
+      on: 'Marked Hard path on the Board: real bug, unlikely to land. Click to unmark.',
+      off: 'Mark Hard path: the bug is real, but the way to it is the weak part (many victim steps, a race, an unlikely setup). Board only.'}),
+    tagHtml: () => `<span class="hard-tag" title="Real bug, unlikely to land: many victim steps, a race or an unlikely setup"><i class="fa fa-${HARD_ICON}" aria-hidden="true"></i>Hard path</span>`,
+  };
 })();

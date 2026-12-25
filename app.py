@@ -764,17 +764,17 @@ class ArchiveState:
             self.write(data)
 
 
-class ReportNaState:
-    """Board-only "not applicable" marks on report files (noise), keyed by path.
+class ReportMarkState:
+    """One kind of Board-only yes/no mark on report files, keyed by path.
 
     Lives in the Board's private state directory (never under the data root)
-    and never touches the ledger or report files. One small JSON file, bounded
-    to MAX entries (oldest marked_at dropped), replaced atomically under its
-    own lock, so it works while the BBH writer is off. A moved or renamed
+    and never touches the ledger or report files. One small JSON file (NAME),
+    bounded to MAX entries (oldest marked_at dropped), replaced atomically under
+    its own lock, so it works while the BBH writer is off. A moved or renamed
     report simply has no mark; stale keys are harmless."""
     MAX = 10000
     MAX_PATH = 1024
-    NAME = 'report-na.json'
+    NAME = None
 
     def __init__(self, directory):
         import threading
@@ -792,7 +792,7 @@ class ReportNaState:
         For display (``for_update=False``) any read problem returns None
         (unavailable). For an update an unreadable file raises, so a transient
         error never overwrites stored marks, and a corrupt file is moved aside
-        (``report-na.json.corrupt-<time>``) before it is replaced."""
+        (``<NAME>.corrupt-<time>``) before it is replaced."""
         try:
             raw = json.loads(self.path.read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -834,7 +834,7 @@ class ReportNaState:
             data = dict(sorted(data.items(), key=lambda item: item[1]['marked_at'])[-self.MAX:])
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         # mkstemp creates the file with mode 0600.
-        fd, temp = tempfile.mkstemp(prefix='.report-na-', dir=self.directory)
+        fd, temp = tempfile.mkstemp(prefix=f'.{Path(self.NAME).stem}-', dir=self.directory)
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as handle:
                 json.dump(data, handle, sort_keys=True)
@@ -848,15 +848,15 @@ class ReportNaState:
                 pass
             raise
 
-    def set(self, family, program, lane, path, na):
-        """Mark (na=True) or unmark a report; returns marked_at or None."""
+    def set(self, family, program, lane, path, marked):
+        """Mark (marked=True) or unmark a report; returns marked_at or None."""
         from datetime import datetime, timezone
         if not isinstance(path, str) or not 0 < len(path) <= self.MAX_PATH:
             raise ValueError('invalid report path')
         key = self.key(family, program, lane, path)
         with self.lock:
             data = self.read(for_update=True)
-            if not na:
+            if not marked:
                 if data.pop(key, None) is not None:
                     self.write(data)
                 return None
@@ -906,14 +906,25 @@ class ReportNaState:
                 return 0
 
 
+class ReportNaState(ReportMarkState):
+    """"Not applicable": the report is noise. Lists strike it through and can hide it."""
+    NAME = 'report-na.json'
+
+
+class ReportHardPathState(ReportMarkState):
+    """"Hard path": the bug is real, the way to it is the weak part (many victim steps,
+    a race, an unlikely setup). Lists tag it, can filter on it, and Focus puts it last."""
+    NAME = 'report-hard-path.json'
+
+
 def report_na_listings(entries):
     """(family, program, lane, paths) for lanes whose report walk completed."""
     return [(family, program, lane, {r['path'] for r in items}) for family, program, lane, items, warnings in entries
             if isinstance(items, list) and 'reports_unavailable_or_invalid' not in (warnings or [])]
 
 
-def report_na_flags(store):
-    """One read of the N/A marks for a response: (keys or None, available)."""
+def report_mark_flags(store):
+    """One read of one kind of mark for a response: (keys or None, available)."""
     keys = store.keys() if store is not None else None
     return keys, keys is not None
 
@@ -1809,6 +1820,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                           'duplicate_risk': ({k for k, _ in finding_facets.DUPLICATE_RISKS}, len(finding_facets.DUPLICATE_RISKS)),
                           'class': ({k for k, _ in finding_facets.class_options()}, len(finding_facets.class_options())),
                           'submission': ({k for k, _ in finding_facets.SUBMISSIONS}, len(finding_facets.SUBMISSIONS)),
+                          'hard_path': ({k for k, _ in finding_facets.HARD_PATHS}, len(finding_facets.HARD_PATHS)),
                           'order': (None, len(finding_facets.ORDER_COLUMNS))}
             try:
                 params = parse_qs(url.query, keep_blank_values=True, strict_parsing=bool(url.query),
@@ -1847,14 +1859,16 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
             if not search_slots.acquire(blocking=False):
                 return self.reply(503, {'error': 'search_busy'}, {'Retry-After': '1'})
             try:
-                na_keys, _ = report_na_flags(self.server.report_na)
+                na_keys, _ = report_mark_flags(self.server.report_na)
+                hard_keys, _ = report_mark_flags(self.server.report_hard_path)
                 return self.reply(200, search_index.recent(limit=limit, offset=offset, within=within, programs=programs,
                                                            lanes=params.get('lane', []), query=query, order=order,
                                                            include_navigation=nav == '1', na_keys=na_keys, hide_na=hide_na == '1',
                                                            severities=params.get('severity', []), classes=params.get('class', []),
                                                            submissions=params.get('submission', []),
                                                            duplicate_risks=params.get('duplicate_risk', []),
-                                                           platforms=params.get('platform', [])))
+                                                           platforms=params.get('platform', []),
+                                                           hard_keys=hard_keys, hard_paths=params.get('hard_path', [])))
             finally:
                 search_slots.release()
 
@@ -1964,18 +1978,17 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                                           # Report artifact uploads (artifact_uploads.py, --artifact-uploads).
                                           'artifact_uploads': self.server.artifact_uploads is not None,
                                           'fixture_publish': experimental_fixture_publish}
-                if self.server.report_na is not None:
-                    # Forget marks of reports that were moved or deleted (confirmed per file, bounded).
-                    self.server.report_na.prune(report_na_listings(
-                        [(p['family'], p['name'], l['name'], l.get('reports'), l.get('warnings')) for p in result.get('programs', [])
-                         for l in p['lanes']]), self.report_missing)
-                na_keys, na_available = report_na_flags(self.server.report_na)
-                result['capabilities']['report_na'] = {'enabled': na_available}
+                marks = self.report_marks(
+                    [(p['family'], p['name'], l['name'], l.get('reports'), l.get('warnings')) for p in result.get('programs', [])
+                     for l in p['lanes']])
+                for field, (_, available) in marks.items():
+                    result['capabilities']['report_' + field] = {'enabled': available}
                 for program_entry in result.get('programs', []):
                     for lane_entry in program_entry['lanes']:
                         prefix = f"{program_entry['id']}/{lane_entry['name']}/"
                         for report in lane_entry.get('reports') or []:
-                            report['na'] = bool(na_keys) and prefix + report['path'] in na_keys
+                            for field, (keys, _) in marks.items():
+                                report[field] = bool(keys) and prefix + report['path'] in keys
                 if phased and before:
                     result['capabilities']['source_authoritative'] = phase != 'summary'
                 self.reply(200, result)
@@ -2007,15 +2020,15 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                         items = reports(lane_dir, warnings, findings, report_autosave)
                         if root_snapshot() != before:
                             self.reply(409, {'error': 'root_changed'}); return
-                        if self.server.report_na is not None:
-                            self.server.report_na.prune(report_na_listings([(family, program, name, items, warnings)]), self.report_missing)
-                        na_keys, na_available = report_na_flags(self.server.report_na)
+                        marks = self.report_marks([(family, program, name, items, warnings)])
                         prefix = f'{family}/{program}/{name}/'
                         for report in items or []:
-                            report['na'] = bool(na_keys) and prefix + report['path'] in na_keys
+                            for field, (keys, _) in marks.items():
+                                report[field] = bool(keys) and prefix + report['path'] in keys
                         self.reply(200, {'root_instance': before[2], 'family': family, 'program': program,
                                          'lane': name, 'reports': items, 'warnings': warnings,
-                                         'source_authoritative': True, 'na_available': na_available})
+                                         'source_authoritative': True,
+                                         **{field + '_available': available for field, (_, available) in marks.items()}})
                         return
                     entries = map_entries_cached(lane_dir, warnings)
                     selected = {'name': name, 'findings': findings, 'map': entries,
@@ -2193,7 +2206,9 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 return self.collaboration_admitted(write=True)
             if urlsplit(self.path).path == '/api/report-na':
                 # Board-only state: independent of the BBH writer and its lock.
-                return self.report_na_request()
+                return self.report_mark_request('na', self.server.report_na)
+            if urlsplit(self.path).path == '/api/report-hard-path':
+                return self.report_mark_request('hard_path', self.server.report_hard_path)
             # Ledger actions share the metadata lock with PATCH /api/finding.
             action = {'/api/finding/submission': self.set_submission, '/api/finding/new': self.add_finding,
                       '/api/finding/reclassify': self.reclassify_finding, '/api/finding/delete': self.delete_finding,
@@ -2819,8 +2834,22 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 return {'archive_state': 'unavailable'}
             return {}
 
-        def report_na_request(self):
-            """POST /api/report-na: mark or unmark one report file as N/A (Board-only state).
+        def report_marks(self, entries):
+            """{field: (keys or None, available)} for both kinds of mark, for lanes being listed.
+
+            entries: (family, program, lane, reports, warnings). Marks of reports that were
+            moved or deleted are forgotten first (confirmed per file, bounded)."""
+            out = {}
+            listings = report_na_listings(entries)
+            for field, store in (('na', self.server.report_na), ('hard_path', self.server.report_hard_path)):
+                if store is not None:
+                    store.prune(listings, self.report_missing)
+                out[field] = report_mark_flags(store)
+            return out
+
+        def report_mark_request(self, field, store):
+            """POST /api/report-na and /api/report-hard-path: set or clear one mark (`field`) on one
+            report file (Board-only state).
 
             Same trust checks as the ledger actions. Marking requires the report
             to exist as a regular file under the lane's reports/ with no
@@ -2837,27 +2866,26 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 if len(lengths) != 1 or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= 4096:
                     raise ValueError('invalid length')
                 payload = json.loads(self.rfile.read(int(lengths[0])))
-                if not isinstance(payload, dict) or set(payload) != {'family', 'program', 'lane', 'path', 'na'}:
+                if not isinstance(payload, dict) or set(payload) != {'family', 'program', 'lane', 'path', field}:
                     raise ValueError('invalid payload')
-                family, program, lane, path, na = (payload[k] for k in ('family', 'program', 'lane', 'path', 'na'))
+                family, program, lane, path, marked = (payload[k] for k in ('family', 'program', 'lane', 'path', field))
                 if (not isinstance(family, str) or family not in FAMILIES or not isinstance(lane, str) or lane not in FAMILIES[family] or
                         not isinstance(program, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', program) or
-                        type(na) is not bool or not isinstance(path, str) or
-                        not re.fullmatch(LINE_CHAR + '{1,%d}' % ReportNaState.MAX_PATH, path) or '\\' in path or
+                        type(marked) is not bool or not isinstance(path, str) or
+                        not re.fullmatch(LINE_CHAR + '{1,%d}' % ReportMarkState.MAX_PATH, path) or '\\' in path or
                         not path.lower().endswith('.md') or any(p in ('', '.', '..') for p in path.split('/'))):
                     raise ValueError('invalid fields')
             except (ValueError, UnicodeError, json.JSONDecodeError):
-                return self.reply(400, {'error': 'invalid_report_na'})
-            if na and not self.regular_report(family, program, lane, path):
+                return self.reply(400, {'error': f'invalid_report_{field}'})
+            if marked and not self.regular_report(family, program, lane, path):
                 return self.reply(404, {'error': 'report_not_found'})
-            store = self.server.report_na
             if store is None:
-                return self.reply(503, {'error': 'report_na_unavailable'})
+                return self.reply(503, {'error': f'report_{field}_unavailable'})
             try:
-                marked_at = store.set(family, program, lane, path, na)
+                marked_at = store.set(family, program, lane, path, marked)
             except OSError:
-                return self.reply(503, {'error': 'report_na_unavailable'})
-            return self.reply(200, {'path': path, 'na': na, 'marked_at': marked_at})
+                return self.reply(503, {'error': f'report_{field}_unavailable'})
+            return self.reply(200, {'path': path, field: marked, 'marked_at': marked_at})
 
         def report_missing(self, family, program, lane, path):
             """True only when the report is certainly gone: a path component or
@@ -3002,6 +3030,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
     server.archive_state = ArchiveState(state_dir) if state_dir is not None else None
     # Board-only N/A marks on report files; same private state directory.
     server.report_na = ReportNaState(state_dir) if state_dir is not None else None
+    server.report_hard_path = ReportHardPathState(state_dir) if state_dir is not None else None
     return server
 
 

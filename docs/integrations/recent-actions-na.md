@@ -44,6 +44,15 @@ Reference: the Recent panel row Ryu liked. Finding rows in the Severity breakdow
 - N/A rows: strikethrough title, opacity 0.45, rising to 0.8 on hover or focus so they stay readable and clickable. The toggle is a small bordered "✓ N/A" chip: faint check when off, filled when on.
 - Width: on the dashboard `.page` may grow to 1960 px (was 1480), so wide screens are used; the two-column grid keeps each panel's line length readable.
 
+## Hard path (feat/report-hard-path, 2026-12-24)
+
+- Request (Ryu): a quick icon or right-click to mark a report whose vulnerability is real but whose path is what is wrong (a race, four victim interactions in a row), to stop rereading those and focus on the ones that are easy to send.
+- A second mark on the same store and request code: `ReportMarkState` in `app.py` is the shared base, `ReportNaState` and `ReportHardPathState` name the files; `report-na.js` builds both toggles with `createMark`. Contract in `BACKEND_API.md` (`POST /api/report-hard-path`).
+- It is a tag, not a strikethrough: struck through already means N/A, and these reports are still valid. It is never hidden by default; the Path filter does that, and Focus lists them after the other open findings.
+- One mark, no reason field: the point is one click. It is manual because the ledger has nothing to derive it from (2 of 391 findings had a usable CVSS vector).
+- Lists show a packet as its main report, so marking from an open packet file (a draft, a PoC) marks the main report.
+- Board state only: agents reading the ledger do not see it.
+
 ## Decisions made
 
 - Hidden by default everywhere (Recent view, dashboard panel, Reports list), as asked; all three remember the choice per browser (the panel since the follow-up, Ryu: yes).

@@ -43,7 +43,7 @@ class SharedCases(unittest.TestCase):
         for a in cases:
             for b in cases:
                 with self.subTest(a=a['name'], b=b['name']):
-                    x, y = finding_facets.focus_rank(a['finding']), finding_facets.focus_rank(b['finding'])
+                    x, y = (finding_facets.focus_rank(c['finding'], hard_path=c.get('hard_path', False)) for c in (a, b))
                     self.assertEqual((x < y, x == y), (a['rank'] < b['rank'], a['rank'] == b['rank']))
 
     def test_class_info_labels(self):

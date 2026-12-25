@@ -79,6 +79,7 @@
 .recent-sorted{color:var(--text-2);margin-right:var(--space-2)}
 .recent-sort-bar{display:none}
 /* Recent view: N/A toggle in the last column. */
+.mark-toggles{display:inline-flex;align-items:center;gap:4px}
 .recent-table td.recent-na,.recent-table th.recent-na{width:1%;text-align:right;white-space:nowrap}
 .recent-dash .panel-head .hint .na-hidden-note{margin-left:2px}
 /* Facets (feat/board-recent-facets): filter bar (filter-bar.css), Sort select, Class column, kept rows. */

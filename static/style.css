@@ -535,7 +535,7 @@ dialog::backdrop{background:var(--overlay)}
   .report-rail .report-link-meta time{margin-left:auto}
   /* The N/A toggle sits over the row's corner, so it takes no room while hidden. */
   .report-rail .report-links li{position:relative}
-  .report-rail .report-links .na-toggle{position:absolute;top:6px;right:var(--space-2)}
+  .report-rail .report-links .mark-toggles{position:absolute;top:6px;right:var(--space-2)}
   .report-rail .packet-list{display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
   .report-rail .packet-link{display:flex;border-radius:var(--radius)}
   .report-rail .packet-link-name{flex:1}
@@ -739,7 +739,7 @@ a.link-button:hover{text-decoration:underline}
    aligned cluster on the right in fixed columns so rows line up and nothing
    wraps: severity pill, duplicate risk, submission pill, then icon links (finding rows) or
    time and the N/A toggle (report rows). */
-:root{--col-sev:96px;--col-dup:100px;--col-subm:156px;--col-links:84px;--col-when:76px;--col-na:52px}
+:root{--col-sev:96px;--col-dup:100px;--col-subm:156px;--col-links:84px;--col-when:76px;--col-na:80px}
 .page:has(.dashboard-grid){max-width:1960px}
 /* Drill-downs sit in half-width panels. Each row sizes its own pill cluster,
    so a title only gives up the room its own pills need; the cluster is

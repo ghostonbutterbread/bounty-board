@@ -575,7 +575,8 @@ class SearchIndex:
     # ---- recent reports ----------------------------------------------------
     def recent(self, *, limit=50, offset=0, within=None, programs=(), lane=None, lanes=(), query='',
                order='newest', include_navigation=False, fresh_wait=2.0, na_keys=None, hide_na=False,
-               severities=(), classes=(), submissions=(), duplicate_risks=(), platforms=()):
+               severities=(), classes=(), submissions=(), duplicate_risks=(), platforms=(),
+               hard_keys=None, hard_paths=()):
         """Reports across every program and lane ordered by file modification time.
 
         One row per finding packet (report_packets): the main report, at the
@@ -588,8 +589,10 @@ class SearchIndex:
         `severities`, `duplicate_risks`, `classes` and `submissions` (facet keys
         from finding_facets; "none" selects reports with no linked finding), and generated navigation and packet `_meta/` files (excluded
         unless `include_navigation`). OR within a filter, AND across filters.
-        Facet counts for programs, platforms, lanes, severities, duplicate risks,
-        classes and submissions each ignore their own filter.
+        `hard_paths` (finding_facets.HARD_PATHS) keeps reports with or without
+        the Board's "Hard path" mark. Facet counts for programs, platforms,
+        lanes, severities, duplicate risks, classes, submissions and hard paths
+        each ignore their own filter.
 
         `order`: newest, oldest, focus (what to work on:
         finding_facets.focus_rank, then newest), or one or more columns, most
@@ -601,7 +604,8 @@ class SearchIndex:
         or None when that store is unavailable. With `hide_na`, marked reports
         are left out of items, totals and facets; `na_hidden` counts those that
         match every other filter and `na_hidden_page` those whose sort position
-        falls within the returned page's span.
+        falls within the returned page's span. `hard_keys` is the same kind of
+        set for "Hard path" marks; those rows go last within their Focus group.
         """
         started = time.perf_counter()
         order = finding_facets.parse_order([order] if isinstance(order, str) else order)
@@ -612,14 +616,15 @@ class SearchIndex:
         wanted = set(programs)
         wanted_lanes = set(lanes) | ({lane} if lane is not None else set())
         wanted_sev, wanted_cls, wanted_sub = set(severities), set(classes), set(submissions)
-        wanted_dup, wanted_platforms = set(duplicate_risks), set(platforms)
+        wanted_dup, wanted_platforms, wanted_hard = set(duplicate_risks), set(platforms), set(hard_paths)
+        hard_marks = hard_keys if hard_keys is not None else frozenset()
         marks = na_keys if na_keys is not None else frozenset()
         hiding = bool(hide_na and marks)
         matches = []
         hidden = []
         names = {}
         platform_of = {}
-        counts = {'program': {}, 'platform': {}, 'lane': {}, 'sev': {}, 'dup': {}, 'cls': {}, 'sub': {}}
+        counts = {'program': {}, 'platform': {}, 'lane': {}, 'sev': {}, 'dup': {}, 'cls': {}, 'sub': {}, 'hard': {}}
         present = set()  # class keys of rows that pass the non-facet filters
         total_reports = 0
         if self._instance is not None and snapshot is not None and snapshot[2] == self._instance:
@@ -644,15 +649,20 @@ class SearchIndex:
                     if terms and not all(t in r['title_low'] or t in r['path_low'] or t in program_low for t in terms):
                         continue
                     owner = by_fid.get(r.get('finding_fid')) if r.get('finding_fid') else None
+                    hard = prefix + rel in hard_marks
+                    hard_key = 'marked' if hard else 'unmarked'
                     if owner is None:
                         sev = dup = cls = sub = finding_facets.NONE
                         focus = finding_facets.focus_rank(None, sev)
                     else:
                         sev, cls, sub = owner['severity_key'], owner['class_info']['category'], owner['submission_key']
                         dup, focus = owner['duplicate_risk_key'], owner['focus_rank']
+                    if hard:  # the stored rank is per finding; the mark is per report
+                        focus = (focus[0], 1, *focus[2:])
                     ok = {'program': in_program, 'platform': in_platform, 'lane': in_lane, 'sev': not wanted_sev or sev in wanted_sev,
                           'dup': not wanted_dup or dup in wanted_dup,
-                          'cls': not wanted_cls or cls in wanted_cls, 'sub': not wanted_sub or sub in wanted_sub}
+                          'cls': not wanted_cls or cls in wanted_cls, 'sub': not wanted_sub or sub in wanted_sub,
+                          'hard': not wanted_hard or hard_key in wanted_hard}
                     every = all(ok.values())
                     if na and hiding:
                         if every:
@@ -660,11 +670,11 @@ class SearchIndex:
                         continue
                     present.add(cls)  # after the N/A check: hidden reports add no class option
                     for facet, key in (('program', pid), ('platform', platform), ('lane', l['lane']), ('sev', sev), ('dup', dup),
-                                       ('cls', cls), ('sub', sub)):
+                                       ('cls', cls), ('sub', sub), ('hard', hard_key)):
                         if all(v for k, v in ok.items() if k != facet):
                             counts[facet][key] = counts[facet].get(key, 0) + 1
                     if every:
-                        matches.append(((r['mtime'], pid, l['lane'], rel), sev, cls, (r, owner, na), focus, (dup, sub, r['title_low'])))
+                        matches.append(((r['mtime'], pid, l['lane'], rel), sev, cls, (r, owner, na, hard), focus, (dup, sub, r['title_low'])))
         all_class_labels = dict(finding_facets.class_options())
 
         column_value = {'severity': lambda m: m[1], 'class': lambda m: m[2], 'duplicate_risk': lambda m: m[5][0],
@@ -706,7 +716,7 @@ class SearchIndex:
                 run = 0
                 visible += 1
         items = []
-        for (mtime, pid, lane_name, rel), sev, cls, (r, owner, na), _, _ in matches[offset:offset + limit]:
+        for (mtime, pid, lane_name, rel), sev, cls, (r, owner, na, hard), _, _ in matches[offset:offset + limit]:
             finding = None
             if owner is not None:
                 finding = {'fid': owner['fid'], 'title': owner['title'], 'severity': owner['severity'],
@@ -720,20 +730,20 @@ class SearchIndex:
                           'program_name': names[pid][0], 'family': names[pid][1], 'platform': platform_of[pid], 'lane': lane_name,
                           'modified': mtime, 'report_kind': 'generated_navigation' if r['nav'] else r['report_kind'],
                           'owner_fids': r['owner_fids'][:5], 'finding': finding, 'submission_key': sub_of(owner),
-                          'na': na, 'packet_meta': bool(r.get('meta')),
+                          'na': na, 'hard_path': hard, 'packet_meta': bool(r.get('meta')),
                           'packet': r['packet']['packet'] if r.get('packet') else None,
                           'updated_file': r['packet']['updated_file'] if r.get('packet') else None,
                           'target': {'program': pid, 'lane': lane_name, 'section': 'reports', 'report': rel}})
 
         def facet(name, options, shown=None):
-            # Platform, severity, duplicate risk and submission list every option (zero counts included);
+            # Platform, severity, duplicate risk, submission and hard path list every option (zero counts included);
             # classes list those present without the facet filters, plus selected ones.
             return [{'key': k, 'label': label, 'count': counts[name].get(k, 0)} for k, label in options
                     if shown is None or k in shown]
         return {'index_state': self.state(), 'root_instance': self._instance, 'now': now,
                 'total': len(matches), 'total_reports': total_reports, 'offset': offset, 'limit': limit, 'order': ','.join(order),
                 'items': items, 'na_available': na_keys is not None, 'na_hidden': len(hidden),
-                'na_hidden_page': page_hidden,
+                'na_hidden_page': page_hidden, 'hard_path_available': hard_keys is not None,
                 'facets': {'programs': sorted(({'id': pid, 'name': names[pid][0], 'family': names[pid][1], 'count': n}
                                                for pid, n in counts['program'].items()), key=lambda x: (x['name'].lower(), x['id'])),
                            'platforms': facet('platform', finding_facets.PLATFORMS),
@@ -742,7 +752,8 @@ class SearchIndex:
                            'duplicate_risks': facet('dup', finding_facets.DUPLICATE_RISKS),
                            'classes': facet('cls', sorted(finding_facets.class_options(), key=lambda o: finding_facets.class_sort(*o)),
                                             present | wanted_cls),
-                           'submissions': facet('sub', finding_facets.SUBMISSIONS)},
+                           'submissions': facet('sub', finding_facets.SUBMISSIONS),
+                           'hard_paths': facet('hard', finding_facets.HARD_PATHS)},
                 'warnings': list(self._warnings), 'took_ms': round((time.perf_counter() - started) * 1000, 2)}
 
     # ---- scoring ---------------------------------------------------------

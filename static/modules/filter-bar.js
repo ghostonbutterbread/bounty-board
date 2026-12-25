@@ -36,6 +36,7 @@
   // The bounty platform a program is on (item.platform from the server, program_platform.py).
   const PLATFORMS = [['hackerone', 'HackerOne'], ['bugcrowd', 'Bugcrowd'], ['intigriti', 'Intigriti'], ['yeswehack', 'YesWeHack'],
     ['other', 'Other'], ['not_recorded', 'Not recorded']];
+  const HARD_PATHS = [['unmarked', 'Not marked hard'], ['marked', 'Hard path']]; // the Board's mark on a report (report-na.js)
   const DUPLICATE_RISK_RANK = {low: 0, medium: 1, unknown: 2, not_set: 2, high: 3, [NONE]: 4}; // best to work on first
   const UNCLASSIFIED = 'unclassified';
   const NOT_SUBMITTED = new Set(['', 'not_submitted', 'not submitted', 'none', 'draft', 'unsubmitted']);
@@ -68,9 +69,10 @@
   // Still to be submitted: no submission, drop or platform result recorded, and not archived.
   const isOpen = finding => submissionKey(finding) === 'not_submitted' && !['archive', 'archived'].includes(text(finding.status));
   // Focus order (finding_facets.focus_rank): open findings, then the others, then reports with no finding;
-  // within each, severity highest first, then duplicate risk low, medium, unknown or not set, high.
-  const focusRank = finding => [finding == null ? 2 : isOpen(finding) ? 0 : 1, SEVERITY_RANK[severityKey(finding)], DUPLICATE_RISK_RANK[duplicateRiskKey(finding)]];
-  const compareFocus = (a, b) => { const x = focusRank(a), y = focusRank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; };
+  // within each, "Hard path" reports last, then severity highest first, then duplicate risk low, medium,
+  // unknown or not set, high. isHard(finding): whether its report carries that mark.
+  const focusRank = (finding, hard) => [finding == null ? 2 : isOpen(finding) ? 0 : 1, hard ? 1 : 0, SEVERITY_RANK[severityKey(finding)], DUPLICATE_RISK_RANK[duplicateRiskKey(finding)]];
+  const compareFocus = (a, b, isHard = () => false) => { const x = focusRank(a, isHard(a)), y = focusRank(b, isHard(b)); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]; };
   // {raw, category, subclass, label, subclass_label}; the browser rows carry `class`, the ledger `class_name`.
   function classInfo(finding) {
     if (finding == null) return null;
@@ -215,7 +217,7 @@
   const openKey = () => open?.key || null;
   const close = () => { if (open) root.BoardUI?.closePopover(false); };
 
-  const api = {NONE, SUBMISSIONS, SEVERITIES, SEVERITY_RANK, DUPLICATE_RISKS, DUPLICATE_RISK_RANK, PLATFORMS, UNCLASSIFIED, keys, isOpen, compareFocus, classOptions, classSort, compareClass, whenReady,
+  const api = {NONE, SUBMISSIONS, SEVERITIES, SEVERITY_RANK, DUPLICATE_RISKS, DUPLICATE_RISK_RANK, PLATFORMS, HARD_PATHS, UNCLASSIFIED, keys, isOpen, compareFocus, classOptions, classSort, compareClass, whenReady,
     barHtml, paintBar, chipsHtml, openFacet, refresh, openKey, close, summary, totalActive, activeCount,
     useTaxonomy: t => { taxonomy = t; }};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

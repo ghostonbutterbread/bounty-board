@@ -28,6 +28,8 @@ UNCLASSIFIED = 'unclassified'
 PLATFORM_NOT_RECORDED = 'not_recorded'
 PLATFORMS = (('hackerone', 'HackerOne'), ('bugcrowd', 'Bugcrowd'), ('intigriti', 'Intigriti'), ('yeswehack', 'YesWeHack'),
              ('other', 'Other'), (PLATFORM_NOT_RECORDED, 'Not recorded'))
+# The Board's "Hard path" mark on a report (app.ReportHardPathState): a real bug that is unlikely to land.
+HARD_PATHS = (('unmarked', 'Not marked hard'), ('marked', 'Hard path'))
 # Submission states that mean "not submitted yet" (finding-actions.js submission()).
 NOT_SUBMITTED = frozenset({'', 'not_submitted', 'not submitted', 'none', 'draft', 'unsubmitted'})
 RESULTS = frozenset({'valid', 'duplicate'})
@@ -71,16 +73,17 @@ def duplicate_risk_key(finding):
     return key if key in ('high', 'medium', 'low') else 'unknown'
 
 
-def focus_rank(finding, severity=None):
+def focus_rank(finding, severity=None, hard_path=False):
     """Sort tuple for the Focus order, before newest first: findings still to be submitted, then the others
-    (submitted, valid, duplicate, dropped or archived), then reports with no finding; within each, severity
-    highest first, then duplicate risk low, medium, unknown or not set, high.
+    (submitted, valid, duplicate, dropped or archived), then reports with no finding; within each, reports
+    marked "Hard path" last, then severity highest first, then duplicate risk low, medium, unknown or not set, high.
     severity: its severity_key, when already known."""
     if finding is None:
         done = 2
     else:
         done = int(submission_key(finding) != 'not_submitted' or _text(finding.get('status')) in ARCHIVED)
-    return done, SEVERITY_RANK[severity or severity_key(finding)], DUPLICATE_RISK_RANK[duplicate_risk_key(finding)]
+    return (done, int(hard_path), SEVERITY_RANK[severity or severity_key(finding)],
+            DUPLICATE_RISK_RANK[duplicate_risk_key(finding)])
 
 
 def class_info(finding):
