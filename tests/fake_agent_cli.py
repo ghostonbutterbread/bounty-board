@@ -7,7 +7,7 @@ model request through the relay (127.0.0.1:3129 in a sandbox, or the
 credentials the relay must drop, then echoes input lines. ``update`` alone prints like
 ``claude update`` and exits. Input ``spam``
 prints a line every 0.2 s for 3 s; ``child`` starts ``sleep 300`` and prints
-its pid; ``nohup`` makes it ignore SIGHUP and the end of input; ``quit`` exits
+its pid; ``fullscreen LOG FLAGS`` becomes tests/fake_fullscreen.py; ``nohup`` makes it ignore SIGHUP and the end of input; ``quit`` exits
 with code 7.
 """
 import json
@@ -105,6 +105,9 @@ def main():
             sys.stdout.write('\x1b]52;c;' + base64.b64encode(text.encode()).decode() + '\x07')
             print('OSC52-SENT ' + line, flush=True)
             continue
+        if line.startswith('fullscreen '):  # become a full-screen program: "fullscreen LOG FLAG ..."
+            os.execv(sys.executable, [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_fullscreen.py'),
+                                      *line.split()[1:]])
         if line == 'spam':
             for i in range(15):
                 print(f'spam-{i}', flush=True)

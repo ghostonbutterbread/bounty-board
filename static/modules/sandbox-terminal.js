@@ -241,6 +241,8 @@
   const PASTE_TOO_LARGE = 'Paste is too large (4 MiB at most).';
   const PASTE_MAX_BYTES = 4 * 1024 * 1024;
   const MULTILINE_REFUSED = 'Multi-line text must be pasted with Ctrl+V.';
+  const PASTE_NOT_READY = 'Not pasted: the agent cannot take a multi-line paste right now, so every line would have been sent on its own. Try again in a moment.';
+  const PASTE_BY_LINE = 'Pasted line by line: the program running here does not take a whole paste.';
   const INSERT_TYPES = new Set(['insertText', 'insertFromPaste', 'insertReplacementText', 'insertFromDrop']);
 
   // -- transport -------------------------------------------------------------
@@ -288,7 +290,11 @@
   // so the typing filter has exactly one implementation (unsafeText).
   const OSC52_MAX = 4 * 1024 * 1024;    // base64 characters
   const OSC52_WINDOW_MS = 3000;          // a clipboard write must follow the user's own action this closely
-  function makeTerm(screenEl, {onData, onResize, note: noteFn, independent = false} = {}) {
+  const MAC = ['Macintosh', 'MacIntel', 'MacPPC', 'Mac68K'].includes(navigator.platform);   // as xterm decides it
+  const DRAG_HINT = `Not copied. Use ${MAC ? 'Option' : 'Shift'}+drag here`;   // short: it sits in the drawer header, also in a narrow side dock
+  // agent: the program is a coding agent (every supported one takes a paste as a whole).
+  // localDrag: a plain drag selects here even while the program has the mouse (see "Local drag").
+  function makeTerm(screenEl, {onData, onResize, note: noteFn, independent = false, agent = false, localDrag = false} = {}) {
     // macOptionClickForcesSelection: on a Mac, Option+drag selects text even when the program uses the
     // mouse (Shift+drag elsewhere, xterm's default), like a desktop terminal.
     const t = new window.Terminal({convertEol: false, cursorBlink: true, fontSize: 13, scrollback: 5000, theme: themeColors(),
@@ -309,8 +315,43 @@
     // reporting, and xterm handles those mouse events before they bubble; only a
     // capture listener still sees the user's mousedown/mouseup and copies the
     // Shift+drag selection.
-    let selecting = false;
-    screenEl.addEventListener('mousedown', event => { if (event.button === 0) selecting = true; }, capture);
+    let selecting = false, copiedAt = -Infinity;
+    const mouseTaken = () => t.modes.mouseTrackingMode !== 'none';
+    // Local drag. `herdr agent attach` always takes the mouse and drops the agent's own clipboard write
+    // (OSC 52), so a plain drag there copied nothing, silently. The press is held back until it is clear
+    // what it is: a move selects here (as Shift+drag does), a release is passed on as the program's click.
+    // A second click selects the word, a third the line. The wheel and other buttons are untouched.
+    if (localDrag) {
+      padded.add(t);
+      let held = null, passing = false;
+      const press = (from, extra) => {
+        passing = true;
+        const {detail, clientX, clientY, screenX, screenY} = from;
+        try { from.target.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: 1, detail, clientX, clientY, screenX, screenY, ...extra})); } finally { passing = false; }
+      };
+      const force = {[MAC ? 'altKey' : 'shiftKey']: true};
+      screenEl.addEventListener('mousedown', event => {
+        if (passing || event.button !== 0 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || !mouseTaken()) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.detail > 1) press(event, force); else held = event;
+      }, capture);
+      document.addEventListener('mousemove', event => {
+        if (!held) return;
+        const from = held;
+        if (!(event.buttons & 1)) held = null;   // released outside the window
+        else if (Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) >= 4) { held = null; press(from, force); }
+      }, capture);
+      document.addEventListener('mouseup', event => {
+        if (!held || event.button !== 0) return;
+        const from = held;
+        held = null;
+        t.clearSelection();
+        press(from, {});   // xterm hears this mouseup next, as the release
+      }, capture);
+    }
+    let pressedAt = null;
+    screenEl.addEventListener('mousedown', event => { if (event.button === 0) { selecting = true; pressedAt = {x: event.clientX, y: event.clientY, at: performance.now()}; } }, capture);
     // OSC 52 clipboard writes. Programs that take the mouse (Claude Code's full-screen view) select text
     // themselves and copy it with OSC 52; without a handler the copy silently went nowhere (Ryu: "copying
     // from the agent terminal doesn't work"). Accepted only right after Ryu's own mouse or key action in
@@ -326,6 +367,7 @@
       if (performance.now() - userActedAt > OSC52_WINDOW_MS) { say('A program tried to set the clipboard without your action; ignored.'); return true; }
       let text = '';
       try { text = new TextDecoder().decode(Uint8Array.from(atob(payload), c => c.charCodeAt(0))); } catch { return true; }
+      copiedAt = performance.now();
       if (text) copyText(text).then(ok => flash(ok ? 'Copied' : 'Copy blocked by the browser', ok ? 'ok' : 'warn'));
       return true;
     });
@@ -335,33 +377,60 @@
       selecting = false;
       // xterm settles the selection in its own mouseup handler; the click's
       // user activation still allows the clipboard write a moment later.
-      setTimeout(() => { if (prefs.copyOnSelect && t.hasSelection()) copySelection(t, false); }, 0);
+      const from = pressedAt;
+      setTimeout(() => {
+        if (!prefs.copyOnSelect) return;
+        if (t.hasSelection()) { copySelection(t, false); return; }
+        // The program had this drag. If it does not answer with a copy of its own, say how to copy.
+        if (!mouseTaken() || Math.hypot(event.clientX - from.x, event.clientY - from.y) < 12) return;
+        setTimeout(() => { if (!signal.aborted && copiedAt < from.at) flash(DRAG_HINT, 'warn', 5000); }, 1200);
+      }, 0);
     };
     document.addEventListener('mouseup', onUp, capture);
     // Browser Copy (context menu, Cmd+C) knows only DOM selection; xterm keeps
     // its selection in its own model, so hand that text to the clipboard event.
     screenEl.addEventListener('copy', event => {
-      const text = t.getSelection();
+      const text = selectionText(t);
       if (!text) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       try { event.clipboardData?.setData('text/plain', text); } catch {}
       flash('Copied', 'ok');
     }, capture);
-    // Paste: every paste (keys, context menu, middle click) goes through xterm's
-    // paste routine once for the whole clipboard text, as one bracketed paste
-    // when the app enabled it. Calling term.paste here (instead of letting the
-    // browser paste through xterm's textarea listener) guarantees one data event
-    // for the whole paste, never one per chunk. The same filter still runs first.
+    // Paste: every paste (keys, context menu, middle click) goes out once for the whole
+    // clipboard text, as one data event, never one per chunk. The same filter still runs first.
+    //
+    // It is one paste for the program only between the bracketed paste markers; without them every
+    // line break is an Enter, and an agent gets the text in pieces, each submitted. xterm adds the
+    // markers once it has seen the program turn them on (ESC[?2004h), but programs say so once, at
+    // the start, and a viewer that joins later (reload, second device, reconnect) gets only the last
+    // 256 KB of output. So "off" has two meanings: turned off since this terminal was reset (pasteOff),
+    // or never heard of, which means that the start is no longer in the replay.
+    let pasteOff = false, pasteNoted = false;
+    for (const final of ['h', 'l']) {
+      const seen = t.parser?.registerCsiHandler?.({prefix: '?', final}, params => { if (params.flat().includes(2004)) pasteOff = final === 'l'; return false; });
+      if (seen) signal.addEventListener('abort', () => seen.dispose());
+    }
+    const reset = t.reset.bind(t);
+    t.reset = () => { pasteOff = false; reset(); };
+    const sayPaste = text => { if (text || pasteNoted) say(text); pasteNoted = !!text; };
+    const pasteText = raw => {
+      const lines = /[\r\n]/.test(raw);
+      if (!t.modes.bracketedPasteMode && !pasteOff && !independent && (agent || lines)) {
+        t.input(`\x1b[200~${raw.replace(/\r?\n/g, '\r')}\x1b[201~`);   // the filter refused any ESC in raw
+        sayPaste('');
+      } else if (!t.modes.bracketedPasteMode && agent && lines) sayPaste(PASTE_NOT_READY);
+      else { t.paste(raw); sayPaste(!t.modes.bracketedPasteMode && lines && !independent ? PASTE_BY_LINE : ''); }
+    };
     screenEl.addEventListener('paste', event => {
       const raw = event.clipboardData?.getData('text/plain') ?? '';
       if (!raw) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (unsafePaste(raw)) { say(PASTE_REFUSED); return; }
-      if (new TextEncoder().encode(raw).length + 16 > PASTE_MAX_BYTES) { say(PASTE_TOO_LARGE); return; }
+      if (unsafePaste(raw)) { sayPaste(PASTE_REFUSED); return; }
+      if (new TextEncoder().encode(raw).length + 16 > PASTE_MAX_BYTES) { sayPaste(PASTE_TOO_LARGE); return; }
       acted();
-      t.paste(raw);
+      pasteText(raw);
     }, capture);
     // Text can also arrive as input events (phone keyboards' clipboard chips,
     // IME commits, drops), which xterm sends as they are, without bracketed
@@ -436,15 +505,18 @@
 
   // -- clipboard ---------------------------------------------------------------
   let flashTimer = null;
-  function flash(text, tone) {
+  function flash(text, tone, ms = 1600) {
     const el = drawer?.querySelector('[data-term-flash]');
     if (!el) return;
     el.textContent = text; el.dataset.tone = tone; el.hidden = false;
     clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => { el.hidden = true; }, 1600);
+    flashTimer = setTimeout(() => { el.hidden = true; }, ms);
   }
+  // Herdr paints every line to the full width with spaces, which nobody wants to copy.
+  const padded = new WeakSet();
+  const selectionText = t => { const text = t?.getSelection() || ''; return padded.has(t) ? text.replace(/ +$/gm, '') : text; };
   function copySelection(t, clear) {
-    const text = t?.getSelection() || '';
+    const text = selectionText(t);
     if (!text) return;
     if (clear) t.clearSelection();
     copyText(text).then(ok => flash(ok ? 'Copied' : 'Copy blocked by the browser', ok ? 'ok' : 'warn'));
@@ -972,8 +1044,8 @@
   //   registerTab({id, label, title?, heading?, closable?, onClose?, connect(container, api)})
   // heading replaces the drawer title ("Sandbox") while the tab shows.
   // connect runs when the tab is first shown while the drawer is open and returns
-  // {dispose(), focus?(), refit?()}. api: {createTerm({onData, onResize}) -> {term, fit,
-  // refit, dispose} (the same key handler, copy, paste guard and theme as the shell),
+  // {dispose(), focus?(), refit?()}. api: {createTerm({onData, onResize, agent?, localDrag?}) ->
+  // {term, fit, refit, dispose} (the same key handler, copy, paste guard and theme as the shell),
   // setStatus(state, label, title?), note(text), setMeta(text), flash(text, tone)}.
   // Switching tabs keeps the others attached (hidden). Closing the drawer detaches
   // every tab (dispose); opening it again reconnects the active one. A report change
@@ -1387,7 +1459,7 @@
   });
   // -- settings section (static/modules/settings.js registry) ------------------
   const SETTING_TOGGLES = [
-    ['copyOnSelect', 'Copy on select', 'Selecting text in the terminal copies it to the clipboard.'],
+    ['copyOnSelect', 'Copy on select', 'Selecting text in the terminal copies it to the clipboard. In a program that uses the mouse, select with Shift+drag (Option+drag on a Mac).'],
     ['ctrlCCopy', 'Ctrl+C copies a selection', 'With text selected, Ctrl+C copies it instead of interrupting. Without a selection it still interrupts.'],
     ['ctrlVPaste', 'Ctrl+V pastes', 'Off: Ctrl+V goes to the shell. Ctrl+Shift+V and Shift+Insert always paste.'],
   ];

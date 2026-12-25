@@ -812,7 +812,7 @@
 
   // Shared WebSocket attach for a tab: same messages for kind=agent and kind=connect.
   function attachSocket(id, container, tabApi, q, handlers) {
-    const made = tabApi.createTerm({onData: d => send({t: 'in', d}), onResize: (cols, rows) => send({t: 'resize', cols, rows})});
+    const made = tabApi.createTerm({onData: d => send({t: 'in', d}), onResize: (cols, rows) => send({t: 'resize', cols, rows}), agent: true, localDrag: !!handlers.localDrag});
     let ws = null, closed = false, failed = false, retry = 0, timer = null;
     function send(message) { if (!ws || ws.readyState !== 1) return false; ws.send(JSON.stringify(message)); return true; }
     function open() {
@@ -1199,6 +1199,7 @@
           let ended = false, noted = false, handle = null;
           const presence = watchPresence(container, message => !!handle?.send(message));
           handle = attachSocket(id, container, tabApi, q, {
+            localDrag: true,   // Herdr takes the mouse and passes no clipboard write on
             message(message) {
               if (message.type === 'hello') { tabApi.setStatus('connected', 'Connected', 'Attached to the agent through Herdr.'); presence.ready(); }
               else if (message.type === 'seen') {

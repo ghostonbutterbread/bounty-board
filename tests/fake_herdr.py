@@ -16,7 +16,9 @@ Implements the subset the service uses:
 pane.focus and session.snapshot, where focusing a done agent makes it idle.
 
 State comes from the JSON file in ``FAKE_HERDR_STATE`` ({"agents": [...],
-"busy": [pane ids where attach fails]}). ``workspace create`` records a shell
+"busy": [pane ids where attach fails], "fullscreen": {pane id: log path}}); a
+pane in ``fullscreen`` attaches like the real client (tests/fake_fullscreen.py).
+``workspace create`` records a shell
 pane in ``shell_panes``; ``agent start`` consumes that pane and appends the new
 agent to ``agents`` so list/get/attach see it like a real one. A state
 ``start_error`` / ``prompt_error`` / ``workspace_error`` ({"code", "message"})
@@ -90,6 +92,11 @@ def attach(pane):
         signal.signal(sig, on_signal)
     signal.signal(signal.SIGWINCH, lambda *_: print(f'SIZE {size()}', flush=True))
     log({'pid': os.getpid(), 'attached': pane})
+    if pane in data.get('fullscreen', {}):  # like the real attach client; LOG path per pane
+        for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGWINCH):
+            signal.signal(sig, signal.SIG_DFL)
+        program = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fake_fullscreen.py')
+        os.execv(sys.executable, [sys.executable, program, data['fullscreen'][pane], 'herdr'])
     print(f'ATTACHED {pane} {size()}', flush=True)
     while True:
         line = sys.stdin.readline()
