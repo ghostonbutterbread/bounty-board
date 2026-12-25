@@ -55,6 +55,12 @@
   } catch { owner=crypto.randomUUID(); cacheFailed=true; }
   const created = new Set();
   const submitted = new Set(), rejected = new Set(), uncertain = new Set(), superseded = new Map();
+  // Edits the server called invalid (400): held back so they cannot stop the other preferences
+  // from saving, and tried again with the periodic retry.
+  const refused = new Set();
+  // How a list is sorted and filtered: whole values with nothing to merge, so the newest choice wins.
+  const isListChoice = key => key.startsWith('list.') || key.endsWith('-sort');
+  const nextKey = () => Object.keys(pending).find(k => !conflicts.has(k) && !refused.has(pendingIds[k] || k));
   let ownerClaimed=false, ownershipFailed=false;
   const pending = {}, pendingBases = {}, pendingIds = {}, pendingStamps = {}, conflicts = new Set();
   let nextStamp=Date.now()*1000;
@@ -198,7 +204,7 @@
     } catch {cacheFailed=true;}
   }
   function retireSuperseded(key) {
-    for(const id of superseded.get(key) || []) removeOwnedRecord(id,key);
+    for(const id of superseded.get(key) || []) {removeOwnedRecord(id,key); if(isListChoice(key))uncertain.delete(id);}
     superseded.delete(key);
   }
   function noteRetained(key) {
@@ -213,7 +219,7 @@
   }
 
   async function flush() {
-    const key = Object.keys(pending).find(k => !conflicts.has(k));
+    const key = nextKey();
     if (inflight || migrating || !key || !ownerClaimed) return;
     if (!Number.isSafeInteger(pendingBases[key])) { conflicts.add(key); setFailed(true); return; }
     inflight = true; if(failed)notice();
@@ -223,13 +229,24 @@
     try {
       if(id){submitted.add(id);rejected.delete(id);}
       const response = await fetch('/api/user-preferences', {method: 'POST', signal:controller.signal, headers: {'Content-Type': 'application/json', 'X-Requested-With': 'Bounty-Board'}, body: JSON.stringify({set: {[key]:value}, expected: {[key]:base}})});
-      if (response.status === 409) {
-        if(id && !uncertain.has(id)) {
+      if (response.status === 409 || response.status === 400) {
+        const settled = id && !uncertain.has(id);
+        if(settled) {
           rejected.add(id);
           if(pendingIds[key]!==id && created.has(id)) {
             if(!superseded.has(key))superseded.set(key,new Set());
             superseded.get(key).add(id);
           }
+        }
+        if (response.status === 400) { refused.add(id || key); setFailed(true); return; }
+        // Save a list choice on top when it was made here (another tab or device saved before it) or is what
+        // the server already holds (a save whose answer never arrived). Any other leftover still asks.
+        const current = isListChoice(key) ? await response.json() : null, revision = current?.revisions?.[key];
+        const newest = pendingIds[key] !== id || (settled && created.has(id)) || current?.preferences?.[key] === value;
+        if (Number.isSafeInteger(revision) && revision > base && newest) {
+          pendingBases[key] = revision;
+          if (pendingIds[key]) put(pendingIds[key], JSON.stringify({owner,key,value:pending[key],base:revision,stamp:pendingStamps[key]}));
+          return;
         }
         conflicts.add(key); setFailed(true); return;
       }
@@ -251,18 +268,23 @@
       }
       setFailed(readFailed || cacheFailed || ownershipFailed || uncertain.size>0 || conflicts.size > 0 || (failed && Object.keys(pending).length>0));
     } catch { if(id)uncertain.add(id); retryImmediately = false; setFailed(true); }
-    finally { clearTimeout(timeout); inflight = false; if(failed)notice(); }
-    if (retryImmediately && !readFailed && Object.keys(pending).some(k => !conflicts.has(k))) flush();
+    finally {
+      clearTimeout(timeout); inflight = false; if(failed)notice();
+      // Also after a refused or conflicting save: the other preferences do not wait for it.
+      if (retryImmediately && !readFailed && nextKey()) flush();
+    }
   }
   function set(key, value) {
     if (!allowed.has(key) || typeof value !== 'string') return;
     memory.set(key,value);
-    const prior=pendingIds[key];
-    if(prior && created.has(prior) && (!submitted.has(prior) || rejected.has(prior))) {
+    // A new list choice replaces every earlier one still waiting here, also one waiting for an answer.
+    const prior=pendingIds[key], listChoice=isListChoice(key);
+    if(listChoice)conflicts.delete(key);
+    if(prior && (listChoice || (created.has(prior) && (!submitted.has(prior) || rejected.has(prior))))) {
       if(!superseded.has(key))superseded.set(key,new Set());
       superseded.get(key).add(prior);
     }
-    if (!Object.hasOwn(pending, key)) {
+    if (!Object.hasOwn(pending, key) || (listChoice && !Number.isSafeInteger(pendingBases[key]))) {
       if (!readFailed && observed && typeof observed === 'object') {
         pendingBases[key] = observed[key] || 0;
       } else conflicts.add(key);
@@ -315,7 +337,7 @@
       setFailed(readFailed || cacheFailed || ownershipFailed || uncertain.size>0 || conflicts.size>0 || (failed && Object.keys(pending).length>0));
     } catch {if(id && attempted)uncertain.add(id);setFailed(true);}
     finally {clearTimeout(timeout);inflight=false;if(failed)notice();}
-    if(!readFailed && Object.keys(pending).some(k=>!conflicts.has(k)))flush();
+    if(!readFailed && nextKey())flush();
   }
   async function refresh() {
     if (refresh.busy) return;
@@ -381,7 +403,7 @@
     flush();
   }
   window.addEventListener('online', () => { if(readFailed)refresh(); else flush(); });
-  setInterval(() => { if(readFailed)refresh(); else if (failed) flush(); }, 10000);
+  setInterval(() => { if(readFailed)refresh(); else if (failed) { refused.clear(); flush(); } }, 10000);
   claimOwner();
   refresh();
 })();

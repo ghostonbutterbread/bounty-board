@@ -34,7 +34,9 @@
  * Sorting (sort-stack.js): every column header sorts, and columns combine in the
  * order they are clicked. order is newest, oldest or focus (what to work on
  * first: finding_facets.focus_rank), or repeats once per column, "-" for the
- * flipped direction: order=severity&order=-duplicate_risk. The server sorts. A row a pill edit moved out of the filter stays,
+ * flipped direction: order=severity&order=-duplicate_risk; newest or oldest can
+ * close the list. The server sorts, and a row shows the values it was sorted by
+ * (shownFinding), not the page's older copy. A row a pill edit moved out of the filter stays,
  * dimmed with "No longer matches", until a filter change or "Refresh list". */
 (() => {
   'use strict';
@@ -62,8 +64,9 @@
   function validOrder(value) {
     const order = (Array.isArray(value) ? value : [value]).filter(v => typeof v === 'string');
     if (order.length === 1 && Object.hasOwn(NAMED, order[0])) return order;
-    const keys = order.map(t => t.replace(/^-/, ''));
-    const ok = order.length && new Set(keys).size === keys.length && keys.every(k => Object.hasOwn(COLUMNS, k) && !['modified', 'focus'].includes(k) && (keys.length === 1 || !COLUMNS[k].solo));
+    const steps = stepsOf(order), last = steps.length - 1;
+    const ok = order.length && new Set(steps.map(s => s.key)).size === steps.length && steps.every((s, i) => Object.hasOwn(COLUMNS, s.key)
+      && (i === last ? s.key !== 'focus' && (s.key !== 'modified' || ['newest', 'oldest'].includes(order[i])) : !COLUMNS[s.key].solo));
     return ok ? order : ['newest'];
   }
   const FB = () => window.BoardFilterBar;
@@ -115,10 +118,26 @@
     for (const item of body.items || []) if (item.finding?.fid && !FA()?.entry?.(item.program, item.lane, item.finding.fid))
       fallback.set(JSON.stringify([String(item.program), String(item.lane), String(item.finding.fid)]), {...item.finding, id: item.finding.fid});
   }
+  // What a row shows and is filtered by: the values the server listed and sorted it by. The page's loaded
+  // copy can be hours older (agents edit the ledgers and the list polls, the workspace does not), so it
+  // counts only when it changed after the list was asked for: an edit made here.
+  const FACET_FIELDS = ['severity', 'duplicate_risk', 'duplicate_risk_reason', 'submission', 'submission_status', 'status', 'class', 'class_name'];
+  const facetStamp = row => JSON.stringify(FACET_FIELDS.map(field => row[field] ?? null));
+  function loadedStamps() {
+    const stamps = new Map();
+    for (const program of ctx.programs()) for (const lane of Array.isArray(program.lanes) ? program.lanes : [])
+      for (const row of Array.isArray(lane.findings) ? lane.findings : []) stamps.set(row, facetStamp(row));
+    return stamps;
+  }
+  function shownFinding(item) {
+    const row = entryFor(item)?.row; if (!row) return null;
+    const editedHere = item.listed?.row === row && item.listed.stamp !== facetStamp(row);
+    return editedHere ? row : {...item.finding, id: item.finding.fid};
+  }
   // The ledger write path accepts only standard FIDs (letter + 2 or more digits; app.py PATCH check).
   const WRITABLE_FID = /^[A-Za-z][0-9]{2,}$/;
   const pickHtml = (item, kind) => {
-    const row = entryFor(item)?.row; if (!row) return '';
+    const row = shownFinding(item); if (!row) return '';
     const writable = WRITABLE_FID.test(String(row.id));
     const attrs = `data-recent-pick="${kind}" data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-fid="${esc(row.id)}" aria-haspopup="menu" aria-expanded="false"${writable ? '' : ` disabled title="${esc(`${row.id} is not a standard finding ID, so it cannot be edited from the Board`)}"`}`;
     const readOnly = writable ? '' : ' (read-only: non-standard finding ID)';
@@ -167,12 +186,17 @@
   const programLabel = id => { const p = ctx.programs().find(x => String(x.id) === id); return p ? String(p.name || p.id) : id.split('/').slice(1).join('/') || id; };
 
   async function fetchRecent(params, signal) {
+    const before = loadedStamps();
     const response = await fetch(`/api/recent-reports?${params}`, {cache: 'no-store', signal});
     if (!response.ok) { const error = new Error('recent reports failed'); error.status = response.status; throw error; }
     const body = await response.json();
     body.receivedAt = Date.now();
     for (const item of body.items || []) { item.naAvailable = body.na_available !== false; item.hardAvailable = body.hard_path_available === true; }
     adopt(body);
+    for (const item of body.items || []) {
+      const row = entryFor(item)?.row;
+      if (row) item.listed = {row, stamp: before.get(row) ?? facetStamp(row)};
+    }
     return body;
   }
 
@@ -329,7 +353,7 @@
     function matchesNow(item) {
       if (L.paths.length && !L.paths.includes(item.hard_path === true ? 'marked' : 'unmarked')) return false;
       if (!item.finding || !FB()) return true;
-      const row = entryFor(item)?.row; if (!row) return true;
+      const row = shownFinding(item); if (!row) return true;
       const subs = effectiveSubs();
       return (!subs.length || subs.includes(FB().keys.submission(row))) && (!L.sevs.length || L.sevs.includes(FB().keys.severity(row))) &&
         (!L.dups.length || L.dups.includes(FB().keys.duplicateRisk(row))) && (!L.classes.length || L.classes.includes(FB().keys.classKey(row)));
@@ -464,6 +488,7 @@
       if (L.order.length === 1 && ['newest', 'oldest'].includes(L.order[0])) return '';
       if (L.order[0] === 'focus') return 'Focus order: open findings first, Hard path ones last, by severity (high first), then duplicate risk (low first), then newest';
       const steps = stepsOf(L.order);
+      if (steps.at(-1).key === 'modified') return `Sorted by ${BS().describe(steps, columns)}`;
       for (const key of ['severity', 'duplicate_risk']) if (!steps.some(s => s.key === key)) steps.push({key, dir: 'asc'});
       return `Sorted by ${BS().describe(steps, columns)}, then newest`;
     }
@@ -789,10 +814,10 @@
       only('program', String(item.program), item.program_name);
       if (item.platform) only('platform', item.platform, item.platform === 'not_recorded' ? 'reports with no platform recorded' : item.platform === 'other' ? 'other platforms' : platformLabel(item.platform));
       if (entry && FB()) {
-        const keys = FB().keys, named = (options, key) => (options.find(([k]) => k === key) || [])[1] || key;
+        const keys = FB().keys, shown = shownFinding(item), named = (options, key) => (options.find(([k]) => k === key) || [])[1] || key;
         if (classText(item)) only('class', item.finding.class.category, classText(item));
-        only('sev', keys.severity(entry.row), `severity ${named(FB().SEVERITIES, keys.severity(entry.row)).toLowerCase()}`);
-        only('dup', keys.duplicateRisk(entry.row), `duplicate risk ${named(FB().DUPLICATE_RISKS, keys.duplicateRisk(entry.row)).toLowerCase()}`);
+        only('sev', keys.severity(shown), `severity ${named(FB().SEVERITIES, keys.severity(shown)).toLowerCase()}`);
+        only('dup', keys.duplicateRisk(shown), `duplicate risk ${named(FB().DUPLICATE_RISKS, keys.duplicateRisk(shown)).toLowerCase()}`);
       }
     }
     const anchor = pointAnchor(x, y);

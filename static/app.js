@@ -1198,6 +1198,9 @@
       <section class="panel panel-pad" aria-label="Report state"><div class="blockhead"><h2>Report state</h2>${infoTip(`Counted only for lanes whose report index loaded${openOnly?', not-submitted records only':''}. Select a row to list matching findings by program.`)}</div><p class="hint">Confirmed findings by whether the ledger links a report file. ${repDebt?`<strong>${repDebt}</strong> ${repDebt===1?'has':'have'} none, so ${repDebt===1?'it does':'they do'} not appear in Recent or Submissions.`:'Every confirmed finding links a report.'}</p>${repGroups.length?breakdown('report',repGroups):'<div class="state">No confirmed findings in lanes with a loaded report index.</div>'}</section>
       <section class="panel panel-pad" aria-label="Submission records"><div class="blockhead"><h2>Submission records</h2>${infoTip('Recorded submission state and outcome, separate from finding status, for all loaded findings.')}</div><div class="report-layout"><div><h3>Submission state</h3>${submissionValues('state')}</div><div><h3>Platform result</h3>${submissionValues('result')}</div></div></section></div></div>`;
   }
+  // The order each list shows: the chosen one, or its own. The headers mark it, and a click starts from it.
+  const programSteps = () => state.programSort.length ? state.programSort : [state.programActivity?.size ? {key:'worked',dir:'desc'} : {key:'program',dir:'asc'}];
+  const reportSteps = () => state.reportSort.length ? state.reportSort : [{key:'modified',dir:'desc'}];
   // The dashboard's Programs table. Sorting replaces this table alone: a whole render moved the page.
   const dashboardPrograms = () => state.dashboardProgram ? programs().filter(p=>String(p.id)===state.dashboardProgram) : programs();
   function programTable(ps) {
@@ -1209,7 +1212,7 @@
     // Without a chosen column: last worked first (overview.js loads that), then A to Z. Counts that are not loaded sort last.
     const programName=x=>String(x.p.name||x.p.id).toLowerCase(), byName=(a,b)=>programName(a).localeCompare(programName(b));
     const worked=x=>state.programActivity?.get(String(x.p.id)) ?? null;
-    const programSort=state.programSort.length ? state.programSort : [state.programActivity?.size ? {key:'worked',dir:'desc'} : {key:'program',dir:'asc'}];
+    const programSort=programSteps();
     // Programs with nothing recorded and no agent in the last week are folded, still counted and still found by search.
     const idle=x=>!x.fs.length && !(worked(x)!=null && Date.now()/1000-worked(x)<7*86400), idleCount=programInfo.filter(idle).length, folds=idleCount>5 && idleCount<programInfo.length;
     const programRows=BoardSort.sortRows(programInfo,programSort,{program:programName,lanes:x=>x.pl?x.pl.length:null,findings:x=>x.known || x.fs.length?x.fs.length:null,not_submitted:x=>x.known || x.fs.length?x.open:null,severity:x=>x.top==null || x.top==='' ? null : severityValue(x.top),worked},{tie:byName}).map(x=>{
@@ -1323,8 +1326,8 @@
     const reason=duplicateRiskReason(row);
     return `${duplicateRiskPick(row)}${reason ? `<span class="cell-note dup-reason">${esc(reason)}</span>` : ''}`;
   }
-  // Column sorts (modules/sort-stack.js): clicks combine columns, each can be flipped, a third click
-  // removes it. The Findings header buttons and the Sort menu both set state.sort; the menu picks one order.
+  // Column sorts (modules/sort-stack.js): clicks combine columns, each can be flipped, a third click on
+  // the last one removes it. The Findings header buttons and the Sort menu both set state.sort; the menu picks one order.
   // Focus is what to work on first (filter-bar.js compareFocus, then newest).
   const newestFirst = (a,b) => (ledgerTime(b.first_seen) ?? 0)-(ledgerTime(a.first_seen) ?? 0);
   const severityValue = value => sevKey(value)==='unknown' ? null : sevRank(value);
@@ -1602,7 +1605,7 @@
     const newest=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && !(hideNa && r.na===true)).sort((a,b)=>(typeof b.modified==='number'?b.modified:-1)-(typeof a.modified==='number'?a.modified:-1) || String(a.path??a.id).localeCompare(String(b.path??b.id)));
     // Sorted by the mapped finding's values; reports without a finding come last. Ties stay newest first.
     const byFid=new Map((list(currentLane()?.findings)||[]).map(f=>[String(f.id ?? f.fid),f])), findingOf=r=>r.finding_fid!=null ? byFid.get(String(r.finding_fid)) : undefined;
-    const reportSort=state.reportSort.length ? state.reportSort : [{key:'modified',dir:'desc'}];
+    const reportSort=reportSteps();
     return BoardSort.sortRows(newest,reportSort,{modified:r=>typeof r.modified==='number'?r.modified:null,title:r=>String(r.title || r.name || r.id).toLowerCase(),severity:r=>findingOf(r) ? severityValue(findingOf(r).severity) : null,submission:r=>findingOf(r) && FB ? FB.SUBMISSIONS.findIndex(([k])=>k===FB.keys.submission(findingOf(r))) : null},
       {ranks:{duplicate_risk:(r,dir)=>dupSortRank(findingOf(r),dir)},tie:(a,b)=>REPORT_SORT[reportSort[0].key].solo || !findingOf(a) || !findingOf(b) ? 0 : sevRank(findingOf(a).severity)-sevRank(findingOf(b).severity) || dupRank(findingOf(a))-dupRank(findingOf(b))});
   }
@@ -1616,7 +1619,7 @@
     // Hard path (same module): tagged, never hidden; typing "hard path" in the filter finds them.
     const naModule=window.BoardReportNa, hardModule=window.BoardReportHardPath, hideNa=state.reportHideNa!==false;
     const naCount=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && r.na===true).length;
-    const items=browsedReports(all), reportSort=state.reportSort.length ? state.reportSort : [{key:'modified',dir:'desc'}];
+    const items=browsedReports(all), reportSort=reportSteps();
     const open=readStore('bounty-board-report-list-open',true)!==false;
     // Rows show the mapped finding's submission state, severity and duplicate risk instead of
     // the report kind (see report-finding.js / report_packets.map_finding).
@@ -2486,8 +2489,8 @@
     else if(target.hasAttribute('data-sort')){
       setSort(BoardSort.click(state.sort,target.dataset.sort,FINDING_SORT));
     }
-    else if(target.hasAttribute('data-program-sort')){state.programSort=BoardSort.click(state.programSort,target.dataset.programSort,PROGRAM_SORT);writeStore('bounty-board-program-sort',BoardSort.save(state.programSort));const key=target.dataset.programSort;target.closest('.program-table').outerHTML=programTable(dashboardPrograms());applyProgramSearch();app.querySelector(`[data-program-sort="${key}"]`)?.focus({preventScroll:true});}
-    else if(target.hasAttribute('data-report-sort')){state.reportSort=BoardSort.click(state.reportSort,target.dataset.reportSort,REPORT_SORT);writeStore('bounty-board-report-list-sort',BoardSort.save(state.reportSort));const key=target.dataset.reportSort;target.closest('[data-report-browser]').outerHTML=reportBrowser(listedReports(rows('reports')));applyReportFilter();app.querySelector(`[data-report-sort="${key}"]`)?.focus({preventScroll:true});}
+    else if(target.hasAttribute('data-program-sort')){state.programSort=BoardSort.click(programSteps(),target.dataset.programSort,PROGRAM_SORT);writeStore('bounty-board-program-sort',BoardSort.save(state.programSort));const key=target.dataset.programSort;target.closest('.program-table').outerHTML=programTable(dashboardPrograms());applyProgramSearch();app.querySelector(`[data-program-sort="${key}"]`)?.focus({preventScroll:true});}
+    else if(target.hasAttribute('data-report-sort')){state.reportSort=BoardSort.click(reportSteps(),target.dataset.reportSort,REPORT_SORT);writeStore('bounty-board-report-list-sort',BoardSort.save(state.reportSort));const key=target.dataset.reportSort;target.closest('[data-report-browser]').outerHTML=reportBrowser(listedReports(rows('reports')));applyReportFilter();app.querySelector(`[data-report-sort="${key}"]`)?.focus({preventScroll:true});}
     else if(target.classList.contains('filter-trigger')){if(popover?.trigger===target)closePopover(true);else openFilter(target);}
     else if(target.hasAttribute('data-remove-filter')){const key=target.dataset.removeFilter;state.filters[key]=(state.filters[key]||[]).filter(v=>v!==target.dataset.value);render();(app.querySelector('[data-remove-filter]') || app.querySelector('#finding-search'))?.focus();}
     else if(target.hasAttribute('data-clear-filters')){state.filters=emptyFilters();render();app.querySelector('#finding-search')?.focus();}

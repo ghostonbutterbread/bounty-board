@@ -1,7 +1,8 @@
 // Column sorting (static/modules/sort-stack.js) in real Chromium against
 // tests/recent_actions_fixture.py: clicking headers combines columns in Recent, the
 // Findings table, the dashboard's Programs table and a lane's report list; links,
-// reload and the narrow layout keep it. Synthetic only.
+// reload, a second tab and the narrow layout keep it, and rows follow it while agents
+// edit the ledgers. Synthetic only.
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -29,6 +30,8 @@ async function withBoard(mode,run,{viewport={width:1360,height:900},theme}={}){
     const context=await browser.newContext({viewport});
     await context.grantPermissions(['clipboard-read','clipboard-write'],{origin:`http://127.0.0.1:${port}`});
     await context.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1' ? route.continue() : route.abort());
+    // poll(page) runs the lists' 30 s refresh now.
+    await context.addInitScript(()=>{const real=window.setInterval;window.__polls=[];window.setInterval=(fn,ms,...rest)=>{if(ms===30000)window.__polls.push(fn);return real(fn,ms,...rest);};});
     if(theme)await context.addInitScript(t=>{try{localStorage.setItem('bounty-board-theme',t);}catch{}},theme);
     const page=await context.newPage();page.setDefaultTimeout(10000);
     const errors=[];page.on('pageerror',e=>errors.push(String(e)));
@@ -49,6 +52,8 @@ async function withBoard(mode,run,{viewport={width:1360,height:900},theme}={}){
 const fids=page=>page.locator('.recent-table [data-recent-row]').evaluateAll(rs=>rs.map(r=>r.querySelector('a.id-link')?.textContent ?? '-').join(' '));
 const shows=(page,read,want,label)=>until(async()=>{const got=await read(page);if(got!==want)throw new Error(`got ${got}`);return true;},label);
 const head=(page,key)=>page.locator(`thead [data-recent-sort="${key}"]`);
+const poll=page=>page.evaluate(()=>{if(!window.__polls.length)throw Error('no 30 s refresh was set');window.__polls.forEach(run=>run());});
+const saved=async(url,key)=>JSON.parse((await (await fetch(`${url}api/user-preferences`)).json()).preferences[key] ?? 'null');
 
 test('Recent: headers combine, flip and leave; the link, reload and Reset sort',{timeout:120000},()=>withBoard('writer',async({page,url})=>{
   await page.goto(`${url}#/recent?within=all&order=newest`);await page.locator('[data-recent-row]').first().waitFor();
@@ -66,9 +71,17 @@ test('Recent: headers combine, flip and leave; the link, reload and Reset sort',
   await shows(page,fids,'F004 F003 L011 F006 F001 L010 F002 - -','reload keeps both columns');
   assert.equal(await page.locator('#recent-order').inputValue(),'','no preset matches');
   await head(page,'severity').click();
-  await until(()=>/order=-duplicate_risk$/.test(page.url()),'a third click removes the column');
+  await shows(page,fids,'F002 F001 L010 F006 F003 L011 F004 - -','a third click on an earlier column flips it back');
+  assert.match(page.url(),/order=severity&order=-duplicate_risk$/);
+  assert.deepEqual(await page.locator('thead .sort-rank').allTextContents(),['1','2'],'the numbers stay');
+  await head(page,'duplicate_risk').click();
+  await until(()=>/within=all&order=severity$/.test(page.url()),'a third click removes the last column');
+  await head(page,'modified').click();await head(page,'modified').click();
+  await until(()=>/within=all&order=severity&order=oldest$/.test(page.url()),'a date joins as the last column');
+  await shows(page,fids,'F002 L010 F001 F006 L011 F003 F004 - -','high first, the oldest of each first');
+  assert.match(await page.locator('[data-recent-status]').innerText(),/Sorted by severity \(high first\), then modified \(oldest first\)\./);
   await head(page,'title').click();
-  await until(()=>/order=title$/.test(page.url()),'a title sorts alone');
+  await until(()=>/within=all&order=severity&order=title$/.test(page.url()),'a title takes the place of the date');
   await page.locator('[data-recent-sort-reset]').click();
   await until(()=>/order=newest$/.test(page.url()),'reset');
   assert.equal(await page.locator('[data-recent-sort-reset]').count(),0);
@@ -82,7 +95,7 @@ test('Recent: headers combine, flip and leave; the link, reload and Reset sort',
 }));
 
 test('Recent: a wrong order in a link is newest first; narrow lists get the sort bar; Show only filters',{timeout:120000},()=>withBoard('writer',async({page,url})=>{
-  await page.goto(`${url}#/recent?within=all&order=severity&order=newest`);await page.locator('[data-recent-row]').first().waitFor();
+  await page.goto(`${url}#/recent?within=all&order=newest&order=severity`);await page.locator('[data-recent-row]').first().waitFor();
   await until(()=>/within=all&order=newest$/.test(page.url()),'normalized');
   assert.equal(await page.locator('.recent-sort-bar').isVisible(),false);
   await page.locator('[data-recent-row]').filter({hasText:'Open redirect on logout'}).locator('.recent-link').click({button:'right'});
@@ -96,6 +109,65 @@ test('Recent: a wrong order in a link is newest first; narrow lists get the sort
   await shows(page,fids,'L011 F003','sorted from the bar');
   assert.equal(await bar.locator('[data-recent-sort="program"]').evaluate(el=>el===document.activeElement),true,'focus stays in the bar');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'no sideways scroll');
+}));
+
+test('Recent: the link and the server accept the same orders',{timeout:90000},()=>withBoard('readonly',async({page,url})=>{
+  for(const {order,ok} of require('./facet-cases.json').orders){
+    const query=order.map(o=>`order=${encodeURIComponent(o)}`).join('&');
+    assert.equal((await fetch(`${url}api/recent-reports?${query}`)).status,ok?200:400,`server: ${query}`);
+    await page.goto(`${url}#/settings`);await page.goto(`${url}#/recent?within=all&${query}`);await page.locator('[data-recent-row]').first().waitFor();
+    await until(()=>page.url().endsWith(`#/recent?within=all&${ok?query:'order=newest'}`),`link: ${query}`);
+  }
+}));
+
+test('Recent with filters: rows an agent edits keep to the order and the filter',{timeout:120000},()=>withBoard('writer',async({page,url,touch})=>{
+  await page.goto(`${url}#/recent?within=all&sev=critical&sev=high&order=severity&order=duplicate_risk`);await page.locator('[data-recent-row]').first().waitFor();
+  await shows(page,fids,'F002 L010 F001','critical, then high by lowest duplicate risk');
+  const agent=async(patch,matches)=>{touch('orchard','F003',patch);
+    await until(async()=>(await (await fetch(`${url}api/recent-reports?limit=50&severity=critical&severity=high`)).json()).items.some(i=>i.finding?.fid==='F003')===matches,'the index saw the edit',20000);await poll(page);};
+  await agent({severity:'HIGH'},true);
+  await shows(page,fids,'F002 L010 F003 F001','a row that now matches takes its place');
+  const row=page.locator('[data-recent-row]').filter({hasText:'Open redirect on logout'});
+  assert.match(await row.locator('.recent-sev').innerText(),/high/i,'it shows the value it was sorted by');
+  assert.equal(await page.locator('[data-recent-row].is-stale').count(),0,'and is not marked as no longer matching');
+  await agent({severity:'INFO'},false);
+  await shows(page,fids,'F002 L010 F001','it leaves again instead of staying at its old place');
+  // An edit made here still keeps its row in place until the filter changes.
+  await page.locator('[data-recent-row]').filter({hasText:'Account takeover'}).locator('[data-recent-pick="sev"]').click();
+  await page.getByRole('menuitemradio',{name:/^Low/}).first().click();
+  await page.locator('[data-recent-row].is-stale').filter({hasText:'Account takeover'}).waitFor();await poll(page);
+  await until(async()=>!/updating/.test(await page.locator('[data-recent-status]').innerText()),'refreshed');
+  assert.equal(await fids(page),'F002 L010 F001');
+  await head(page,'class').click();
+  await shows(page,fids,'F002 F001','a new sort drops it');
+}));
+
+test('two tabs: the newest sort is remembered, with nothing to resolve',{timeout:90000},()=>withBoard('readonly',async({page,context,url})=>{
+  const open=async()=>{const tab=await context.newPage();await tab.goto(`${url}#/recent?within=all&order=newest`);await tab.locator('[data-recent-row]').first().waitFor();return tab;};
+  const a=await open(), b=await open();
+  const order=async want=>until(async()=>{const got=JSON.stringify(await saved(url,'list.recent.order'));if(got!==want)throw new Error(`saved ${got}`);return true;},`saved ${want}`);
+  await head(b,'program').click();await order('"program"');
+  await head(a,'severity').click();await head(a,'duplicate_risk').click();await order('["severity","duplicate_risk"]');
+  await head(b,'class').click();await order('["program","class"]');
+  for(const tab of [a,b])assert.equal(await tab.locator('#preferences-save-error').count(),0);
+  await page.close();const visit=await context.newPage();await visit.goto(`${url}#/recent`);await visit.locator('[data-recent-row]').first().waitFor();
+  await until(()=>/order=program&order=class$/.test(visit.url()),'a new visit gets the newest choice');
+}));
+
+test('every column of Programs, Findings and a lane is remembered, and a click acts on the order shown',{timeout:120000},()=>withBoard('readonly',async({page,url})=>{
+  for(const [route,attr,key] of [['#/dashboard','data-program-sort','bounty-board-program-sort'],['#/programs/web_bounty%2Forchard/web/findings','data-sort','bounty-board-finding-sort'],['#/programs/web_bounty%2Forchard/web/reports','data-report-sort','bounty-board-report-list-sort']]){
+    await page.goto(url+route);const button=name=>page.locator(`[${attr}="${name}"]`);await page.locator(`[${attr}]`).first().waitFor();
+    const names=await page.locator(`[${attr}]`).evaluateAll((els,a)=>els.map(el=>el.getAttribute(a)),attr);assert.ok(names.length>=5,route);
+    if(attr!=='data-sort'){ // these two mark their own order in the header before anything is chosen
+      const shown=await page.locator(`[${attr}].is-sorted`).getAttribute(attr), icon=()=>button(shown).locator('i').getAttribute('class'), before=await icon();
+      await button(shown).click();assert.notEqual(await icon(),before,`${route}: the first click on ${shown} flips it`);
+    }
+    for(const name of names){
+      await button(name).click();
+      const local=await page.evaluate(k=>localStorage.getItem(k),key);
+      await until(async()=>JSON.stringify(await saved(url,key))===local,`${key} saved after ${name}`,5000);
+    }
+  }
 }));
 
 test('Findings, Programs, lane reports and the dashboard panel sort the same way',{timeout:150000},()=>withBoard('writer',async({page,url})=>{

@@ -46,6 +46,16 @@ class SharedCases(unittest.TestCase):
                     x, y = (finding_facets.focus_rank(c['finding'], hard_path=c.get('hard_path', False)) for c in (a, b))
                     self.assertEqual((x < y, x == y), (a['rank'] < b['rank'], a['rank'] == b['rank']))
 
+    def test_orders(self):
+        self.assertGreaterEqual(len(SHARED['orders']), 20)
+        for case in SHARED['orders']:
+            with self.subTest(order=case['order']):
+                if case['ok']:
+                    self.assertEqual(finding_facets.parse_order(case['order']), case['order'])
+                else:
+                    with self.assertRaises(ValueError):
+                        finding_facets.parse_order(case['order'])
+
     def test_class_info_labels(self):
         info = finding_facets.class_info({'class_name': 'Cross-Site Scripting (stored)'})
         self.assertEqual(info, {'raw': 'Cross-Site Scripting (stored)', 'category': 'xss', 'subclass': 'stored',
