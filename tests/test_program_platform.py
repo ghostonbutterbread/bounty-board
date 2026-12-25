@@ -17,9 +17,9 @@ class LookupTests(unittest.TestCase):
         (self.root / 'scopes').mkdir(parents=True)
         self.links = 0
 
-        def link(directory):
+        def link(root, directory):
             self.links += 1
-            return app.engagement_link(directory)
+            return app.engagement_link(root, directory)
         self.platforms = ProgramPlatforms(link)
 
     def program(self, name, family='web_bounty'):
@@ -50,6 +50,8 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(self.lookup('acme'), ('not_recorded', False))
         self.write(own / 'testing-policy.md', 'Program: https://hackerone.com/acme\n')
         self.assertEqual(self.lookup('acme'), ('hackerone', False), 'the program page link')
+        self.write(self.root / 'scopes/acme/testing-policy.md', 'Program: https://bugcrowd.com/engagements/acme\n')
+        self.assertEqual(self.lookup('acme'), ('bugcrowd', False), 'the shared policy text comes first, and a new one is noticed')
         self.write(own / 'scope-pull.json', {'platform': 'intigriti'})
         self.assertEqual(self.lookup('acme'), ('intigriti', False), "the program's own scope folder")
         self.write(self.root / 'scopes/acme/rules-of-engagement.json', {'platform': 'yeswehack'})

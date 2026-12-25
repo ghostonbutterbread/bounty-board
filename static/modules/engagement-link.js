@@ -4,7 +4,8 @@
  * bounty platform (Bugcrowd engagement, HackerOne program, ...) in a new tab.
  * The link is the one set here (synced preference bounty-board-engagement-links,
  * {program id: https URL}), else the one the server found in the program's
- * scope/scope-pull.json or scope/testing-policy.md (program.engagement). Without
+ * scope-pull.json or testing-policy.md, in the shared scopes/<program>/ folder or
+ * the program's own scope/ (program.engagement). Without
  * either the button reads "Set engagement link". The pencil edits or clears it.
  */
 (() => {

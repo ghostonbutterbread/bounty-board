@@ -15,14 +15,14 @@ import user_preferences  # noqa: E402
 class EngagementLinkTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix='engagement-'))
-        self.scope = self.dir / 'prog' / 'scope'
+        self.scope = self.dir / 'web_bounty' / 'prog' / 'scope'
         self.scope.mkdir(parents=True)
 
     def tearDown(self):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def link(self):
-        return app.engagement_link(self.dir / 'prog')
+        return app.engagement_link(self.dir, self.dir / 'web_bounty' / 'prog')
 
     def test_scope_pull_source_url_names_the_platform_handle(self):
         (self.scope / 'scope-pull.json').write_text(json.dumps({'platform': 'hackerone', 'program': 'folder-name',
@@ -60,6 +60,35 @@ class EngagementLinkTests(unittest.TestCase):
         target.write_text('https://hackerone.com/outside')
         os.symlink(target, self.scope / 'testing-policy.md')
         self.assertIsNone(self.link(), 'a symlinked scope file is not followed')
+
+    def test_shared_scope_folder_comes_first(self):
+        shared = self.dir / 'scopes' / 'prog'
+        shared.mkdir(parents=True)
+        (shared / 'testing-policy.md').write_text('https://hackerone.com/from_shared_policy')
+        self.assertEqual(self.link(), {'url': 'https://hackerone.com/from_shared_policy', 'source': 'testing-policy.md'})
+        (self.scope / 'scope-pull.json').write_text(json.dumps({'source_url': 'https://hackerone.com/own_pull'}))
+        self.assertEqual(self.link()['url'], 'https://hackerone.com/own_pull', 'a pull beats a policy text')
+        (shared / 'scope-pull.json').write_text('{not json')
+        self.assertEqual(self.link()['url'], 'https://hackerone.com/own_pull', 'a broken shared pull does not hide the other')
+        (shared / 'scope-pull.json').write_text(json.dumps({'source_url': 'https://bugcrowd.com/engagements/shared'}))
+        self.assertEqual(self.link(), {'url': 'https://bugcrowd.com/engagements/shared', 'source': 'scope-pull.json'})
+
+    def test_a_scope_link_out_of_the_shared_folder_is_not_followed(self):
+        outside = self.dir / 'outside'
+        outside.mkdir()
+        (outside / 'scope-pull.json').write_text(json.dumps({'source_url': 'https://hackerone.com/outside'}))
+        (self.dir / 'scopes').mkdir()
+        os.symlink(outside, self.dir / 'scopes' / 'prog')
+        self.assertIsNone(self.link())
+
+    def test_discover_reads_the_shared_scope_folder(self):
+        root = self.dir / 'root'
+        lane = root / 'web_bounty' / 'acme' / 'web' / 'ledgers'
+        lane.mkdir(parents=True)
+        (lane / 'ledger.json').write_text('{"findings": []}')
+        (root / 'scopes' / 'acme').mkdir(parents=True)
+        (root / 'scopes' / 'acme' / 'scope-pull.json').write_text(json.dumps({'source_url': 'https://hackerone.com/acme/policy_scopes'}))
+        self.assertEqual(app.discover(root)['programs'][0]['engagement'], {'url': 'https://hackerone.com/acme', 'source': 'scope-pull.json'})
 
     def test_discover_carries_it(self):
         lane = self.dir / 'root' / 'web_bounty' / 'acme' / 'web' / 'ledgers'

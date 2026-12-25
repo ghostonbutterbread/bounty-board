@@ -60,6 +60,9 @@ test('Engagement button: found links open the platform page; set, override and c
     // Found in testing-policy.md: the first program page, skipping report links.
     await open(page, url, 'initech');
     assert.equal(await page.locator('a[data-engagement]').getAttribute('href'), 'https://hackerone.com/initech_vdp');
+    // Found in the shared scopes/ folder, where the scope puller writes.
+    await open(page, url, 'hooli');
+    assert.equal(await page.locator('a[data-engagement]').getAttribute('href'), 'https://hackerone.com/hooli_bbp');
     // Nothing found: set it once.
     await open(page, url, 'globex');
     assert.equal(await page.locator('a[data-engagement]').count(), 0);

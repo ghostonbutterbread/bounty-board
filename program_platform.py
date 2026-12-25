@@ -33,7 +33,7 @@ class ProgramPlatforms:
     """lookup(root, family, program) -> (key, failed). Files are re-read only when their stat changes."""
 
     def __init__(self, engagement_link):
-        self._engagement_link = engagement_link  # program directory -> {url, source} or None
+        self._engagement_link = engagement_link  # (root, program directory) -> {url, source} or None
         self._cache = {}
 
     def lookup(self, root, family, program):
@@ -43,14 +43,15 @@ class ProgramPlatforms:
         if own.is_dir() and not own.is_symlink():
             bases.append((own, own.resolve()))
         paths = [(base / name, inside) for base, inside in bases for name in FILES]
-        signature = (*((str(path), stat_sig(path)) for path, _ in paths), stat_sig(own / 'testing-policy.md'))
+        policies = [base / 'testing-policy.md' for base in (shared, own) if base is not None]  # read by engagement_link
+        signature = tuple((str(path), stat_sig(path)) for path in (*(path for path, _ in paths), *policies))
         key = (str(root), family, program)
         cached = self._cache.get(key)
         if cached is None or cached[0] != signature:
-            cached = self._cache[key] = (signature, self._read(paths, root / family / program))
+            cached = self._cache[key] = (signature, self._read(paths, root, root / family / program))
         return cached[1]
 
-    def _read(self, paths, directory):
+    def _read(self, paths, root, directory):
         failed = False
         for path, inside in paths:
             data, state = read_json(path, MAX_BYTES, inside)
@@ -60,6 +61,6 @@ class ProgramPlatforms:
             key = platform_key(data.get('platform'))
             if key != PLATFORM_NOT_RECORDED:
                 return key, False
-        link = self._engagement_link(directory)
+        link = self._engagement_link(root, directory)
         key = HOSTS.get(urlsplit(link['url']).hostname, PLATFORM_NOT_RECORDED) if link else PLATFORM_NOT_RECORDED
         return key, failed and key == PLATFORM_NOT_RECORDED

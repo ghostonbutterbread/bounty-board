@@ -497,13 +497,14 @@ def discover(root, report_autosave=False, *, include_reports=True, inventory_onl
                                   'warnings': warnings, **({'unscanned': True} if inventory_only else {})})
             if found:
                 programs.append({'id': family + '/' + program.name, 'name': program.name,
-                                 'family': family, 'lanes': found, 'engagement': engagement_link(program)})
+                                 'family': family, 'lanes': found, 'engagement': engagement_link(root, program)})
     return {'programs': programs, 'warnings': global_warnings}
 
 
 # The program's page on its bounty platform ("engagement"), for the workspace's Engagement button.
-# From scope/scope-pull.json (platform + program handle, or its source_url) or the first platform link
-# in scope/testing-policy.md. A link Ryu sets in the Board (preference) overrides it in the page.
+# From scope-pull.json (platform + program handle, or its source_url), else the first platform link in
+# testing-policy.md. Both are looked for in <root>/scopes/<program>/, where BBH's scope puller writes, then
+# in the program's own scope/ folder. A link Ryu sets in the Board (preference) overrides it in the page.
 ENGAGEMENT_MAX_READ = 512 * 1024
 PLATFORM_LINK = re.compile(r'https://(?:www\.)?(bugcrowd\.com|hackerone\.com|app\.intigriti\.com|yeswehack\.com)'
                            r'(/[A-Za-z0-9_.~%/-]*)?')
@@ -553,13 +554,15 @@ def _read_scope_file(scope_dir, name):
         os.close(fd)
 
 
-def engagement_link(program_dir):
+def engagement_link(root, program_dir):
     """{url, source} for the program's platform page, or None."""
-    scope_dir = Path(program_dir) / 'scope'
-    raw = _read_scope_file(scope_dir, 'scope-pull.json')
-    if raw:
+    from scope_check import resolve_scope_dir
+    shared, _ = resolve_scope_dir(root, Path(program_dir).name)
+    scope_dirs = [*([shared] if shared is not None else []), Path(program_dir) / 'scope']
+    for scope_dir in scope_dirs:
+        raw = _read_scope_file(scope_dir, 'scope-pull.json')
         try:
-            pull = json.loads(raw)
+            pull = json.loads(raw) if raw else None
         except ValueError:
             pull = None
         if isinstance(pull, dict):
@@ -574,8 +577,8 @@ def engagement_link(program_dir):
                     return {'url': f'https://hackerone.com/{handle}', 'source': 'scope-pull.json'}
                 if platform == 'bugcrowd':
                     return {'url': f'https://bugcrowd.com/engagements/{handle}', 'source': 'scope-pull.json'}
-    text = _read_scope_file(scope_dir, 'testing-policy.md')
-    if text:
+    for scope_dir in scope_dirs:
+        text = _read_scope_file(scope_dir, 'testing-policy.md') or ''
         for found in re.finditer(r'https://[^\s<>()\[\]"\'`]+', text):
             page = _platform_page(found.group(0))
             if page:
