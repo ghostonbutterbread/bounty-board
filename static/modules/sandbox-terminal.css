@@ -82,6 +82,15 @@
 .term-body{flex:1;min-height:0;position:relative;margin:0 var(--space-4) var(--space-3);border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2);overflow:hidden}
 .term-screen{position:absolute;inset:6px}
 .term-screen[hidden]{display:none}
+/* Drawn at another device's size (terminal-size.js): the font shrinks, and what still does not fit scrolls. */
+.term-shared{overflow:auto}
+.term-shared .xterm{width:max-content;min-width:100%;padding-right:14px}
+.term-shared-hint{display:block;height:20px;max-width:100%;margin:4px 0 0;padding:0 6px;border:0;border-radius:var(--radius);background:none;color:var(--text-3);font-size:var(--text-xs);line-height:20px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.term-shared-hint:hover{color:var(--text)}
+.term-shared-hint:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.term-body > .term-shared{top:26px}
+.term-body > .term-shared-hint{position:absolute;top:3px;left:4px;margin:0;z-index:1}
+.term-screen[hidden] + .term-shared-hint{display:none}
 .term-signin{padding:var(--space-4);display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-3);font-size:var(--text-md)}
 .term-signin[hidden]{display:none}
 .term-signin p{margin:0;color:var(--text-2)}

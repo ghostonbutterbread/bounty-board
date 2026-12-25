@@ -22,18 +22,19 @@ async function withFixture(script,mode,fn){
     const info=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exited ${code}`)));let buf='';child.stdout.on('data',d=>{buf+=d;if(buf.includes('\n'))resolve(JSON.parse(buf.split('\n')[0]));});});
     browser=await chromium.launch({headless:true,executablePath:process.env.CHROME_BIN,args:['--no-sandbox','--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
     // Every device is its own context: nothing is shared through the browser.
-    const device=async(viewport,options={})=>{
+    const device=async(viewport,{older=false,...options}={})=>{
       const context=await browser.newContext({viewport,...options});
       await context.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
       const page=await context.newPage();
       page.errors=[];page.on('pageerror',e=>page.errors.push(String(e)));
-      await page.addInitScript(()=>{
+      // older: a terminal service from before the size messages (they never reach the page).
+      await page.addInitScript(older=>{
         const Real=window.WebSocket;window.__sent=[];window.__sockets=[];
         window.WebSocket=class extends Real{
-          constructor(...a){super(...a);window.__sockets.push(this);}
+          constructor(...a){super(...a);window.__sockets.push(this);if(older)this.addEventListener('message',e=>{if(typeof e.data==='string'&&JSON.parse(e.data).type==='size')e.stopImmediatePropagation();});}
           send(d){try{window.__sent.push(JSON.parse(d));}catch{}return super.send(d);}
         };
-      });
+      },older);
       return page;
     };
     await fn({...info,base:`http://127.0.0.1:${info.port}`,device,dir});
@@ -61,11 +62,23 @@ const until=async(fn,label,ms=10000)=>{
   while(Date.now()<end){last=await fn();if(last)return last;await new Promise(r=>setTimeout(r,60));}
   throw new Error(`never: ${label} (last ${JSON.stringify(last)})`);
 };
+const shots=process.env.TERMINAL_SCREENSHOT_DIR;
+async function shot(page,name){
+  if(!shots)return;
+  fs.mkdirSync(shots,{recursive:true});
+  for(const t of ['light','dark']){await page.evaluate(v=>{document.documentElement.dataset.theme=v;},t);await page.waitForTimeout(250);await page.screenshot({path:path.join(shots,`terminal-shared-${name}-${t}.png`)});}
+  await page.evaluate(()=>{document.documentElement.dataset.theme='light';});
+}
 const settle=ms=>new Promise(r=>setTimeout(r,ms));
-// The size this page's window has room for, whatever it shows now.
-const room=page=>page.evaluate(()=>window.__room?.()??(()=>{const t=window.BoardTerminal.term;return `${t.cols}x${t.rows}`;})());
-const lines=page=>page.evaluate(()=>{const b=window.BoardTerminal.term.buffer.active;const out=[];for(let i=0;i<window.BoardTerminal.term.rows;i++)out.push(b.getLine(b.viewportY+i)?.translateToString(true)??'');return out;});
-const resizes=page=>page.evaluate(()=>window.__sent.filter(m=>m.t==='resize').length);
+const room=page=>page.evaluate(()=>{const t=window.BoardTerminal.term;return `${t.cols}x${t.rows}`;});
+const lines=page=>page.evaluate(()=>{const t=window.BoardTerminal.term,b=t.buffer.active;return Array.from({length:t.rows},(_,i)=>b.getLine(b.viewportY+i)?.translateToString(true)??'');});
+const HINT='Sized for your other device. Click to use this one.';
+// How this page shows the terminal: its grid, its font, and whether the whole grid is inside its box.
+const view=page=>page.evaluate(()=>{
+  const t=window.BoardTerminal.term,box=document.querySelector('[data-term-screen]'),s=box.querySelector('.xterm-screen').getBoundingClientRect(),b=box.getBoundingClientRect(),scaled=box.classList.contains('term-shared');
+  return {size:`${t.cols}x${t.rows}`,font:t.options.fontSize,scaled,hint:[...document.querySelectorAll('.term-shared-hint')].filter(h=>h.offsetParent).map(h=>h.textContent).join(),
+    inside:s.left>=b.left-1&&s.top>=b.top-1&&s.right<=b.right+1&&s.bottom<=b.bottom+1,scrollsX:scaled&&box.scrollWidth>box.clientWidth+1,scrollsY:scaled&&box.scrollHeight>box.clientHeight+1};
+});
 // What the shared program was told: its sizes and its input, in order.
 function probeLog(file){
   const read=()=>fs.existsSync(file)?fs.readFileSync(file,'utf8').split('\n').filter(Boolean).map(l=>JSON.parse(l)):[];
@@ -87,16 +100,16 @@ async function clickTerminal(page){const b=await screenBox(page);await page.mous
 const goIdle=page=>page.evaluate(()=>{const now=Date.now;Date.now=()=>now()+60000;});
 const reconnect=page=>page.evaluate(()=>window.__sockets.at(-1).close());
 
-test('two devices: the size follows the one in use; an idle one never takes it',{timeout:240000},async()=>{
+for(const older of [false,true])test(`two devices: the size follows the one in use; an idle one never takes it${older?' (older service)':''}`,{timeout:240000},async()=>{
   await withFixture('terminal_browser_fixture.py','tailnet',async({device,base,lane})=>{
-    const big=await device(BIG);
+    const big=await device(BIG,{older});
     await openShell(big,base);
     const log=await runProbe(big,lane);
     const bigSize=await room(big);
     await until(()=>log.size()===bigSize,`alone, it has its own size ${bigSize}`);
 
     // Opening it on the second device with a click is using that device.
-    const small=await device(SMALL);
+    const small=await device(SMALL,{older});
     await openShell(small,base);
     const smallSize=await room(small);
     assert.notEqual(smallSize,bigSize);
@@ -122,8 +135,7 @@ test('two devices: the size follows the one in use; an idle one never takes it',
 
     // A click in the small one's terminal is use: its own size, once.
     await clickTerminal(small);
-    const now=await until(async()=>{const r=await room(small);return log.size()===r&&r;},'a click on the small device');
-    assert.notEqual(now,bigSize);
+    await until(async()=>{const r=await room(small);return r!==bigSize&&log.size()===r;},'a click on the small device');
     // The window of the device in use still resizes the terminal.
     await small.setViewportSize(SMALL);
     await until(()=>log.size()===smallSize,'resizing the window in use');
@@ -159,9 +171,9 @@ test('one device: open, window, dock and a tab shown again all fit, as before',{
   });
 });
 
-test('loading a page is not use, reloading it is; the last device left gets its size without a click',{timeout:240000},async()=>{
+for(const older of [false,true])test(`loading a page is not use, reloading it is; the last device left gets its size without a click${older?' (older service)':''}`,{timeout:240000},async()=>{
   await withFixture('terminal_browser_fixture.py','tailnet',async({device,base,lane})=>{
-    const big=await device(BIG),small=await device(SMALL);
+    const big=await device(BIG,{older}),small=await device(SMALL,{older});
     // The small device has the drawer open for this report already.
     await openShell(small,base);
     const smallSize=await room(small),url=small.url();
@@ -192,6 +204,7 @@ test('loading a page is not use, reloading it is; the last device left gets its 
 
     await big.close();
     await until(()=>log.size()===smallSize,'the last device left gets its own size',9000);
+    assert.equal(await room(small),smallSize);
     assert.deepEqual(small.errors,[]);
   });
 });
@@ -292,5 +305,117 @@ test('a connected Herdr agent and a provider login follow the same rule; a tap o
     await settle(500);
     assert.equal((await sent(desktop)).length,quiet,'an idle login terminal says nothing');
     for(const page of [desktop,phone])await page.evaluate(()=>window.__login.dispose());
+  });
+});
+
+test('an idle device shows the whole terminal at the other device\'s size, and its own size again once used',{timeout:240000},async()=>{
+  await withFixture('terminal_browser_fixture.py','tailnet',async({device,base,lane})=>{
+    const small=await device(SMALL),big=await device(BIG);
+    await openShell(small,base);
+    const smallSize=await room(small),url=small.url();
+    await small.goto('about:blank');
+    await openShell(big,base);
+    const log=await runProbe(big,lane,'mouse'),bigSize=await room(big);
+    await until(()=>log.size()===bigSize,'the big device is in use');
+    assert.deepEqual({...await view(big),inside:true},{size:bigSize,font:13,scaled:false,hint:'',inside:true,scrollsX:false,scrollsY:false});
+
+    // Loaded without a click: the program's screen, unbroken, in a smaller font, all of it in the box.
+    await small.goto(url);
+    await connected(small);
+    const idle=await until(async()=>{const v=await view(small);return v.scaled&&v;},'the idle view');
+    assert.equal(idle.size,bigSize);assert.equal(idle.hint,HINT);
+    assert.ok(idle.font<13&&idle.font>=6,`font ${idle.font}`);
+    assert.equal(idle.inside,true,JSON.stringify(idle));assert.equal(idle.scrollsX||idle.scrollsY,false);
+    await until(async()=>JSON.stringify(await lines(small))===JSON.stringify(await lines(big)),'both show the same screen');
+    assert.match((await lines(small)).at(-1),/end$/);
+    await shot(small,'idle');await shot(big,'in-use');
+
+    // Its window changes: only the drawing does.
+    const sizes=log.sizes().length;
+    await small.setViewportSize({width:1200,height:760});
+    await until(async()=>(await view(small)).font>idle.font,'a wider window, a larger font');
+    assert.equal((await view(small)).inside,true);
+    assert.equal(log.sizes().length,sizes);
+    // Another report tab keeps nothing behind, and the view comes back with the terminal.
+    await small.evaluate(()=>{window.BoardTerminal.registerTab({id:'other',label:'Other',connect:()=>({})});window.BoardTerminal.openTab('other');});
+    await until(async()=>(await view(small)).hint==='','the hint goes with its terminal');
+    await small.evaluate(()=>window.BoardTerminal.openTab('terminal'));
+    await until(async()=>(await view(small)).hint===HINT,'and comes back');
+    assert.equal(log.sizes().length,sizes,'opening a tab by script is not use');
+
+    await small.evaluate(()=>window.BoardTerminal.removeTab('other'));
+    // Selecting: the text under the pointer (Shift: the program has the mouse), and it stays selected.
+    await small.setViewportSize(SMALL);
+    await settle(300);
+    const pointAt=async(col,row)=>{const b=await screenBox(small),[c,r]=(await room(small)).split('x').map(Number);return [b.x+(col+.5)*b.width/c,b.y+(row+.5)*b.height/r];};
+    const cell=(await lines(small))[6].indexOf('cell07');
+    await small.keyboard.down('Shift');
+    await small.mouse.dblclick(...await pointAt(cell+3,6));
+    await small.keyboard.up('Shift');
+    await settle(500);
+    assert.equal(await small.evaluate(()=>window.BoardTerminal.term.getSelection()),'cell07');
+    assert.equal((await view(small)).scaled,true,'copying does not take the size');
+
+    // A click: it opens the link it was made on and arrives for its cell, then the size and the view change.
+    await small.evaluate(()=>{
+      const t=window.BoardTerminal.term;window.__links=[];
+      t.registerLinkProvider({provideLinks(y,done){const s=t.buffer.active.getLine(y-1).translateToString(true),m=/https:\S+/.exec(s);
+        done(m?[{range:{start:{x:m.index+1,y},end:{x:m.index+m[0].length,y}},text:m[0],activate:(_,text)=>window.__links.push(text)}]:undefined);}});
+    });
+    const at=log.read().length;
+    await small.mouse.move(...await pointAt(20,8));await small.mouse.move(...await pointAt(20,9));await settle(150);
+    await small.mouse.click(...await pointAt(20,9));
+    await until(()=>log.size()===smallSize,'the click took the size');
+    const events=log.read().slice(at);
+    assert.equal(events.filter(e=>e.in).map(e=>e.in).join(''),'\x1b[<0;21;10M\x1b[<0;21;10m');
+    assert.ok(events.findIndex(e=>e.size)>events.findLastIndex(e=>e.in));
+    assert.deepEqual(await small.evaluate(()=>window.__links),['https://127.0.0.1/r10']);
+    assert.deepEqual(await view(small),{size:smallSize,font:13,scaled:false,hint:'',inside:true,scrollsX:false,scrollsY:false});
+    await until(async()=>(await lines(small))[0].startsWith(`SIZE ${smallSize}`),'redrawn');
+
+    // The other one is idle now. The hint takes the size back.
+    await until(async()=>(await view(big)).size===smallSize,'the big device follows');
+    await shot(big,'idle-larger-screen');
+    assert.deepEqual({...await view(big),inside:true},{size:smallSize,font:13,scaled:true,hint:HINT,inside:true,scrollsX:false,scrollsY:false});
+    await big.getByRole('button',{name:HINT}).click();
+    await until(()=>log.size()===bigSize,'the hint is a button');
+    assert.equal(await big.evaluate(()=>document.activeElement===window.BoardTerminal.term.textarea),true);
+    await until(async()=>(await view(small)).scaled,'the small one is idle again');
+    assert.deepEqual([...big.errors,...small.errors],[]);
+  });
+});
+
+test('a phone beside a desktop: readable letters, and the box scrolls to the rest',{timeout:240000},async()=>{
+  await withFixture('terminal_browser_fixture.py','tailnet',async({device,base,lane})=>{
+    const phone=await device({width:390,height:800},{hasTouch:true,isMobile:true}),desktop=await device(BIG);
+    await openShell(phone,base);
+    const phoneSize=await room(phone),url=phone.url();
+    await phone.goto('about:blank');
+    await openShell(desktop,base);
+    const log=await runProbe(desktop,lane),size=await room(desktop);
+    await phone.goto(url);
+    await connected(phone);
+    const idle=await until(async()=>{const v=await view(phone);return v.scaled&&v;},'the idle view');
+    await shot(phone,'idle-phone');
+    assert.equal(idle.size,size);assert.equal(idle.font,10);assert.equal(idle.scrollsX,true);assert.equal(idle.hint,HINT);
+    // Every cell can be reached: the end of the last row, by scrolling the box.
+    const reach=()=>phone.evaluate(()=>{const b=document.querySelector('[data-term-screen]'),s=b.querySelector('.xterm-screen').getBoundingClientRect(),r=b.getBoundingClientRect();return {left:s.left>=r.left-1,right:s.right<=r.right+1,bottom:s.bottom<=r.bottom+1,at:[b.scrollLeft,b.scrollTop,b.scrollWidth,b.clientWidth,b.scrollHeight,b.clientHeight,s.width,r.width,getComputedStyle(b).overflowX]};});
+    assert.equal((await reach()).left,true,'starts at the left');
+    assert.equal((await reach()).bottom,true,'starts at the last row');
+    const box=await phone.locator('[data-term-screen]').boundingBox();
+    const cdp=await phone.context().newCDPSession(phone);
+    const touch=(type,...touchPoints)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+    for(let i=0;i<8&&!(await reach()).right;i++){
+      const y=Math.round(box.y+60),from=Math.round(box.x+box.width-20);
+      await touch('touchStart',{x:from,y});
+      for(let x=from-20;x>box.x+20;x-=20){await touch('touchMove',{x,y});await settle(16);}
+      await touch('touchEnd');await settle(100);
+    }
+    assert.equal((await reach()).right,true,`a finger scrolls to the last column: ${JSON.stringify(await reach())}`);
+    assert.equal(log.size(),size,'scrolling is not use');
+    await phone.touchscreen.tap(box.x+40,box.y+40);
+    await until(()=>log.size()===phoneSize,'a tap is');
+    assert.equal((await view(phone)).font,13);
+    assert.deepEqual([...phone.errors,...desktop.errors],[]);
   });
 });
