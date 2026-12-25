@@ -30,7 +30,7 @@ async function withFixture(mode,fn){
   } finally {
     if(browser)await browser.close();
     child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));
-    fs.rmSync(dir,{recursive:true,force:true});
+    fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});   // the fixture's programs may still be writing
   }
 }
 

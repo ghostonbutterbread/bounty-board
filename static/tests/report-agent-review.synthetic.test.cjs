@@ -23,7 +23,7 @@ async function withFixture(mode,fn){
   }finally{
     if(browser)await browser.close();
     child.kill('SIGTERM');await new Promise(r=>child.exitCode!==null||child.signalCode!==null?r():child.once('exit',r));
-    fs.rmSync(dir,{recursive:true,force:true});
+    fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});   // the fixture's programs may still be writing
   }
 }
 async function openReport(page,base,report,{wait=true}={}){
