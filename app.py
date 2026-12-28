@@ -917,6 +917,12 @@ class ReportHardPathState(ReportMarkState):
     NAME = 'report-hard-path.json'
 
 
+class ReportSubmitNextState(ReportMarkState):
+    """"Submit next": picked by hand to be submitted. The Submit next page lists the picked
+    reports that are not submitted yet, so the next one is ready when a report resolves."""
+    NAME = 'report-submit-next.json'
+
+
 def report_na_listings(entries):
     """(family, program, lane, paths) for lanes whose report walk completed."""
     return [(family, program, lane, {r['path'] for r in items}) for family, program, lane, items, warnings in entries
@@ -1825,7 +1831,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
             try:
                 params = parse_qs(url.query, keep_blank_values=True, strict_parsing=bool(url.query),
                                   encoding='utf-8', errors='strict', max_num_fields=200)
-                allowed = {'limit', 'offset', 'within', 'q', 'nav', 'hide_na', *repeatable}
+                allowed = {'limit', 'offset', 'within', 'q', 'nav', 'hide_na', 'submit_next', *repeatable}
                 if not set(params) <= allowed or any(len(v) != 1 for k, v in params.items() if k not in repeatable):
                     raise ValueError('invalid parameters')
                 for name, (values, most) in repeatable.items():
@@ -1852,7 +1858,8 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 order = finding_facets.parse_order(params.get('order', []))
                 nav = params.get('nav', ['0'])[0]
                 hide_na = params.get('hide_na', ['0'])[0]
-                if nav not in ('0', '1') or hide_na not in ('0', '1'):
+                only_next = params.get('submit_next', ['0'])[0]
+                if any(flag not in ('0', '1') for flag in (nav, hide_na, only_next)):
                     raise ValueError('invalid flag')
             except (ValueError, UnicodeError):
                 return self.reply(400, {'error': 'invalid_recent_reports', 'message': 'Invalid recent report parameters.'})
@@ -1861,6 +1868,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
             try:
                 na_keys, _ = report_mark_flags(self.server.report_na)
                 hard_keys, _ = report_mark_flags(self.server.report_hard_path)
+                next_keys, _ = report_mark_flags(self.server.report_submit_next)
                 return self.reply(200, search_index.recent(limit=limit, offset=offset, within=within, programs=programs,
                                                            lanes=params.get('lane', []), query=query, order=order,
                                                            include_navigation=nav == '1', na_keys=na_keys, hide_na=hide_na == '1',
@@ -1868,7 +1876,8 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                                                            submissions=params.get('submission', []),
                                                            duplicate_risks=params.get('duplicate_risk', []),
                                                            platforms=params.get('platform', []),
-                                                           hard_keys=hard_keys, hard_paths=params.get('hard_path', [])))
+                                                           hard_keys=hard_keys, hard_paths=params.get('hard_path', []),
+                                                           next_keys=next_keys, only_next=only_next == '1'))
             finally:
                 search_slots.release()
 
@@ -2209,6 +2218,8 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 return self.report_mark_request('na', self.server.report_na)
             if urlsplit(self.path).path == '/api/report-hard-path':
                 return self.report_mark_request('hard_path', self.server.report_hard_path)
+            if urlsplit(self.path).path == '/api/report-submit-next':
+                return self.report_mark_request('submit_next', self.server.report_submit_next)
             # Ledger actions share the metadata lock with PATCH /api/finding.
             action = {'/api/finding/submission': self.set_submission, '/api/finding/new': self.add_finding,
                       '/api/finding/reclassify': self.reclassify_finding, '/api/finding/delete': self.delete_finding,
@@ -2835,21 +2846,22 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
             return {}
 
         def report_marks(self, entries):
-            """{field: (keys or None, available)} for both kinds of mark, for lanes being listed.
+            """{field: (keys or None, available)} for every kind of mark, for lanes being listed.
 
             entries: (family, program, lane, reports, warnings). Marks of reports that were
             moved or deleted are forgotten first (confirmed per file, bounded)."""
             out = {}
             listings = report_na_listings(entries)
-            for field, store in (('na', self.server.report_na), ('hard_path', self.server.report_hard_path)):
+            for field, store in (('na', self.server.report_na), ('hard_path', self.server.report_hard_path),
+                                 ('submit_next', self.server.report_submit_next)):
                 if store is not None:
                     store.prune(listings, self.report_missing)
                 out[field] = report_mark_flags(store)
             return out
 
         def report_mark_request(self, field, store):
-            """POST /api/report-na and /api/report-hard-path: set or clear one mark (`field`) on one
-            report file (Board-only state).
+            """POST /api/report-na, /api/report-hard-path and /api/report-submit-next: set or clear one
+            mark (`field`) on one report file (Board-only state).
 
             Same trust checks as the ledger actions. Marking requires the report
             to exist as a regular file under the lane's reports/ with no
@@ -3031,6 +3043,7 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
     # Board-only N/A marks on report files; same private state directory.
     server.report_na = ReportNaState(state_dir) if state_dir is not None else None
     server.report_hard_path = ReportHardPathState(state_dir) if state_dir is not None else None
+    server.report_submit_next = ReportSubmitNextState(state_dir) if state_dir is not None else None
     return server
 
 

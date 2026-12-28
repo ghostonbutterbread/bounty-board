@@ -21,7 +21,10 @@
  * menu; every row gets the N/A toggle (report-na.js). N/A rows are hidden by
  * default ("Hide N/A", hide_na=1 on the request, `na=show` in the URL when off),
  * with "N hidden · Show". Every row also gets the Hard path toggle (report-na.js):
- * a marked row is tagged, Path filters on it and Focus lists it last.
+ * a marked row is tagged and dimmed, Path filters on it and Focus lists it last.
+ * Submit next (feat/submit-next): a star on every row whose finding is not
+ * submitted or dropped, and a third list (#next-host, #/submit-next) with only
+ * the starred ones, in Focus order. A report leaves it when it is submitted.
  * Facets and Submissions (feat/board-recent-facets): the view is a list factory
  * (createList) with two instances: Recent (#/recent, #recent-reports-host) and
  * Submissions (#/submissions, #submissions-host: reports whose finding is
@@ -76,7 +79,7 @@
   const scoped = {data: null, at: 0, key: '', loading: false, error: '', seq: 0, retry: 0, showNa: false};
   const SCOPED_LIMIT = 20;
   // Which list a row or button belongs to: the dashboard panel, the Recon reports panel or the view.
-  const scopeOf = node => node.closest('#dashboard-recent-host') ? '#dashboard-recent-host' : node.closest('#recon-reports-host') ? '#recon-reports-host' : node.closest('#submissions-host') ? '#submissions-host' : '#recent-reports-host';
+  const scopeOf = node => node.closest('#dashboard-recent-host') ? '#dashboard-recent-host' : node.closest('#recon-reports-host') ? '#recon-reports-host' : node.closest('#submissions-host') ? '#submissions-host' : node.closest('#next-host') ? '#next-host' : '#recent-reports-host';
   const PANEL_NA = 'bounty-board-recent-panel-show-na'; // per browser, like the view's filters
   const PANEL_ORDER = 'bounty-board-recent-panel-order';
   try { panel.showNa = (window.BoardPreferences?.get(PANEL_NA) ?? localStorage.getItem(PANEL_NA)) === '1'; } catch {}
@@ -105,6 +108,7 @@
   const LA = () => window.BoardLedgerActions;
   const NA = () => window.BoardReportNa;
   const HP = () => window.BoardReportHardPath;
+  const SN = () => window.BoardReportSubmitNext;
   function entryFor(item) {
     const f = item.finding; if (!f || !f.fid) return null;
     const loaded = FA()?.entry?.(item.program, item.lane, f.fid);
@@ -163,12 +167,14 @@
     event.dataTransfer.effectAllowed = 'copyMove';
     LA().setDraggedEntry(entry);
   });
-  // Both marks of a row (report-na.js): Hard path as an icon, then N/A.
+  // The marks of a row (report-na.js): Submit next and Hard path as icons, then N/A.
+  const canSubmitNext = item => !!SN()?.open(shownFinding(item));
   const marksHtml = item => {
     const row = {program: item.program, lane: item.lane, path: item.path, label: item.title || item.name};
-    return `<span class="mark-toggles">${HP() ? HP().toggleHtml({...row, value: item.hard_path === true, disabled: item.hardAvailable ? null : true, compact: true}) : ''}${NA() ? NA().toggleHtml({...row, value: item.na === true, disabled: item.naAvailable === false ? true : null}) : ''}</span>`;
+    return `<span class="mark-toggles">${canSubmitNext(item) ? SN().toggleHtml({...row, value: item.submit_next === true, disabled: item.nextAvailable ? null : true, compact: true}) : ''}${HP() ? HP().toggleHtml({...row, value: item.hard_path === true, disabled: item.hardAvailable ? null : true, compact: true}) : ''}${NA() ? NA().toggleHtml({...row, value: item.na === true, disabled: item.naAvailable === false ? true : null}) : ''}</span>`;
   };
-  const hardTag = item => item.hard_path === true && HP() ? HP().tagHtml() : '';
+  // nextTag: false on the Submit next page, where every row would carry it.
+  const tagsHtml = (item, nextTag = true) => `${nextTag && item.submit_next === true && canSubmitNext(item) ? SN().tagHtml() : ''}${item.hard_path === true && HP() ? HP().tagHtml() : ''}`;
   // The finding's ID, before the path under the report title; its values have their own columns.
   const fidHtml = item => item.finding
     ? `<a class="link-button id-link" href="${esc(ctx.hrefFor({program: item.program, lane: item.lane, section: 'findings', finding: item.finding.fid}))}" title="${esc(`Open finding ${item.finding.fid}: ${item.finding.title || ''}`)}">${esc(item.finding.fid)}</a>`
@@ -191,7 +197,7 @@
     if (!response.ok) { const error = new Error('recent reports failed'); error.status = response.status; throw error; }
     const body = await response.json();
     body.receivedAt = Date.now();
-    for (const item of body.items || []) { item.naAvailable = body.na_available !== false; item.hardAvailable = body.hard_path_available === true; }
+    for (const item of body.items || []) { item.naAvailable = body.na_available !== false; item.hardAvailable = body.hard_path_available === true; item.nextAvailable = body.submit_next_available === true; }
     adopt(body);
     for (const item of body.items || []) {
       const row = entryFor(item)?.row;
@@ -203,11 +209,11 @@
   // ---- focus across repaints -----------------------------------------------------
   // Which control inside a list has focus, by row identity (program, lane, path)
   // and a selector for the control in that row (or a control id outside rows).
-  const HOSTS = '#recent-reports-host, #submissions-host, #dashboard-recent-host, #recon-reports-host';
+  const HOSTS = '#recent-reports-host, #submissions-host, #next-host, #dashboard-recent-host, #recon-reports-host';
   function focusMark(el) {
     const host = el?.closest?.(HOSTS); if (!host) return null;
     const row = el.closest('[data-recent-row]');
-    const which = el.matches('[data-na-toggle]') ? '[data-na-toggle]' : el.matches('[data-hard-toggle]') ? '[data-hard-toggle]' : el.dataset.recentPick ? `[data-recent-pick="${el.dataset.recentPick}"]`
+    const which = el.matches('[data-na-toggle]') ? '[data-na-toggle]' : el.matches('[data-hard-toggle]') ? '[data-hard-toggle]' : el.matches('[data-next-toggle]') ? '[data-next-toggle]' : el.dataset.recentPick ? `[data-recent-pick="${el.dataset.recentPick}"]`
       : el.matches('a.recent-link') ? 'a.recent-link' : el.matches('a.id-link') ? 'a.id-link'
         : el.dataset.recentSort ? `[data-recent-sort="${el.dataset.recentSort}"]` : el.dataset.facetOpen ? `[data-facet-open="${CSS.escape(el.dataset.facetOpen)}"]` : el.id ? `#${CSS.escape(el.id)}`
           : ['data-recent-refresh', 'data-recent-panel-na', 'data-recent-scoped-na', 'data-recent-show-na'].map(a => el.hasAttribute(a) ? `[${a}]` : null).find(Boolean)
@@ -255,11 +261,13 @@
     findMark(box, mark)?.focus({preventScroll: true});
   }
   // ---- lists: the Recent view and the Submissions view -------------------------
-  // One code path, two instances with their own state, URL keys, memory and
+  // One code path, three instances with their own state, URL keys, memory and
   // defaults. Submissions is Recent with the submission filter fixed to the
-  // submitted buckets (submitted, valid, duplicate; none checked = all three).
+  // submitted buckets (submitted, valid, duplicate; none checked = all three);
+  // Submit next is fixed to the starred reports (onlyNext) in the other buckets but dropped.
   function createList(cfg) {
-    const L = {window: cfg.defaultWindow, programs: [], platforms: [], lanes: [], subs: [], sevs: [], dups: [], classes: [], paths: [], q: '', order: ['newest'], nav: false, hideNa: true, offset: 0,
+    const defaultOrder = cfg.defaultOrder || ['newest'];
+    const L = {window: cfg.defaultWindow, programs: [], platforms: [], lanes: [], subs: [], sevs: [], dups: [], classes: [], paths: [], q: '', order: defaultOrder, nav: false, hideNa: true, offset: 0,
       data: null, at: 0, source: null, loading: false, error: '', seq: 0, controller: null, retry: 0, timer: 0, qTimer: 0, keep: true, taxWaited: false};
     const P = cfg.id; // id prefix for controls (#recent-filter, #submissions-filter, ...)
     const columns = {...COLUMNS, submission: {...COLUMNS.submission, ...cfg.submissionWords}};
@@ -275,7 +283,7 @@
       const saved = JSON.parse(window.BoardPreferences?.get(cfg.prefs) ?? localStorage.getItem(cfg.prefs) ?? 'null');
       if (saved && typeof saved === 'object') {
         if (WINDOWS.some(([k]) => k === saved.window)) L.window = saved.window;
-        L.order = validOrder(saved.order);
+        L.order = saved.order == null ? defaultOrder : validOrder(saved.order);
         L.nav = saved.nav === true;
         L.hideNa = saved.hideNa !== false;
         const strings = value => Array.isArray(value) ? value.filter(v => typeof v === 'string').slice(0, 100) : [];
@@ -333,7 +341,7 @@
       L.subs = params.getAll('sub').slice(0, 20); L.sevs = params.getAll('sev').slice(0, 20); L.dups = params.getAll('dup').slice(0, 20); L.classes = params.getAll('class').slice(0, 40); L.platforms = params.getAll('platform').slice(0, 20); L.paths = params.getAll('path').slice(0, 20);
       validateFacets();
       L.q = clean(params.get('q') || '').slice(0, 200);
-      L.order = validOrder(params.getAll('order'));
+      L.order = params.has('order') ? validOrder(params.getAll('order')) : defaultOrder;
       L.nav = params.get('nav') === '1';
       L.hideNa = params.get('na') !== 'show';
       const page = /^[0-9]{1,6}$/.test(params.get('page') || '') ? Number(params.get('page')) : 1;
@@ -354,6 +362,7 @@
     // dimmed, until the next filter change or "Refresh list" (also across polls).
     const effectiveSubs = () => L.subs.length ? L.subs : cfg.baseSubs;
     function matchesNow(item) {
+      if (cfg.onlyNext && item.submit_next !== true) return false;
       if (L.paths.length && !L.paths.includes(item.hard_path === true ? 'marked' : 'unmarked')) return false;
       if (!item.finding || !FB()) return true;
       const row = shownFinding(item); if (!row) return true;
@@ -388,6 +397,7 @@
       if (L.q.trim()) out.set('q', L.q.trim().slice(0, 200));
       if (L.nav) out.set('nav', '1');
       if (L.hideNa) out.set('hide_na', '1');
+      if (cfg.onlyNext) out.set('submit_next', '1');
       return out;
     }
     async function load({quiet = false} = {}) {
@@ -515,13 +525,14 @@
         if (d.index_state === 'building') bits.push('the report index is still building, so the list may be incomplete');
         if (d.na_available === false) bits.push('N/A marks are unavailable');
         if (d.hard_path_available !== true) bits.push('Hard path marks are unavailable');
+        if (d.submit_next_available !== true) bits.push('Submit next marks are unavailable');
         if (d.warnings?.includes('platform_unavailable')) bits.push('the platform of at least one program could not be read, so it shows as Not recorded');
         if (ctx.state.data?.root_instance && d.root_instance && ctx.state.data.root_instance !== d.root_instance) bits.push('the data root changed: refresh the board');
         const stale = d.items.filter(i => i.kept || !matchesNow(i)).length;
         if (stale) bits.push(`${stale} ${stale === 1 ? 'row no longer matches' : 'rows no longer match'} the filters and ${stale === 1 ? 'stays' : 'stay'} until you change a filter or refresh the list`);
       }
       if (L.loading) bits.push(d ? 'updating' : `Loading ${cfg.noun.toLowerCase()}`);
-      const sorted = sortText() ? ` <span class="recent-sorted">${esc(sortText())}. <button type="button" class="link-button" data-recent-sort-reset>Reset sort</button></span>` : '';
+      const sorted = sortText() ? ` <span class="recent-sorted">${esc(sortText())}.${String(L.order) === String(defaultOrder) ? '' : ' <button type="button" class="link-button" data-recent-sort-reset>Reset sort</button>'}</span>` : '';
       const hidden = L.hideNa && d?.na_hidden > 0 ? ` <span class="na-hidden-note">${d.na_hidden} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-recent-show-na>Show</button></span>` : '';
       return `${esc(bits.join('. '))}${bits.length ? '.' : ''}${sorted}${hidden}${L.error ? ` <span class="recent-error">${esc(L.error)}</span>` : ''}`;
     }
@@ -529,13 +540,13 @@
       const d = L.data;
       if (!d) return L.error ? '' : `<div class="state">Loading ${esc(cfg.noun.toLowerCase())}…</div>`;
       if (!d.items.length) {
-        const text = d.index_state === 'building' ? 'Indexing reports…' : L.hideNa && d.na_hidden ? 'Every matching report is marked N/A.' : filtered() ? 'No reports match these filters.' : cfg.emptyDefault;
+        const text = d.index_state === 'building' ? 'Indexing reports…' : cfg.onlyNext && d.submit_next_available !== true ? 'The Submit next list could not be read. Your picks may still be there.' : L.hideNa && d.na_hidden ? 'Every matching report is marked N/A.' : filtered() ? 'No reports match these filters.' : cfg.emptyDefault;
         return `<div class="empty">${icon('inbox')}<strong>${esc(text)}</strong>${filtered() ? '<button type="button" class="link-button" data-recent-clear>Clear filters</button>' : ''}</div>`;
       }
       const rows = d.items.map(item => {
         const stale = item.kept || !matchesNow(item);
         return `<tr data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na || item.hard_path || stale ? ` class="${[item.na ? 'is-na' : '', item.hard_path ? 'is-hard' : '', stale ? 'is-stale' : ''].filter(Boolean).join(' ')}"` : ''}${stale ? ' data-stale="true"' : ''}>
-        <td class="recent-report"><a class="recent-link na-title" href="${esc(reportHref(item))}">${hardTag(item)}${esc(item.title || item.name)}</a><span class="recent-sub">${fidHtml(item)}<span class="recent-path" title="${esc(item.path)}">${esc(item.path)}</span></span>${updatedHtml(item)}${stale ? '<span class="stale-note">No longer matches</span>' : ''}</td>
+        <td class="recent-report"><a class="recent-link na-title" href="${esc(reportHref(item))}">${tagsHtml(item, !cfg.onlyNext)}${esc(item.title || item.name)}</a><span class="recent-sub">${fidHtml(item)}<span class="recent-path" title="${esc(item.path)}">${esc(item.path)}</span></span>${updatedHtml(item)}${stale ? '<span class="stale-note">No longer matches</span>' : ''}</td>
         <td class="recent-class">${classCell(item)}</td>
         <td class="recent-program"><a class="link-button" href="${esc(programHref(item))}">${esc(item.program_name)}</a><span class="id">${esc(item.family)}</span></td>
         <td class="recent-lane-cell">${esc(item.lane)}</td>
@@ -591,7 +602,7 @@
       if (t.dataset.recentPick) return openPick(t);
       if (t.dataset.facetOpen) return openFacet(t);
       if (t.dataset.recentSort) return setOrder(orderOf(BS().click(stepsOf(L.order), t.dataset.recentSort, columns)));
-      if (t.hasAttribute('data-recent-sort-reset')) { setOrder(['newest']); inHost(`#${P}-order`)?.focus(); return; }
+      if (t.hasAttribute('data-recent-sort-reset')) { setOrder(defaultOrder); inHost(`#${P}-order`)?.focus(); return; }
       if (t.hasAttribute('data-recent-show-na')) { L.hideNa = false; changed(); inHost('[data-facet-open="opts"]')?.focus(); return; }
       if (t.hasAttribute('data-recent-refresh')) fresh();
       else if (t.hasAttribute('data-recent-clear')) clearFilters(null);
@@ -621,6 +632,7 @@
     return {L, cfg, mount, load, paint, host, showOnly, get data() { return L.data; }};
   }
   const SUBMITTED = ['submitted', 'valid', 'duplicate'];
+  const NOT_DONE = ['not_submitted', 'other', 'none'];
   const lists = {
     recent: createList({id: 'recent', view: 'recent', host: '#recent-reports-host', stateKey: 'recentQuery', prefs: PREFS, defaultWindow: DEFAULT_WINDOW,
       subOptions: () => FB()?.SUBMISSIONS || [], baseSubs: [], withNone: true, noun: 'Recent reports', listLabel: 'Recent reports list', naScope: 'recent-view',
@@ -633,6 +645,12 @@
       subNote: 'None checked shows all three.', noun: 'Submitted reports', listLabel: 'Submitted reports list', naScope: 'submissions-view',
       searchLabel: 'Filter submitted reports by title, path or program', emptyDefault: 'No submitted reports yet',
       footnote: 'Reports whose finding is submitted, valid or duplicate; dropped findings are not listed. Newest first by the packet\'s newest file unless sorted otherwise.'}),
+    // Submit next: the starred reports still to be submitted, so one is ready when another resolves.
+    next: createList({id: 'next', view: 'next', host: '#next-host', stateKey: 'nextQuery', prefs: 'bounty-board-next', defaultWindow: 'all', defaultOrder: ['focus'], onlyNext: true,
+      subOptions: () => (FB()?.SUBMISSIONS || []).filter(([k]) => NOT_DONE.includes(k)), baseSubs: NOT_DONE, withNone: true,
+      subNote: 'None checked shows all three.', noun: 'Reports to submit next', listLabel: 'Reports to submit next', naScope: 'next-view',
+      searchLabel: 'Filter reports to submit next by title, path or program', emptyDefault: 'Nothing picked yet. Star a report in any list to add it here.',
+      footnote: 'Reports you starred. One leaves this list when its finding is marked submitted or dropped.'}),
   };
 
   // ---- dashboard panel ---------------------------------------------------
@@ -654,7 +672,7 @@
     }
   }
   // The Recent row (reference row design), shared by the dashboard and Recon panels.
-  const dashRow = (item, d) => `<li data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na || item.hard_path ? ` class="${[item.na ? 'is-na' : '', item.hard_path ? 'is-hard' : ''].filter(Boolean).join(' ')}"` : ''}><span class="recent-dash-main"><a class="recent-link na-title" href="${esc(reportHref(item))}">${hardTag(item)}${esc(item.title || item.name)}</a><span class="recent-where">${esc(item.program_name)} / ${esc(item.lane)}${item.finding ? ` · ${esc(item.finding.fid)}` : ''}${classText(item) ? ` · <span class="recent-class-label" title="${esc(`Recorded class: ${item.finding.class.raw ?? ''}`)}">${esc(classText(item))}</span>` : ''}${item.updated_file ? ` · <span class="recent-updated">Updated ${esc(item.updated_file)}</span>` : ''}</span></span><span class="frow-sev">${pickHtml(item, 'sev')}</span><span class="frow-dup">${pickHtml(item, 'dup')}</span><span class="frow-subm">${pickHtml(item, 'sub')}</span><span class="recent-when">${timeCell(item.modified, d)}</span><span class="recent-na">${marksHtml(item)}</span></li>`;
+  const dashRow = (item, d) => `<li data-recent-row data-program="${esc(item.program)}" data-lane="${esc(item.lane)}" data-path="${esc(item.path)}"${dragAttr(item)}${item.na || item.hard_path ? ` class="${[item.na ? 'is-na' : '', item.hard_path ? 'is-hard' : ''].filter(Boolean).join(' ')}"` : ''}><span class="recent-dash-main"><a class="recent-link na-title" href="${esc(reportHref(item))}">${tagsHtml(item)}${esc(item.title || item.name)}</a><span class="recent-where">${esc(item.program_name)} / ${esc(item.lane)}${item.finding ? ` · ${esc(item.finding.fid)}` : ''}${classText(item) ? ` · <span class="recent-class-label" title="${esc(`Recorded class: ${item.finding.class.raw ?? ''}`)}">${esc(classText(item))}</span>` : ''}${item.updated_file ? ` · <span class="recent-updated">Updated ${esc(item.updated_file)}</span>` : ''}</span></span><span class="frow-sev">${pickHtml(item, 'sev')}</span><span class="frow-dup">${pickHtml(item, 'dup')}</span><span class="frow-subm">${pickHtml(item, 'sub')}</span><span class="recent-when">${timeCell(item.modified, d)}</span><span class="recent-na">${marksHtml(item)}</span></li>`;
   function panelHtml() {
     const d = panel.data, focus = panel.order === 'focus';
     const where = panel.program ? `in ${panel.program}` : 'across all programs';
@@ -764,7 +782,7 @@
   function itemFor(node) {
     const row = node?.closest?.('[data-recent-row]'); if (!row) return null;
     const where = scopeOf(row);
-    const list = where === '#dashboard-recent-host' ? panel.data?.items : where === '#recon-reports-host' ? scoped.data?.items : where === '#submissions-host' ? lists.submissions.data?.items : lists.recent.data?.items;
+    const list = where === '#dashboard-recent-host' ? panel.data?.items : where === '#recon-reports-host' ? scoped.data?.items : where === '#submissions-host' ? lists.submissions.data?.items : where === '#next-host' ? lists.next.data?.items : lists.recent.data?.items;
     return (list || []).find(i => i.path === row.dataset.path && String(i.program) === row.dataset.program && String(i.lane) === row.dataset.lane) || null;
   }
   function refocus(selector) { return () => requestAnimationFrame(() => ctx.app.querySelector(selector)?.focus({preventScroll: true})); }
@@ -792,8 +810,9 @@
     const at = () => pointAnchor(x, y);
     const openTab = href => window.open(new URL(href, location.href).href, '_blank', 'noopener');
     const naOff = !NA() || item.naAvailable === false || !NA().available();
+    const nextOff = !SN() || !item.nextAvailable || !SN().available();
     const hardOff = !HP() || !item.hardAvailable || !HP().available();
-    const focusKey = scope === '#dashboard-recent-host' ? 'recent-panel' : scope === '#recon-reports-host' ? 'recon-reports' : scope === '#submissions-host' ? 'submissions-view' : 'recent-view';
+    const focusKey = scope === '#dashboard-recent-host' ? 'recent-panel' : scope === '#recon-reports-host' ? 'recon-reports' : scope === '#submissions-host' ? 'submissions-view' : scope === '#next-host' ? 'next-view' : 'recent-view';
     const items = [{heading: item.finding ? `${item.finding.fid} · ${item.name}` : item.name},
       {label: 'Open report in new tab', icon: 'external-link', onSelect: () => openTab(reportHref(item))}];
     const fidWritable = entry ? WRITABLE_FID.test(String(entry.row.id)) : false;
@@ -808,6 +827,7 @@
     }
     // The marks come before the filter shortcuts: a full list's menu is long enough to scroll.
     items.push({separator: true},
+      ...(canSubmitNext(item) ? [{label: item.submit_next ? SN().words.clear : SN().words.set, icon: SN().icon, disabled: nextOff, onSelect: () => SN().set(item.program, item.lane, item.path, item.submit_next !== true, {focusKey})}] : []),
       {label: item.hard_path ? 'Unmark Hard path' : 'Mark Hard path', icon: HP()?.icon || 'code-fork', disabled: hardOff, onSelect: () => HP().set(item.program, item.lane, item.path, item.hard_path !== true, {focusKey})},
       {label: item.na ? 'Unmark N/A' : 'Mark N/A', icon: 'check', disabled: naOff, onSelect: () => NA().set(item.program, item.lane, item.path, !item.na, {focusKey})});
     // Filter shortcuts, in the full lists only (the panels have no filters).
@@ -849,7 +869,7 @@
   // totals and paging match the server.
   window.addEventListener('board-report-na', event => {
     const {program, lane, path, na} = event.detail || {};
-    for (const [d, hide] of [[lists.recent.L.data, lists.recent.L.hideNa], [lists.submissions.L.data, lists.submissions.L.hideNa], [panel.data, !panel.showNa], [scoped.data, !scoped.showNa]]) {
+    for (const [d, hide] of [[lists.recent.L.data, lists.recent.L.hideNa], [lists.submissions.L.data, lists.submissions.L.hideNa], [lists.next.L.data, lists.next.L.hideNa], [panel.data, !panel.showNa], [scoped.data, !scoped.showNa]]) {
       if (!d) continue;
       const index = d.items.findIndex(i => i.path === path && String(i.program) === program && String(i.lane) === lane);
       if (index < 0) continue;
@@ -858,12 +878,12 @@
     }
     refreshLists();
   });
-  // A saved Hard path mark: the row stays where it is (dimmed when the Path filter no longer
-  // matches it), then the lists refetch for counts and the Focus order.
-  window.addEventListener('board-report-hard-path', event => {
-    const {program, lane, path, hard_path: hard} = event.detail || {};
-    for (const d of [lists.recent.L.data, lists.submissions.L.data, panel.data, scoped.data])
-      for (const item of d?.items || []) if (item.path === path && String(item.program) === program && String(item.lane) === lane) item.hard_path = hard;
+  // A saved Hard path or Submit next mark: the row stays where it is (dimmed when the list's
+  // filter no longer matches it), then the lists refetch for counts and the Focus order.
+  for (const [type, field] of [['board-report-hard-path', 'hard_path'], ['board-report-submit-next', 'submit_next']]) window.addEventListener(type, event => {
+    const {program, lane, path, [field]: value} = event.detail || {};
+    for (const d of [...Object.values(lists).map(l => l.L.data), panel.data, scoped.data])
+      for (const item of d?.items || []) if (item.path === path && String(item.program) === program && String(item.lane) === lane) item[field] = value;
     refreshLists();
   });
   function refreshLists() {

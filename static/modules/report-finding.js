@@ -7,7 +7,7 @@
  *    the dashboard's own pickers
  *    (BoardFindingActions: same BBH write paths, revisions, Undo and
  *    conflict checks; nothing is sent to a platform).
- *  - Hard path and N/A: the Board-only marks on this report (report-na.js).
+ *  - Submit next, Hard path and N/A: the Board-only marks on this report (report-na.js).
  *  - More actions: the dashboard's finding menu (open finding, move to
  *    Gadgets/MapStore, copy ID, delete/archive, restore), plus the submission
  *    dialog with the platform report reference, the severity rationale and the
@@ -59,12 +59,13 @@
   const field = (key, control) => `<span class="fbar-field"><span class="fbar-key" aria-hidden="true">${esc(key)}</span>${control}</span>`;
 
   function markToggles({program, lane, report}) {
-    const na = NA(), hard = window.BoardReportHardPath;
+    const na = NA(), hard = window.BoardReportHardPath, next = window.BoardReportSubmitNext;
     if (!na || !report?.path) return '';
     const mark = (kind, target, value) => kind.toggleHtml({program: program.id, lane: lane.name, path: String(target.path), value, label: String(target.name || target.path)});
-    // Lists show a packet as its main report, so Hard path goes on that one even while another packet file is open.
+    // Lists show a packet as its main report, so Hard path and Submit next go on that one even while another packet file is open.
     const main = report.kind === 'packet_file' && report.packet_main != null ? (lane.reports || []).find(r => String(r.path) === String(report.packet_main)) || report : report;
-    return field('Report', `${hard ? mark(hard, main, main.hard_path === true) : ''}${mark(na, report, report.na === true)}`);
+    const finding = (Array.isArray(lane.findings) ? lane.findings : []).find(f => String(f.id) === String(main.finding_fid));
+    return field('Report', `${next && next.open(finding) ? mark(next, main, main.submit_next === true) : ''}${hard ? mark(hard, main, main.hard_path === true) : ''}${mark(na, report, report.na === true)}`);
   }
 
   // Persistent bottom-right status dock. Save state is mirrored from the live

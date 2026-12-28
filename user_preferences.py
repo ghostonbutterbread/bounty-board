@@ -18,7 +18,7 @@ KEYS = frozenset({
     'bounty-board-recent-panel-show-na', 'bounty-board-recent-panel-order', 'bounty-board-engagement-links', 'bounty-board-hunt-set', 'bounty-board-hunt-recent',
     'terminal.copyOnSelect', 'terminal.ctrlCCopy', 'terminal.ctrlVPaste',
     'terminal.shortcut', 'terminal.dock',
-}) | frozenset(f'list.{name}.{field}' for name in ('recent', 'submissions') for field in
+}) | frozenset(f'list.{name}.{field}' for name in ('recent', 'submissions', 'next') for field in
               ('window', 'order', 'nav', 'hideNa', 'programs', 'platforms', 'lanes', 'subs', 'sevs', 'dups', 'classes', 'paths'))
 MAX_BYTES = 2 * 1024 * 1024
 MAX_VALUE_BYTES = 128 * 1024

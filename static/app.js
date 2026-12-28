@@ -66,6 +66,7 @@
     if(target.view==='dashboard')return dashboardRoute(target.query);
     if(target.view==='recent')return recentRoute(target.query);
     if(target.view==='submissions')return submissionsRoute(target.query);
+    if(target.view==='next')return nextRoute(target.query);
     if(target.view==='recon')return reconRoute(target.query);
     if(target.view==='primitives')return primitivesRoute(target.query);
     if(target.view==='hunt')return huntRoute(target.query);
@@ -537,7 +538,7 @@
   // the Recent filters without a render, so they are also refreshed just before
   // the pointer or keyboard can use them (hover status, middle-click, menu).
   function syncNavLinks() {
-    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='primitives' ? primitivesRoute(state.primitivesQuery) : b.dataset.view==='hunt' ? huntRoute(state.huntQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : b.dataset.view==='agents' ? '#/agents' : '#/dashboard'));
+    document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('href',b.dataset.view==='recent' ? recentRoute(state.recentQuery) : b.dataset.view==='submissions' ? submissionsRoute(state.submissionsQuery) : b.dataset.view==='next' ? nextRoute(state.nextQuery) : b.dataset.view==='recon' ? reconRoute(state.reconQuery) : b.dataset.view==='primitives' ? primitivesRoute(state.primitivesQuery) : b.dataset.view==='hunt' ? huntRoute(state.huntQuery) : b.dataset.view==='program' ? programRoute() : b.dataset.view==='settings' ? '#/settings' : b.dataset.view==='agents' ? '#/agents' : '#/dashboard'));
   }
   for(const type of ['pointerover','pointerdown','focusin','contextmenu'])document.querySelector('.sidebar .nav')?.addEventListener(type,syncNavLinks,true);
   document.querySelectorAll('[data-view]').forEach(link => link.addEventListener('click', event => {if(!plainClick(event))return;event.preventDefault();state.view=link.dataset.view;state.routeNotice='';routePush=true;render();}));
@@ -1085,8 +1086,9 @@
       // Row layout (feat/board-recent-actions), same rhythm as the Recent panel: title over a muted
       // subline (ID, status, class, report markers) on the left, then one aligned cluster on the
       // right: severity, duplicate risk and submission pills together (.frow-pills), report/evidence icon links (.row-links).
-      const hard=(l.reports||[]).some(r=>r.hard_path===true && !isPacketFile(r) && (String(r.finding_fid)===String(f.id) || String(r.id)===String(report)));
-      const sub=[hard && window.BoardReportHardPath ? window.BoardReportHardPath.tagHtml() : '', where ? `<span class="frow-where">${esc(programLabel(p))} / ${esc(l.name)}</span>` : '', `<span class="id">${esc(f.id??'')}</span>`, f.status!=null && f.status!=='' && !isArchived(f) ? `<span>${esc(f.status)}</span>` : '', isArchived(f)?'<span class="badge outline">archive</span>':'', showClass && f.class?`<span class="frow-class">${esc(f.class)}</span>`:''].filter(Boolean).join('');
+      const marked=field=>(l.reports||[]).some(r=>r[field]===true && !isPacketFile(r) && (String(r.finding_fid)===String(f.id) || String(r.id)===String(report)));
+      const hard=marked('hard_path'), next=window.BoardReportSubmitNext;
+      const sub=[next && next.open(f) && marked('submit_next') ? next.tagHtml() : '', hard && window.BoardReportHardPath ? window.BoardReportHardPath.tagHtml() : '', where ? `<span class="frow-where">${esc(programLabel(p))} / ${esc(l.name)}</span>` : '', `<span class="id">${esc(f.id??'')}</span>`, f.status!=null && f.status!=='' && !isArchived(f) ? `<span>${esc(f.status)}</span>` : '', isArchived(f)?'<span class="badge outline">archive</span>':'', showClass && f.class?`<span class="frow-class">${esc(f.class)}</span>`:''].filter(Boolean).join('');
       const reportRow=report ? (l.reports||[]).find(r=>String(r.id)===String(report)) : null, reportNa=reportRow?.na===true;
       return `<li data-finding-row class="frow" data-finding-id="${esc(f.id??'')}" data-program="${esc(p.id)}" data-lane="${esc(l.name)}" data-sev="${sevKey(f.severity)}"><span class="frow-main"><a class="link-button frow-title truncate" href="${esc(hrefFor({program:p.id,lane:l.name,section:'findings',finding:f.id??undefined}))}" data-goto-finding="${esc(f.id??'')}" ${target}>${esc(f.title||'Untitled finding')}</a><span class="meta frow-sub">${sub}</span></span><span class="frow-pills"><span class="frow-sev">${pickButton('sev',`Severity ${f.severity==null||f.severity===''?'not recorded':f.severity}. Change severity`,sevBadge(f.severity))}</span><span class="frow-dup">${duplicateRiskPick(f,{short:true})}</span><span class="frow-subm">${window.BoardFindingActions?pickButton('submission',`Submission: ${submissionLabel(f)}. Change submission`,submissionBadge(f)):submissionBadge(f)}</span></span><span class="row-links">${report?`<a class="row-icon report-icon${reportNa?' is-na-link':''}" href="${esc(hrefFor({program:p.id,lane:l.name,section:'reports',report}))}" data-goto-report="${esc(report)}" ${target} aria-label="Report${reportNa?' (marked N/A)':''}: ${esc(report)}" data-tip="${reportNa?'Report (marked N/A on the Board)':'Open report'}: ${esc(report)}">${icon('file-text-o')}</a>`:''}${evidenceIcon(p,l,f,target)}</span></li>`;
   }
@@ -1641,8 +1643,8 @@
     const program=currentProgram();if(!program)return '';
     const navCount=all.filter(r=>r.kind==='generated_navigation').length, showNav=state.reportNav===true;
     // Report N/A (report-na.js): marked rows are struck through and dimmed, hidden unless "Hide N/A" is off.
-    // Hard path (same module): tagged, never hidden; typing "hard path" in the filter finds them.
-    const naModule=window.BoardReportNa, hardModule=window.BoardReportHardPath, hideNa=state.reportHideNa!==false;
+    // Hard path and Submit next (same module): tagged, never hidden; typing "hard path" or "submit next" in the filter finds them.
+    const naModule=window.BoardReportNa, hardModule=window.BoardReportHardPath, nextModule=window.BoardReportSubmitNext, hideNa=state.reportHideNa!==false;
     const naCount=all.filter(r=>r.id!=null && (showNav || r.kind!=='generated_navigation') && r.na===true).length;
     const items=browsedReports(all), reportSort=reportSteps();
     const open=readStore('bounty-board-report-list-open',true)!==false;
@@ -1657,7 +1659,8 @@
       const submission=finding ? `<span class="report-link-sub">${submissionBadge(finding)}</span>`
         : findings ? r.finding_fid!=null ? `<span class="hint report-link-unlinked" title="Finding ${esc(r.finding_fid)} is not in the loaded ledger">Finding unavailable</span>` : '<span class="hint report-link-unlinked">No finding</span>'
           : '';
-      return `<li data-report-row${r.na===true || r.hard_path===true?` class="${[r.na===true?'is-na':'',r.hard_path===true?'is-hard':''].filter(Boolean).join(' ')}"`:''} data-search="${esc([name,path,...owners,r.hard_path===true?'hard path':''].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''} title="${esc([path!==name ? path : '',r.updated_file ? `Updated ${r.updated_file}` : ''].filter(Boolean).join('\n'))}"><span class="report-link-title na-title">${r.hard_path===true && hardModule?hardModule.tagHtml():''}${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${fid?`<span class="id">${esc(fid)}</span>`:''}${finding?sevBadge(finding.severity)+duplicateRiskBadge(finding,{short:true}):''}${submission}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?`<span class="mark-toggles">${hardModule?hardModule.toggleHtml({program:program.id,lane:state.lane,path,value:r.hard_path===true,label:name,compact:true}):''}${naModule.toggleHtml({program:program.id,lane:state.lane,path,value:r.na===true,label:name})}</span>`:''}</span></li>`;
+      const canNext=!!nextModule && nextModule.open(finding), next=canNext && r.submit_next===true;
+      return `<li data-report-row${r.na===true || r.hard_path===true?` class="${[r.na===true?'is-na':'',r.hard_path===true?'is-hard':''].filter(Boolean).join(' ')}"`:''} data-search="${esc([name,path,...owners,r.hard_path===true?'hard path':'',next?'submit next':''].join(' ').toLowerCase())}"><a class="report-link" href="${esc(hrefFor({program:program.id,lane:state.lane,section:'reports',report:r.id}))}"${String(r.id)===listedIdFor(state.report)?' aria-current="page"':''} title="${esc([path!==name ? path : '',r.updated_file ? `Updated ${r.updated_file}` : ''].filter(Boolean).join('\n'))}"><span class="report-link-title na-title">${next?nextModule.tagHtml():''}${r.hard_path===true && hardModule?hardModule.tagHtml():''}${esc(name)}</span>${path && path!==name?`<span class="report-link-path">${esc(path)}</span>`:''}${r.updated_file?`<span class="report-link-updated">Updated ${esc(r.updated_file)}</span>`:''}</a><span class="report-link-meta">${fid?`<span class="id">${esc(fid)}</span>`:''}${finding?sevBadge(finding.severity)+duplicateRiskBadge(finding,{short:true}):''}${submission}${when?`<time datetime="${esc(new Date(r.modified*1000).toISOString())}" title="${esc(absoluteTime(r.modified))}">${esc(when)}</time>`:''}${naModule && path?`<span class="mark-toggles">${canNext?nextModule.toggleHtml({program:program.id,lane:state.lane,path,value:next,label:name,compact:true}):''}${hardModule?hardModule.toggleHtml({program:program.id,lane:state.lane,path,value:r.hard_path===true,label:name,compact:true}):''}${naModule.toggleHtml({program:program.id,lane:state.lane,path,value:r.na===true,label:name})}</span>`:''}</span></li>`;
     }).join('');
     return `<details class="report-browser" data-report-browser data-na-scope="report-list"${open?' open':''}><summary>Reports in this lane <span class="count">${items.length}</span></summary><div class="report-browser-tools"><div class="input-icon">${icon('search')}<input id="report-filter" type="search" aria-label="Filter report list by name, path or finding" placeholder="Filter by name, path or finding" value="${esc(state.filters.reports||'')}" autocomplete="off"></div>${navCount?`<label class="report-nav-toggle"><input type="checkbox" id="report-nav-toggle"${showNav?' checked':''}> Show generated navigation (${navCount})</label>`:''}${naModule?`<label class="na-hide-toggle"><input type="checkbox" id="report-hide-na"${hideNa?' checked':''}> Hide N/A</label>${hideNa && naCount?`<span class="na-hidden-note">${naCount} N/A hidden · <button type="button" class="link-button" data-na-show-hidden data-report-show-na>Show</button></span>`:''}`:''}<span class="hint num" id="report-filter-count"></span></div>${items.length>1?BoardSort.barHtml(Object.keys(REPORT_SORT),reportSort,REPORT_SORT,'data-report-sort'):''}${items.length?`<ul class="report-links" aria-label="Report links">${rowsHtml}</ul>`:''}<p class="state" id="report-filter-empty"${items.length?' hidden':''}>${items.length?'No reports match this filter.':hideNa && naCount?'Every report here is marked N/A.':'Only generated navigation in this lane.'}</p><p class="hint">Middle-click or Ctrl/Cmd+click a report to open it in a new tab.</p></details>`;
   }
@@ -2208,7 +2211,7 @@
   function pageTitle() {
     if(state.loading)return 'Bounty Board';
     if(state.error)return 'Workspace unavailable · Bounty Board';
-    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',recon:'Recon intel',primitives:'Gadgets',hunt:'Hunt',agents:'Agents',settings:'Settings'};
+    const views={dashboard:'Dashboard',recent:'Recent reports',submissions:'Submissions',next:'Submit next',recon:'Recon intel',primitives:'Gadgets',hunt:'Hunt',agents:'Agents',settings:'Settings'};
     if(views[state.view])return `${views[state.view]} · Bounty Board`;
     const program=currentProgram();if(!program)return 'Programs · Bounty Board';
     const report=state.section==='reports' && state.report ? reportById(state.report) : null;
@@ -2245,12 +2248,12 @@
     portfolioButton.disabled=!!state.data?._portfolioLoading;
     document.querySelectorAll('[data-view]').forEach(b=>{const active=b.dataset.view===state.view;b.classList.toggle('active',active);if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     syncNavLinks();
-    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='hunt'?'Hunt':state.view==='agents'?'Agents':state.view==='settings'?'Settings':'Programs';
+    document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='next'?'Submit next':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='hunt'?'Hunt':state.view==='agents'?'Agents':state.view==='settings'?'Settings':'Programs';
     const trail=document.querySelector('#breadcrumb-trail'), crumbProgram=state.view==='program' && !state.loading ? currentProgram() : null;
     if(trail)trail.innerHTML=crumbProgram ? [programLabel(crumbProgram),state.lane,(sections.find(([k])=>k===state.section)||[])[1]].filter(Boolean).map(part=>`<span class="sep" aria-hidden="true">/</span> <span class="crumb-current">${esc(part)}</span>`).join(' ') : '';
     if(state.loading) app.innerHTML=skeleton();
     else if(state.error) app.innerHTML=`<div class="panel empty error-state" role="alert">${icon('exclamation-circle')}<h2>Workspace unavailable</h2><p>${esc(state.error)}</p></div>`;
-    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='hunt'?huntView():state.view==='agents'?agentsView():state.view==='settings'?settingsView():workspace();
+    else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='next'?nextView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='hunt'?huntView():state.view==='agents'?agentsView():state.view==='settings'?settingsView():workspace();
     document.title=pageTitle();
     for(const old of keptHosts){const fresh=app.querySelector(`#${old.id}`);if(fresh && ['family','program','lane','path','reportId'].every(k=>fresh.dataset[k]===old.dataset[k]))fresh.replaceWith(old);}
     const reportList=app.querySelector('.report-links');if(reportList && reportListScroll)reportList.scrollTop=reportListScroll;
@@ -2300,6 +2303,11 @@
   // and duplicate reports) and owns the #/submissions?<query> keys.
   function submissionsView() {
     return `${title('Submissions','Submitted reports across every program and lane: awaiting a result, valid or duplicate.')}<div class="stack">${rootWarning()}<div id="submissions-host"><div class="panel state">Loading submitted reports…</div></div></div>`;
+  }
+  // Submit next view (feat/submit-next): the page frame only; recent-reports.js fills #next-host
+  // with the starred reports that are not submitted yet and owns the #/submit-next?<query> keys.
+  function nextView() {
+    return `${title('Submit next','Reports you starred to submit, best first. When one resolves, pick the next from here.')}<div class="stack">${rootWarning()}<div id="next-host"><div class="panel state">Loading reports to submit next…</div></div></div>`;
   }
   // Gadgets view (feat/board-primitives; internal name primitives): the page frame only; static/modules/primitives.js
   // fills #primitives-host from GET /api/primitives (gadget-tagged MapStore entries across
@@ -2365,6 +2373,7 @@
   function recentRoute(query) { return `#/recent${query ? '?'+String(query) : ''}`; }
   function reconRoute(query) { return `#/recon${query ? '?'+String(query) : ''}`; }
   function submissionsRoute(query) { return `#/submissions${query ? '?'+String(query) : ''}`; }
+  function nextRoute(query) { return `#/submit-next${query ? '?'+String(query) : ''}`; }
   function primitivesRoute(query) { return `#/gadgets${query ? '?'+String(query) : ''}`; }
   function huntRoute(query) { return `#/hunt${query ? '?'+String(query) : ''}`; }
   function programRoute() {
@@ -2374,6 +2383,7 @@
   function routeFor() {
     if(state.view==='recent')return recentRoute(state.recentQuery);
     if(state.view==='submissions')return submissionsRoute(state.submissionsQuery);
+    if(state.view==='next')return nextRoute(state.nextQuery);
     if(state.view==='recon')return reconRoute(state.reconQuery);
     if(state.view==='primitives')return primitivesRoute(state.primitivesQuery);
     if(state.view==='hunt')return huntRoute(state.huntQuery);
@@ -2388,6 +2398,7 @@
     if((mark<0 ? raw : raw.slice(0,mark))==='recent')return {view:'recent',recentQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='recon')return {view:'recon',reconQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='submissions')return {view:'submissions',submissionsQuery:mark<0 ? '' : raw.slice(mark+1)};
+    if((mark<0 ? raw : raw.slice(0,mark))==='submit-next')return {view:'next',nextQuery:mark<0 ? '' : raw.slice(mark+1)};
     if(['gadgets','primitives'].includes(mark<0 ? raw : raw.slice(0,mark)))return {view:'primitives',primitivesQuery:mark<0 ? '' : raw.slice(mark+1)};
     if((mark<0 ? raw : raw.slice(0,mark))==='hunt')return {view:'hunt',huntQuery:mark<0 ? '' : raw.slice(mark+1)};
     // Program routes encode every path part, so a raw "?" starts the Scope section's query.
@@ -2414,6 +2425,7 @@
     if(next.view==='recent' && typeof next.recentQuery==='string')state.recentQuery=next.recentQuery;
     if(next.view==='recon' && typeof next.reconQuery==='string')state.reconQuery=next.reconQuery;
     if(next.view==='submissions' && typeof next.submissionsQuery==='string')state.submissionsQuery=next.submissionsQuery;
+    if(next.view==='next' && typeof next.nextQuery==='string')state.nextQuery=next.nextQuery;
     if(next.view==='primitives' && typeof next.primitivesQuery==='string')state.primitivesQuery=next.primitivesQuery;
     if(next.view==='hunt' && typeof next.huntQuery==='string')state.huntQuery=next.huntQuery;
     if(typeof next.scopeQuery==='string')state.scopeQuery=next.scopeQuery;
@@ -2612,6 +2624,7 @@
     if(initialRoute.view==='recent')state.recentQuery=initialRoute.recentQuery;
     if(initialRoute.view==='recon')state.reconQuery=initialRoute.reconQuery;
     if(initialRoute.view==='submissions')state.submissionsQuery=initialRoute.submissionsQuery;
+    if(initialRoute.view==='next')state.nextQuery=initialRoute.nextQuery;
     if(initialRoute.view==='primitives')state.primitivesQuery=initialRoute.primitivesQuery;
     if(initialRoute.view==='hunt')state.huntQuery=initialRoute.huntQuery;
     if(initialRoute.view==='program' && initialRoute.program){state.program=initialRoute.program;state.lane=initialRoute.lane;state.section=initialRoute.section;state.report=initialRoute.report;state.linkedReport=initialRoute.report;state.highlight=initialRoute.highlight||'';state.scopeQuery=initialRoute.scopeQuery||'';state.scrollToHighlight=!!initialRoute.highlight;state.programOrigin='route';}

@@ -576,7 +576,7 @@ class SearchIndex:
     def recent(self, *, limit=50, offset=0, within=None, programs=(), lane=None, lanes=(), query='',
                order='newest', include_navigation=False, fresh_wait=2.0, na_keys=None, hide_na=False,
                severities=(), classes=(), submissions=(), duplicate_risks=(), platforms=(),
-               hard_keys=None, hard_paths=()):
+               hard_keys=None, hard_paths=(), next_keys=None, only_next=False):
         """Reports across every program and lane ordered by file modification time.
 
         One row per finding packet (report_packets): the main report, at the
@@ -607,6 +607,9 @@ class SearchIndex:
         match every other filter and `na_hidden_page` those whose sort position
         falls within the returned page's span. `hard_keys` is the same kind of
         set for "Hard path" marks; those rows go last within their Focus group.
+        `next_keys` is the same for "Submit next" marks; with `only_next` the
+        other reports are left out of items, totals and facets, which is every
+        report when that store is unavailable (`submit_next_available`).
         """
         started = time.perf_counter()
         order = finding_facets.parse_order([order] if isinstance(order, str) else order)
@@ -619,6 +622,7 @@ class SearchIndex:
         wanted_sev, wanted_cls, wanted_sub = set(severities), set(classes), set(submissions)
         wanted_dup, wanted_platforms, wanted_hard = set(duplicate_risks), set(platforms), set(hard_paths)
         hard_marks = hard_keys if hard_keys is not None else frozenset()
+        next_marks = next_keys if next_keys is not None else frozenset()
         marks = na_keys if na_keys is not None else frozenset()
         hiding = bool(hide_na and marks)
         matches = []
@@ -641,6 +645,9 @@ class SearchIndex:
                 prefix = f"{pid}/{l['lane']}/"
                 for rel, r in l['reports'].items():
                     if (r['nav'] or r.get('meta')) and not include_navigation:
+                        continue
+                    picked = prefix + rel in next_marks
+                    if only_next and not picked:
                         continue
                     na = prefix + rel in marks
                     if not (na and hiding):
@@ -675,7 +682,7 @@ class SearchIndex:
                         if all(v for k, v in ok.items() if k != facet):
                             counts[facet][key] = counts[facet].get(key, 0) + 1
                     if every:
-                        matches.append(((r['mtime'], pid, l['lane'], rel), sev, cls, (r, owner, na, hard), focus, (dup, sub, r['title_low'])))
+                        matches.append(((r['mtime'], pid, l['lane'], rel), sev, cls, (r, owner, na, hard, picked), focus, (dup, sub, r['title_low'])))
         all_class_labels = dict(finding_facets.class_options())
 
         column_value = {'severity': lambda m: m[1], 'class': lambda m: m[2], 'duplicate_risk': lambda m: m[5][0],
@@ -717,7 +724,7 @@ class SearchIndex:
                 run = 0
                 visible += 1
         items = []
-        for (mtime, pid, lane_name, rel), sev, cls, (r, owner, na, hard), _, _ in matches[offset:offset + limit]:
+        for (mtime, pid, lane_name, rel), sev, cls, (r, owner, na, hard, picked), _, _ in matches[offset:offset + limit]:
             finding = None
             if owner is not None:
                 finding = {'fid': owner['fid'], 'title': owner['title'], 'severity': owner['severity'],
@@ -731,7 +738,7 @@ class SearchIndex:
                           'program_name': names[pid][0], 'family': names[pid][1], 'platform': platform_of[pid], 'lane': lane_name,
                           'modified': mtime, 'report_kind': 'generated_navigation' if r['nav'] else r['report_kind'],
                           'owner_fids': r['owner_fids'][:5], 'finding': finding, 'submission_key': sub_of(owner),
-                          'na': na, 'hard_path': hard, 'packet_meta': bool(r.get('meta')),
+                          'na': na, 'hard_path': hard, 'submit_next': picked, 'packet_meta': bool(r.get('meta')),
                           'packet': r['packet']['packet'] if r.get('packet') else None,
                           'updated_file': r['packet']['updated_file'] if r.get('packet') else None,
                           'target': {'program': pid, 'lane': lane_name, 'section': 'reports', 'report': rel}})
@@ -745,6 +752,7 @@ class SearchIndex:
                 'total': len(matches), 'total_reports': total_reports, 'offset': offset, 'limit': limit, 'order': ','.join(order),
                 'items': items, 'na_available': na_keys is not None, 'na_hidden': len(hidden),
                 'na_hidden_page': page_hidden, 'hard_path_available': hard_keys is not None,
+                'submit_next_available': next_keys is not None,
                 'facets': {'programs': sorted(({'id': pid, 'name': names[pid][0], 'family': names[pid][1], 'count': n}
                                                for pid, n in counts['program'].items()), key=lambda x: (x['name'].lower(), x['id'])),
                            'platforms': facet('platform', finding_facets.PLATFORMS),

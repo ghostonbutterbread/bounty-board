@@ -131,4 +131,4 @@
 .recent-table tr.is-stale>td{opacity:.55}
 .recent-table tr.is-stale:hover>td,.recent-table tr.is-stale:focus-within>td{opacity:.85}
 .recent-table .stale-note{display:block;font-size:var(--text-xs);font-weight:550;color:var(--warning)}
-#submissions-host{min-width:0}
+#submissions-host,#next-host{min-width:0}

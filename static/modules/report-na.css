@@ -1,5 +1,5 @@
 /* Report marks (report-na.js): the compact toggles, N/A's struck-through, dimmed
-   row and Hard path's tag. Rows stay readable and clickable. */
+   row, Hard path's tag and lighter dimming, Submit next's star. Rows stay readable and clickable. */
 .na-toggle{flex:none;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);background:var(--surface);color:var(--text-3);font:inherit;font-size:var(--text-xs);font-weight:600;line-height:1;cursor:pointer;white-space:nowrap}
 .na-toggle .fa{font-size:11px;opacity:.35}
 .na-toggle:hover:not(:disabled){color:var(--text);border-color:var(--text-3)}
@@ -8,22 +8,29 @@
 .na-toggle[aria-pressed="true"]{background:var(--text-2);border-color:var(--text-2);color:var(--surface)}
 .na-toggle[aria-pressed="true"] .fa{opacity:1}
 .na-toggle:disabled{cursor:not-allowed;opacity:.5}
-/* Hard path: a tag that reads down the list, before a quieter title. */
+/* Hard path: a tag that reads down the list, on a row that steps back. */
 .na-toggle.is-compact{width:24px;padding:0;justify-content:center}
 .na-toggle.is-compact .fa{font-size:12px;opacity:.75}
 .hard-toggle[aria-pressed="true"]{background:var(--warning-soft);border-color:color-mix(in srgb,var(--warning) 45%,var(--border));color:var(--warning)}
 .hard-tag{display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:0 6px;border-radius:var(--radius-sm);background:var(--warning-soft);color:var(--warning);font-family:var(--font-sans,inherit);font-size:var(--text-xs);font-weight:600;line-height:18px;white-space:nowrap;vertical-align:1px}
 .frow-sub .hard-tag{margin-right:0}
 .is-hard .na-title{color:var(--text-2);font-weight:500}
+.is-hard:not(.is-na){opacity:.6;transition:opacity var(--dur) var(--ease)}
+.is-hard:not(.is-na):is(:hover,:focus-within){opacity:1}
+/* Submit next: the opposite, a tag that stands out. */
+.next-toggle[aria-pressed="true"]{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,var(--border));color:var(--accent-text)}
+.next-tag{display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:0 6px;border-radius:var(--radius-sm);background:var(--accent-soft);color:var(--accent-text);font-family:var(--font-sans,inherit);font-size:var(--text-xs);font-weight:600;line-height:18px;white-space:nowrap;vertical-align:1px}
+.frow-sub .next-tag{margin-right:0}
 .is-na{opacity:.45;transition:opacity var(--dur) var(--ease)}
 .is-na:hover,.is-na:focus-within{opacity:.8}
 .is-na .na-title{text-decoration:line-through;text-decoration-thickness:1px}
 .na-hidden-note{display:inline-flex;align-items:center;gap:6px;font-size:var(--text-xs);color:var(--text-3)}
 .na-hide-toggle{display:inline-flex;align-items:center;gap:6px;font-size:var(--text-sm);color:var(--text-2);white-space:nowrap}
-/* In lists the toggle waits until the row is hovered or focused; a marked N/A one always shows (a marked
-   Hard path one has its tag). Touch screens always show both. */
+/* In lists the toggle waits until the row is hovered or focused; a marked N/A one always shows (the other
+   marks have their tag, and the Submit next page always shows the star). Touch screens always show all. */
 @media (hover:hover){
-  :is(.recent-dash-list,.report-links,.recent-table tbody) .hard-toggle{opacity:0;transition:opacity var(--dur) var(--ease)}
+  :is(.recent-dash-list,.report-links,.recent-table tbody) :is(.hard-toggle,.next-toggle){opacity:0;transition:opacity var(--dur) var(--ease)}
   :is(.recent-dash-list,.report-links,.recent-table tbody) .na-toggle:not([aria-pressed="true"]){opacity:0;transition:opacity var(--dur) var(--ease)}
   :is(.recent-dash-list li,.report-links li,.recent-table tr):is(:hover,:focus-within) .na-toggle{opacity:1}
+  #next-host .recent-table .next-toggle[aria-pressed="true"]{opacity:1}
 }

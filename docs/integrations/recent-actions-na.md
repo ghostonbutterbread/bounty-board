@@ -48,10 +48,21 @@ Reference: the Recent panel row Ryu liked. Finding rows in the Severity breakdow
 
 - Request (Ryu): a quick icon or right-click to mark a report whose vulnerability is real but whose path is what is wrong (a race, four victim interactions in a row), to stop rereading those and focus on the ones that are easy to send.
 - A second mark on the same store and request code: `ReportMarkState` in `app.py` is the shared base, `ReportNaState` and `ReportHardPathState` name the files; `report-na.js` builds both toggles with `createMark`. Contract in `BACKEND_API.md` (`POST /api/report-hard-path`).
-- It is a tag, not a strikethrough: struck through already means N/A, and these reports are still valid. It is never hidden by default; the Path filter does that, and Focus lists them after the other open findings.
+- It is a tag on a dimmed row, not a strikethrough: struck through already means N/A, and these reports are still valid. (The dimming came with Submit next, below.) It is never hidden by default; the Path filter does that, and Focus lists them after the other open findings.
 - One mark, no reason field: the point is one click. It is manual because the ledger has nothing to derive it from (2 of 391 findings had a usable CVSS vector).
 - Lists show a packet as its main report, so marking from an open packet file (a draft, a PoC) marks the main report.
 - Board state only: agents reading the ledger do not see it.
+
+## Submit next (feat/submit-next, 2026-12-28)
+
+- Branch `feat/submit-next` from `feat/board-fixes-1224` (`3d52022`), target `board-v1.1`. Going live needs Ryu's OK and a restart of `bounty-board.service` only.
+- Request (Ryu): downplay a valid report without changing its severity ("almost strike through it"), and a priority list of reports to submit, so that when one resolves on HackerOne the next is easy to find instead of digging through every report.
+- Downplaying is Hard path; its rows are now dimmed to 0.6 (N/A is 0.45 and struck through), full on hover or focus.
+- The list is a third mark on the same store (`ReportSubmitNextState`, `POST /api/report-submit-next`) and a third `createList` in `recent-reports.js` (`onlyNext`, `defaultOrder`), so it has Recent's filters, sorts, pickers and paging. Contract in `BACKEND_API.md`.
+- Submitted, answered and dropped findings are not offered the star and are not on the page. The mark itself is kept, so a finding set back to not submitted returns to the list.
+- Independent of Hard path and N/A: a starred Hard path report is listed last, a starred N/A one is behind "N/A hidden".
+- No hand-made order: the page starts in Focus order and every column sorts. Focus itself and the other lists are not reordered by the star.
+- Rollback: the page saves its filters as `list.next.*` in `user.conf`. An older server refuses the whole file over a key it does not know, so remove those keys (or restore the backup) when going back.
 
 ## Decisions made
 

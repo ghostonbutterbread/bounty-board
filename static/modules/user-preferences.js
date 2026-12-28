@@ -12,7 +12,7 @@
   ];
   const fields = ['copyOnSelect', 'ctrlCCopy', 'ctrlVPaste', 'shortcut', 'dock'];
   const listFields = ['window', 'order', 'nav', 'hideNa', 'programs', 'platforms', 'lanes', 'subs', 'sevs', 'dups', 'classes', 'paths'];
-  const lists = {recent: 'bounty-board-recent-reports', submissions: 'bounty-board-submissions'};
+  const lists = {recent: 'bounty-board-recent-reports', submissions: 'bounty-board-submissions', next: 'bounty-board-next'};
   const terminalKey = 'bounty-board-terminal:v1';
   const marker = 'bounty-board-preferences-migrated:v1';
   const pendingPrefix = 'bounty-board-preferences-pending:v1:';

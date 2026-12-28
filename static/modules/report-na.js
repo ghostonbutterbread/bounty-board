@@ -1,19 +1,22 @@
-/* Report marks: N/A (feat/board-recent-actions) and Hard path (feat/report-hard-path).
+/* Report marks: N/A (feat/board-recent-actions), Hard path (feat/report-hard-path)
+ * and Submit next (feat/submit-next).
  *
- * Two Board-only yes/no marks on a report file. Neither changes the ledger or
- * the file. The server keeps them in the Board's private state directory
- * (POST /api/report-na, POST /api/report-hard-path), so they show on every device.
+ * Three Board-only yes/no marks on a report file. None changes the ledger or
+ * the file. The server keeps them in the Board's private state directory (POST
+ * /api/report-na, -hard-path and -submit-next), so they show on every device.
  *  - N/A: noise. The row is struck through and dimmed, and lists can hide it.
  *  - Hard path: the bug is real, the way to it is the weak part (many victim
- *    steps, a race, an unlikely setup). The row gets a "Hard path" tag before a
- *    quieter title, lists can filter on it, and Focus puts it last.
+ *    steps, a race, an unlikely setup). The row gets a "Hard path" tag and is
+ *    dimmed, lists can filter on it, and Focus puts it last.
+ *  - Submit next: picked by hand to be submitted. The Submit next page lists the
+ *    picked reports. Not offered (open()) once the finding is submitted or dropped.
  *
  *  - toggleHtml(...) renders the compact toggle; one document-level click
- *    handler handles every [data-na-toggle] and [data-hard-toggle] (Recent view
+ *    handler handles every [data-na-toggle], [data-hard-toggle] and [data-next-toggle] (Recent view
  *    and panel, the program Reports list, the bar above an open report).
  *  - After a save the flag is copied into the loaded lane reports
- *    (ctx.state.data) and a "board-report-na" or "board-report-hard-path" event
- *    ({program, lane, path, na | hard_path}) tells other modules
+ *    (ctx.state.data) and a "board-report-na", "board-report-hard-path" or
+ *    "board-report-submit-next" event ({program, lane, path, <field>}) tells other modules
  *    (recent-reports.js) to update their own copies; then the app re-renders.
  *  - Undo toast posts the opposite value.
  * Keys are the report path relative to the lane's reports/ folder, so moving
@@ -27,7 +30,9 @@
   const split = programId => { const s = String(programId), i = s.indexOf('/'); return i > 0 ? [s.slice(0, i), s.slice(i + 1)] : [null, null]; };
 
   // field: the flag on a report and in the request; attr: the toggle's data-<attr>-toggle.
-  function createMark({field, attr, endpoint, name, icon, cls = '', on, off}) {
+  // words: what setting and clearing it are called, before and after.
+  function createMark({field, attr, endpoint, name, icon, cls = '', on, off,
+    words = {set: `Mark ${name}`, clear: `Unmark ${name}`, isSet: `Marked ${name}`, isClear: `Unmarked ${name}`}}) {
     const UNAVAILABLE = `${name} marks are unavailable: the Board has no private state directory.`;
     // Marks are Board state: they work with the BBH writer off, but need the state dir.
     const available = () => ctx?.state?.data?.capabilities?.[`report_${field}`]?.enabled === true;
@@ -35,7 +40,7 @@
     // compact: the icon alone, for list rows; the name stays in the label and tooltip.
     function toggleHtml({program, lane, path, value, label = '', disabled = null, compact = false}) {
       const blocked = disabled == null ? !available() : disabled;
-      const action = value ? `Unmark ${name}` : `Mark ${name}`;
+      const action = value ? words.clear : words.set;
       return `<button type="button" class="na-toggle${cls}${compact ? ' is-compact' : ''}" data-${attr}-toggle data-na-program="${esc(program)}" data-na-lane="${esc(lane)}" data-na-path="${esc(path)}" aria-pressed="${value ? 'true' : 'false'}" aria-label="${esc(action)}${label ? `: ${esc(label)}` : ''}" title="${esc(blocked ? UNAVAILABLE : value ? on : off)}"${blocked ? ' disabled' : ''}><i class="fa fa-${icon}" aria-hidden="true"></i>${compact ? '' : `<span class="na-toggle-text">${esc(name)}</span>`}</button>`;
     }
 
@@ -71,7 +76,7 @@
       } finally { busy = false; }
       apply(program, lane, path, value);
       const file = path.split('/').pop();
-      const toast = ctx.ui.toast(value ? `Marked ${name}: ${file}. Board only; the file and ledger are unchanged.` : `Unmarked ${name}: ${file}.`, 'success', {timeout: undo ? 10000 : 4500});
+      const toast = ctx.ui.toast(value ? `${words.isSet}: ${file}. Board only; the file and ledger are unchanged.` : `${words.isClear}: ${file}.`, 'success', {timeout: undo ? 10000 : 4500});
       if (undo && toast) {
         const button = document.createElement('button');
         button.type = 'button'; button.className = 'toast-action'; button.textContent = 'Undo';
@@ -95,7 +100,7 @@
       const scope = button.closest('[data-na-scope]')?.dataset.naScope || null;
       set(button.dataset.naProgram, button.dataset.naLane, button.dataset.naPath, button.getAttribute('aria-pressed') !== 'true', {focusKey: scope});
     }, true);
-    return {toggleHtml, set, available, UNAVAILABLE, icon, name};
+    return {toggleHtml, set, available, UNAVAILABLE, icon, name, words};
   }
 
   window.registerBoardModule({name: 'report-na', afterRender(context) { ctx = context; }});
@@ -108,5 +113,15 @@
       on: 'Marked Hard path on the Board: real bug, unlikely to land. Click to unmark.',
       off: 'Mark Hard path: the bug is real, but the way to it is the weak part (many victim steps, a race, an unlikely setup). Board only.'}),
     tagHtml: () => `<span class="hard-tag" title="Real bug, unlikely to land: many victim steps, a race or an unlikely setup"><i class="fa fa-${HARD_ICON}" aria-hidden="true"></i>Hard path</span>`,
+  };
+  const DONE = ['submitted', 'valid', 'duplicate', 'dropped'];
+  window.BoardReportSubmitNext = {
+    ...createMark({field: 'submit_next', attr: 'next', endpoint: '/api/report-submit-next', name: 'Submit next', icon: 'star', cls: ' next-toggle',
+      on: 'On your Submit next list. Click to remove.',
+      off: 'Add to Submit next: your own list of reports to submit. Board only.',
+      words: {set: 'Add to Submit next', clear: 'Remove from Submit next', isSet: 'Added to Submit next', isClear: 'Removed from Submit next'}}),
+    tagHtml: () => '<span class="next-tag" title="On your Submit next list"><i class="fa fa-star" aria-hidden="true"></i>Submit next</span>',
+    // Whether the mark still means something for a report of this finding (null: no finding).
+    open: finding => !DONE.includes(window.BoardFilterBar?.keys.submission(finding ?? null)),
   };
 })();

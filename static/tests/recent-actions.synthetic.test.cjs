@@ -213,7 +213,7 @@ test('Hard path: right-click or icon marks a report, tags it everywhere, Path fi
   const paths=()=>page.locator('.recent-table tr[data-recent-row]').evaluateAll(rs=>rs.map(r=>r.dataset.path));
   const toast=text=>page.locator('.toast').filter({hasText:text});
   const stored=()=>Object.keys(JSON.parse(fs.readFileSync(path.join(base,'state/report-hard-path.json'),'utf8')));
-  // Dashboard: right-click marks. The row stays, tagged, neither struck through nor dimmed.
+  // Dashboard: right-click marks. The row stays, tagged and dimmed (less than N/A), not struck through.
   const row=panelRow(page,REPORT);await row.waitFor();
   assert.equal(await row.locator('.hard-tag').count(),0);
   await row.locator('.recent-where').click({button:'right'});
@@ -222,7 +222,8 @@ test('Hard path: right-click or icon marks a report, tags it everywhere, Path fi
   await row.locator('.hard-tag',{hasText:'Hard path'}).waitFor();
   assert.deepEqual(stored(),[`web_bounty/orchard/web/${REPORT}`]);
   assert.equal(fs.existsSync(path.join(base,'state/report-na.json')),false,'N/A is a separate mark');
-  assert.equal(await row.evaluate(n=>getComputedStyle(n).opacity),'1');
+  await page.mouse.move(0,0);await page.evaluate(()=>document.activeElement?.blur());
+  await until(async()=>await row.evaluate(n=>getComputedStyle(n).opacity)==='0.6','dimmed at rest');
   assert.equal(await row.locator('.na-title').evaluate(n=>getComputedStyle(n).textDecorationLine),'none');
   // The dashboard's finding rows for F001 carry the tag too.
   await page.getByRole('button',{name:'By class',exact:true}).click();
@@ -275,19 +276,74 @@ test('Hard path: right-click or icon marks a report, tags it everywhere, Path fi
   await page.locator('#report-finding-host').getByRole('button',{name:/^Mark Hard path/}).waitFor();
 }));
 
+test('Submit next: a star adds a report to its own page; submitting it takes it off; unreadable marks are not an empty list',{timeout:150000},()=>withBoard('writer',async({page,url,base,finding})=>{
+  const L010='L010-email-race/lantern.example-race-condition-L010.md', F006='findings/medium/F006 - Reflected XSS in search suggestions.md';
+  const viewRow=file=>page.locator(`.recent-table tr[data-path="${file}"]`);
+  const paths=()=>page.locator('.recent-table tr[data-recent-row]').evaluateAll(rs=>rs.map(r=>r.dataset.path));
+  const store=path.join(base,'state/report-submit-next.json');
+  // Nothing picked yet: the page says how to add one.
+  await page.locator('.nav a[data-view="next"]').click();
+  await page.locator('#next-host .empty',{hasText:'Nothing picked yet'}).waitFor();
+  assert.equal(await page.title(),'Submit next · Bounty Board');
+  assert.equal(new URL(page.url()).hash,'#/submit-next?within=all&order=focus');
+  // Star from the dashboard (right-click) and from Recent (the row's star). A submitted report offers neither.
+  await page.goto(`${url}#/dashboard`);await page.reload();
+  await panelRow(page,REPORT).locator('.recent-where').click({button:'right'});
+  await page.locator('.context-menu').getByRole('menuitem',{name:'Add to Submit next'}).click();
+  await panelRow(page,REPORT).locator('.next-tag').waitFor();
+  assert.equal(await panelRow(page,REPORT2).locator('[data-next-toggle]').count(),0,'F002 is submitted');
+  await page.goto(`${url}#/recent?within=all&order=newest`);await page.reload();
+  for(const file of [F006,L010]){await viewRow(file).hover();await viewRow(file).getByRole('button',{name:/^Add to Submit next/}).click();await viewRow(file).locator('.next-tag').waitFor();}
+  assert.equal(Object.keys(JSON.parse(fs.readFileSync(store,'utf8'))).length,3);
+  // Hard path stays its own mark: a starred report with a hard path goes last on the page.
+  await viewRow(REPORT).hover();await viewRow(REPORT).getByRole('button',{name:/^Mark Hard path/}).click();await viewRow(REPORT).locator('.hard-tag').waitFor();
+  // The page: only the starred ones, best first, without the tag every row would carry.
+  await page.locator('.nav a[data-view="next"]').click();
+  await until(async()=>JSON.stringify(await paths())===JSON.stringify([L010,F006,REPORT]),'starred reports in Focus order');
+  assert.equal(await page.locator('#next-host .next-tag').count(),0);
+  assert.equal(await page.locator('#next-host [data-recent-sort-reset]').count(),0,'Focus is this page\'s own order');
+  // Marking one submitted: it dims in place, then is gone for good.
+  await viewRow(L010).locator('[data-recent-pick="sub"]').click();
+  await page.getByRole('menu',{name:'Submission'}).getByRole('menuitemradio',{name:'Submitted',exact:true}).click();
+  await until(()=>finding('lantern','L010').submission?.state==='submitted','saved to the ledger');
+  await until(async()=>(await viewRow(L010).getAttribute('data-stale'))==='true','dimmed');
+  await page.locator('[data-recent-refresh]').click();
+  await until(async()=>JSON.stringify(await paths())===JSON.stringify([F006,REPORT]),'submitted one left the list');
+  // The star takes one off; Undo puts it back.
+  await viewRow(F006).getByRole('button',{name:/^Remove from Submit next/}).click();
+  await until(async()=>(await viewRow(F006).getAttribute('data-stale'))==='true','unstarred row dims');
+  await page.locator('.toast').filter({hasText:'Removed from Submit next: F006'}).getByRole('button',{name:'Undo'}).click();
+  await until(async()=>(await viewRow(F006).getAttribute('data-stale'))===null,'back on the list');
+  // Its sort and filters are its own and are remembered on the server.
+  await page.locator('#next-order').selectOption('newest');
+  await until(()=>page.evaluate(async()=>(await (await fetch('/api/user-preferences')).json()).preferences['list.next.order']==='"newest"'),'order saved');
+  await page.goto(`${url}#/submit-next`);await page.reload();
+  await page.waitForFunction(()=>location.hash==='#/submit-next?within=all&order=newest');
+  // The program's Reports list and the bar above an open report have it too.
+  await page.goto(`${url}#/programs/web_bounty%2Forchard/web/reports/${encodeURIComponent(REPORT)}`);await page.reload();
+  await page.locator('#report-finding-host').getByRole('button',{name:/^Remove from Submit next/}).waitFor();
+  assert.equal(await page.locator('[data-report-browser] .next-tag').count(),2);
+  // A store that cannot be read says so instead of looking empty.
+  fs.writeFileSync(store,'{not json');
+  await page.goto(`${url}#/submit-next`);await page.reload();
+  await page.locator('#next-host .empty',{hasText:'could not be read'}).waitFor();
+  assert.match(await page.locator('#next-host [data-recent-status]').innerText(),/Submit next marks are unavailable/);
+}));
+
 test('a Board server without Hard path marks: the toggle is off and the list says so, N/A still works',{timeout:90000},()=>withBoard('writer',async({page,url})=>{
   // New browser code against the old server (a merge before the restart): its answers lack the new fields.
   const strip=async(route,edit)=>{const response=await route.fetch();const body=await response.json();edit(body);await route.fulfill({response,json:body});};
-  await page.route('**/api/recent-reports?*',route=>strip(route,b=>{delete b.hard_path_available;delete b.facets.hard_paths;for(const i of b.items)delete i.hard_path;}));
+  await page.route('**/api/recent-reports?*',route=>strip(route,b=>{delete b.hard_path_available;delete b.submit_next_available;delete b.facets.hard_paths;for(const i of b.items){delete i.hard_path;delete i.submit_next;}}));
   await page.goto(`${url}#/recent?within=all&order=newest`);await page.reload();
   const row=page.locator(`.recent-table tr[data-path="${REPORT}"]`);await row.waitFor();
   assert.equal(await row.locator('[data-hard-toggle]').isDisabled(),true);
+  assert.equal(await row.locator('[data-next-toggle]').isDisabled(),true);
   assert.equal(await row.locator('[data-na-toggle]').isDisabled(),false);
   assert.match(await page.locator('[data-recent-status]').innerText(),/Hard path marks are unavailable/);
 }));
 
 test('no Board state directory: N/A and Hard path toggles are disabled with the reason',{timeout:90000},()=>withBoard('nostate',async({page})=>{
-  for(const kind of ['na','hard']){
+  for(const kind of ['na','hard','next']){
     const toggle=panelRow(page,REPORT).locator(`[data-${kind}-toggle]`);
     await toggle.waitFor();
     assert.equal(await toggle.isDisabled(),true);
