@@ -68,8 +68,7 @@ test('the agent that wrote the report is on screen when the report opens; a repo
     await pick(page, REPORT);
     await attached(page, 'w1:p3');
     // Closed by the user: not again for this report, also after a reload; the button still opens it.
-    await page.evaluate(() => window.BoardTerminal.toggle?.(false));
-    if (await T(page, 'open')) await page.locator('[data-term-toggle]').first().click();
+    await page.locator('#term-drawer [data-term-close]').click();
     assert.equal(await T(page, 'open'), false);
     await pick(page, OTHER); await pick(page, REPORT);
     await settled(page);
@@ -134,6 +133,18 @@ test('a choice made in the drawer is kept over the agent that opened by itself, 
     await attached(page, 'w1:p4');
     await settled(page);
     assert.equal(await T(page, 'activeTab'), chosen);
+  });
+});
+
+test('the Terminal button switches from an agent that opened by itself to the shell', {timeout: 180000}, async () => {
+  await withFixture('', async ({page, base}) => {
+    await open(page, base);
+    await attached(page, 'w1:p2');
+    await page.locator('[data-term-toggle]').first().click();
+    await page.waitForFunction(() => window.BoardTerminal.open && window.BoardTerminal.activeTab() === 'terminal' && window.BoardTerminal.status === 'connected', null, {timeout: 20000});
+    assert.equal(await savedOpen(page), true);
+    await page.locator('[data-term-toggle]').first().click();
+    assert.equal(await T(page, 'open'), false, 'now it closes, as before');
   });
 });
 

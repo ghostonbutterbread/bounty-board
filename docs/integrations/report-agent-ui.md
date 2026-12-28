@@ -56,6 +56,7 @@ Opening a report opens the drawer on the agent working on it, if one is running 
 
 - Nothing is started or resumed for this, and agents that only work in the same lane or program are never picked.
 - It applies to this report only: `prefs.open` is not changed, so a report without an agent keeps the drawer as the user left it. Picking another tab or opening an agent by hand in that drawer does save it as open.
+- The Terminal button of the report switches from that agent to the shell; the × and the shortcut close the drawer.
 - Not when the user closed the drawer or the agent's tab on this report (sessionStorage `bounty-board-agent-closed:v1`, 50 reports, this browser tab), picked the Terminal tab for it, has the Agent menu open, or the answer took longer than 8 s.
 - The agent takes the keyboard only when nothing else is using it: not from the editor, a field, a dialog or a menu, and not on phones.
 - That focus is not counted as looking at the agent, so a finished one stays "done" in Herdr until it is used.

@@ -148,7 +148,7 @@ test('non-live report view: the Reports heading row sticks with Terminal and Age
 });
 
 test('Edit, Split and Preview from the bar: remembered across reports and reloads, synced by line, block controls kept',{timeout:180000},async()=>{
-  await withAgentFixture('tailnet',async({base,file,page:open})=>{
+  await withAgentFixture('tailnet,noagents',async({base,file,page:open})=>{
     const page=await open();
     await openReport(page,base);
     assert.deepEqual(await pressed(page),['edit']);

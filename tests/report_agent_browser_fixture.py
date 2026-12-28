@@ -11,6 +11,7 @@ MODE is a comma list (always tailnet identity):
   down       the Board has --terminal-url but no terminal service answers
   nolive     the Board runs without live editing (the non-live report view)
   notokenflag  the service runs without --report-agent-token-file (login not editable)
+  noagents   Herdr runs no agents (one in the opened report's folder would show by itself)
 
 The service runs in this process with the TEST-ONLY local backend, the fake CLI
 (tests/fake_agent_cli.py) as "claude", a fake TLS model upstream (never
@@ -69,7 +70,7 @@ def main():
         os.close(fd)
     herdr_state, herdr_log = target / 'herdr-state.json', target / 'herdr-log.jsonl'
     real_lane = os.path.realpath(lane)
-    herdr_state.write_text(json.dumps({'agents': [
+    herdr_state.write_text(json.dumps({'agents': [] if 'noagents' in modes else [
         herdr_agent('w1:p1', 'term_a1', 'uuid-a', 'idle', 10, program, title='Program-wide recon'),
         herdr_agent('w1:p2', 'term_b2', '/home/u/.omp/sessions/b.jsonl', 'working', 30, real_lane + '/reports/D1-sqli-login',
                     kind='omp', title='Lane hunter on D1'),

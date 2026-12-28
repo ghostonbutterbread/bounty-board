@@ -1454,7 +1454,8 @@
     button.setAttribute('aria-expanded', String(wantsOpen()));
     button.title = `Sandbox terminal (${shortcutText()})`;
     button.innerHTML = '<i class="fa fa-terminal" aria-hidden="true"></i><span>Terminal</span>';
-    button.addEventListener('click', () => toggle());
+    // Over an agent that opened by itself, Terminal means the shell, not "close what I did not open" (× and the shortcut do).
+    button.addEventListener('click', () => { if (autoOpen && activeTab !== 'terminal' && !blocked()) openTab('terminal'); else toggle(); });
     const reason = document.createElement('span');
     reason.className = 'hint term-reason';
     reason.dataset.termReason = '';

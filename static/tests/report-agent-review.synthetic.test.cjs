@@ -95,9 +95,7 @@ test('U3: a tab terminal re-created on every reopen keeps one guard set; the scr
 });
 
 test('mount race: no shell attaches before the mount answer for the current report; a late answer for an earlier report is ignored',{timeout:180000},async()=>{
-  await withFixture('',async({base,newPage,herdr_state})=>{
-    // No running agent: one in D1's folder would be on screen by itself instead of the shell (report-agent-attach).
-    fs.writeFileSync(herdr_state,JSON.stringify({agents:[],busy:[]}));
+  await withFixture('',async({base,newPage})=>{
     const page=await newPage();
     const sockets=[];
     page.on('websocket',ws=>sockets.push(ws.url()));
