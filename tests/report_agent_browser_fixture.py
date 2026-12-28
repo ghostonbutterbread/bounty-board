@@ -118,6 +118,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if connect:
+            connect.close()   # waits for the attach clients: they log their end into DIR, which the test deletes next
         if upstream:
             upstream.close()
 

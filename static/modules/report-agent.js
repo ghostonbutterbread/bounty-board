@@ -255,6 +255,36 @@
       if (hasSession()) { ensureAgentTab(); BT()?.openTab?.('agent'); }
     }
   }
+  // Opening a report shows the agent working on it, if one is running: the report's own sandbox agent,
+  // else a Herdr agent (the session that wrote it, one running in its finding folder, or the pane it was
+  // written in), else the sandbox agent that just ended. Nothing is started or resumed here.
+  const ATTACH_WITHIN = 8000;   // a slower answer comes too late: the user is reading by then
+  async function attachOnOpen(key, polled, listed) {
+    const opened = Date.now();
+    try {
+      await polled;
+      if (key !== selKey) return;
+      if (!running()) await listed;
+      if (key !== selKey || Date.now() - opened > ATTACH_WITHIN) return;
+      const T = BT(), item = running() ? null : await workingAgent();
+      if (key !== selKey || pop) return;   // the Agent menu is open: the user is choosing by hand
+      if (item) {
+        const id = connectId(item);
+        if (T?.autoOpens?.(id) && registerConnect(item)) T.autoOpenTab(id);
+      } else if (hasSession()) { ensureAgentTab(); T?.autoOpenTab?.('agent'); }
+    } catch (error) { console.error('Opening the report\'s agent failed:', error); }
+    finally { if (key === selKey) BT()?.agentSettled?.(); }
+  }
+  async function workingAgent() {
+    if (agentsView.key !== selKey) return null;
+    const items = agentsView.items, lane = `${sel.family}/${sel.program}/${sel.lane}`;
+    const wrote = items.find(item => item.author_match === 'session');
+    if (wrote || !items.length) return wrote || null;
+    // The finding folder as the terminal service resolves it (terminal_sandbox.py resolve_mount): 'reports/<FID>-…'.
+    const mount = await BT()?.mountReady?.(), folder = mount?.ok && mount.folder ? `${lane}/${mount.folder}` : null;
+    return (folder && items.find(item => item.cwd_relative === folder || item.cwd_relative?.startsWith(`${folder}/`)))
+      || items.find(item => item.author_match === 'pane') || null;
+  }
   let soonPoll = false;
   async function pollSession() {
     soonPoll = false;
@@ -1129,7 +1159,8 @@
       const was = at; at = `${event.screenX},${event.screenY}`;
       if (event.isTrusted && was !== null && was !== at) present();
     };
-    const onFocus = () => { if (Date.now() - lastInput < OPENED_WITHIN) present(); };
+    // Not when the drawer opened by itself with the report (attachOnOpen): that click was on the report.
+    const onFocus = () => { if (!BT()?.autoFocusing && Date.now() - lastInput < OPENED_WITHIN) present(); };
     const listeners = [['keydown', onInput], ['pointerdown', onInput], ['pointerup', onInput], ['wheel', onInput], ['pointermove', onMove], ['focusin', onFocus]];
     for (const [type, fn] of listeners) el.addEventListener(type, fn, {capture: true, passive: true});
     return {
@@ -1195,9 +1226,9 @@
       const q = new URLSearchParams({kind: 'connect', pane: item.pane_id, terminal_id: item.terminal_id, session_ref: item.session_ref}).toString();
       const key = selKey;
       T.registerTab({id, label: short ? `${kind} · ${short}` : kind, title: `${kind}: ${item.title || item.pane_id} (real session on Hoster)`, heading: 'Hoster', closable: true,
-        onClose: () => { if (key === selKey) rememberConnect(item, false); },
+        onClose: () => { if (key === selKey) { rememberConnect(item, false); T.noteClosed?.(true); } },
         connect: (container, tabApi) => {
-          tabApi.setMeta('Real session on Hoster, no sandbox. Typing goes to the agent.');
+          tabApi.setMeta(`Real session on Hoster, no sandbox. Typing goes to the agent.${item.author_match === 'pane' ? ' It runs in the pane this report was written in, but may be another conversation.' : ''}`);
           let ended = false, noted = false, handle = null;
           const presence = watchPresence(container, message => !!handle?.send(message));
           handle = attachSocket(id, container, tabApi, q, {
@@ -1538,8 +1569,7 @@
         closePopover(); closeConvert();
         agentsView.author = null; agentsView.key = '';
         restoreConnectTabs();
-        loadConfig().then(() => { if (key === selKey) loadAgents(true); });
-        firstPoll(key);
+        attachOnOpen(key, firstPoll(key), loadConfig().then(() => (key === selKey ? loadAgents(true) : null)));
       }
       placeButton();
       paintButton();
@@ -1548,6 +1578,6 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden && sel) schedulePoll(0); });
 
   // For synthetic browser tests and diagnostics only.
-  window.BoardReportAgent = {get session() { return {...session}; }, get config() { return config; }, tabTerm: id => handles.get(id)?.term || null, unavailable,
+  window.BoardReportAgent = {attaches: true, get session() { return {...session}; }, get config() { return config; }, tabTerm: id => handles.get(id)?.term || null, unavailable,
     cleanupAll, confirm: confirmDialog, openAgentKey: OPEN_AGENT, keyOf};
 })();

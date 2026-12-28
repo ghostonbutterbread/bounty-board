@@ -46,6 +46,21 @@ Each block bar in the preview (play, Run, Checked) gets "Convert" before Checked
 - **Decision: the shell attaches only when its tab is shown.** Opening the drawer on the Agent or a connect tab does not start a shell viewer; picking Terminal does. Typing from a block's play/Run switches to the Terminal tab.
 - The ports chip (sibling session) can use `BoardTerminal.slot('ports')` in the header as before; the tab strip is a separate row and does not touch the slots.
 
+### The agent of an opened report shows by itself
+
+Opening a report opens the drawer on the agent working on it, if one is running (`attachOnOpen` in `report-agent.js`):
+
+1. the report's own sandbox agent;
+2. else a running Herdr agent: the session that added the finding (`author_match: "session"`), then one whose folder is the finding folder as `/api/mount` resolves it, then the agent in the pane the finding was written in (`"pane"`; the header says it may be another conversation);
+3. else a sandbox agent that ended and is still shown.
+
+- Nothing is started or resumed for this, and agents that only work in the same lane or program are never picked.
+- It applies to this report only: `prefs.open` is not changed, so a report without an agent keeps the drawer as the user left it. Picking another tab or opening an agent by hand in that drawer does save it as open.
+- Not when the user closed the drawer or the agent's tab on this report (sessionStorage `bounty-board-agent-closed:v1`, 50 reports, this browser tab), picked the Terminal tab for it, has the Agent menu open, or the answer took longer than 8 s.
+- The agent takes the keyboard only when nothing else is using it: not from the editor, a field, a dialog or a menu, and not on phones.
+- That focus is not counted as looking at the agent, so a finished one stays "done" in Herdr until it is used.
+- With the drawer already open, the shell waits until this is settled (at most `RESTORE_WAIT`), so none is started for a report whose agent takes its place.
+
 ### Connect to running agents
 
 In the popover, under the start form or the live section: "Agents on Hoster", loaded from `GET /api/agents/active?<selector>`, lane matches first, then program matches (stable within each). "Show all" (`aria-pressed`) reloads with `all=1` and the heading reads "All agents on Hoster"; because `all=1` carries no selector (its items all have `match: null`), the scoped list is fetched alongside and its matches are carried over, so lane and program agents still come first. Rows follow the Recent row: title and a muted monospace subline (`cwd_relative`, or "outside Shared") on the left; pills on the right on one line ("escaped" warning when `unsafe_chars`, agent kind Claude/OMP, status working/idle/blocked/done). Every string is set with `textContent`; escaped values are shown as the service escaped them. The copy says: "These are the agents' real sessions on Hoster, outside any sandbox. What you type goes straight to the agent." A connect tab's drawer heading reads "Hoster" (not "Sandbox") and its meta says "Real session on Hoster, no sandbox. Typing goes to the agent." With connect off the section is one muted line: "Connecting to running agents is off on this Board."

@@ -140,6 +140,28 @@
     clearTimeout(restoreTimer); restoreTimer = null;
     if (drawer && !drawer.hidden && activeTab === 'terminal') connect();
   }
+  // Opened by itself for this report's agent (autoOpenTab): this report only, so the saved
+  // open/closed choice (prefs.open) stays as the user left it.
+  let autoFocusing = false;
+  let autoOpen = false, touched = false;   // touched: the user opened or closed the drawer since the report opened
+  const wantsOpen = () => prefs.open || autoOpen;
+  // The user chose something in a drawer that had opened by itself: from here on it is their open drawer.
+  function keepOpen() {
+    if (!autoOpen) return;
+    autoOpen = false; touched = true; prefs.open = true;
+    savePrefs(); noteClosed(false);
+  }
+  const AGENT_WAIT = '(agent)';   // restoreTab while report-agent.js looks for that agent
+  // Reports whose drawer or agent tab the user closed in this browser tab: not opened by itself again.
+  const CLOSED = 'bounty-board-agent-closed:v1';
+  function readClosed() {
+    try { const v = JSON.parse(sessionStorage.getItem(CLOSED) || '[]'); return Array.isArray(v) ? v.filter(k => typeof k === 'string') : []; } catch { return []; }
+  }
+  function noteClosed(closed) {
+    if (!selKey) return;
+    const rest = readClosed().filter(k => k !== selKey);
+    try { sessionStorage.setItem(CLOSED, JSON.stringify(closed ? [...rest, selKey].slice(-LAYOUT_MAX) : rest)); } catch {}
+  }
   const maxPref = () => current?.maximized === true;
 
   // -- extension points for other modules (window.BoardTerminal) ----------------
@@ -555,7 +577,7 @@
 
   async function connect() {
     clearTimeout(connectTimer); connectTimer = null;
-    if (!sel || !prefs.open || !drawer || drawer.hidden || blocked()) return;
+    if (!sel || !wantsOpen() || !drawer || drawer.hidden || blocked()) return;
     if (!mountKnown) { if (activeTab === 'terminal') setStatus('connecting'); return; }   // loadMount calls connect() again
     if (restoreTab && activeTab === 'terminal' && !shellWanted) { setStatus('connecting'); return; }   // settleRestore calls connect() again
     // The shell attaches once its tab is shown (a drawer opened on an Agent or
@@ -573,7 +595,7 @@
       setStatus('unavailable'); scheduleRetry(); return;
     }
     try { await loadXterm(); } catch { setStatus('unavailable'); note('The terminal library could not be loaded.'); return; }
-    if (key !== selKey || !prefs.open) return;
+    if (key !== selKey || !wantsOpen()) return;
     ensureTerm();
     const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${base}ws?${query(sel)}`);
     socket.binaryType = 'arraybuffer';
@@ -919,13 +941,14 @@
   // outside a finding folder; the shell itself never attaches there.
   function toggle(force, allowBlocked) {
     if (!sel) return;
-    const next = force === undefined ? !prefs.open : force;
+    const next = force === undefined ? !wantsOpen() : force;
     if (next && blocked() && !allowBlocked) return;
-    if (next && !prefs.open) {
+    if (next && !wantsOpen()) {
       const active = document.activeElement;
       returnFocus = active && active !== document.body && !drawer?.contains(active) ? active : null;
     }
-    const closing = !next && prefs.open;
+    const closing = !next && wantsOpen();
+    touched = true; autoOpen = false; noteClosed(!next);
     prefs.open = next;
     savePrefs();
     showDrawer(prefs.open);
@@ -1011,7 +1034,7 @@
   async function onDrawerClick(event) {
     const target = event.target.closest('button,a');
     if (!target) return;
-    if (target.matches('[data-term-tab-select]')) { selectTab(target.dataset.termTabSelect); focusActive(); }
+    if (target.matches('[data-term-tab-select]')) { if (target.dataset.termTabSelect !== activeTab) keepOpen(); selectTab(target.dataset.termTabSelect); focusActive(); }
     else if (target.matches('[data-term-tab-close]')) {
       const tab = tabs.get(target.dataset.termTabClose);
       removeTab(target.dataset.termTabClose);
@@ -1089,6 +1112,8 @@
     tabs.delete(id);
     delete notes[id];
     if (activeTab !== id) { paintTabs(); return; }
+    // A drawer that opened only for this agent closes with it, instead of starting a shell nobody asked for.
+    if (autoOpen && !tabs.size) { activeTab = 'terminal'; paintTabs(); toggle(false); return; }
     // Outside a finding folder there is no shell: show another tab, or close the drawer.
     const next = blocked() ? [...tabs.keys()][0] : 'terminal';
     if (next) selectTab(next);
@@ -1137,7 +1162,9 @@
       if (tabs.get(tab.id) !== tab || tab.handle !== pending || !drawer || drawer.hidden) return;
       try { tab.handle = tab.connect(tab.el, tabApi(tab)) || {}; }
       catch (error) { console.error('Terminal tab failed:', error); setNote(tab.id, 'This tab could not start.'); tab.handle = {}; }
-      if (activeTab === tab.id) focusActive();
+      const quiet = tab.quiet; tab.quiet = false;
+      if (activeTab !== tab.id || (quiet && !keyboardFree())) return;
+      focusActive(quiet);
     }, () => {
       if (tab.handle === pending) { tab.handle = null; tabApi(tab).setStatus('error', 'Error'); setNote(tab.id, 'The terminal library could not be loaded.'); }
     });
@@ -1157,7 +1184,8 @@
   // Opens the drawer (if the report has a terminal) on that tab and focuses it.
   function openTab(id) {
     if (!sel || (id === 'terminal' ? blocked() : !tabs.has(id))) return false;
-    if (!drawer || drawer.hidden || !prefs.open) {
+    keepOpen();
+    if (!drawer || drawer.hidden || !wantsOpen()) {
       activeTab = id;   // showDrawer attaches the active tab
       toggle(true, id !== 'terminal');
     }
@@ -1165,10 +1193,39 @@
     focusActive();
     return true;
   }
-  function focusActive() {
+  // The running agent of the report that was just opened (report-agent.js): shown without being asked for.
+  // Not when the user closed it here before, or already chose something else in the drawer.
+  function autoOpens(id) {
+    if (!sel || touched || readClosed().includes(selKey)) return false;
+    const picked = rememberedTab();
+    return !picked || picked === id || (picked !== 'terminal' && !tabs.has(picked));
+  }
+  function autoOpenTab(id) {
+    if (!tabs.has(id) || !autoOpens(id)) return false;
+    const tab = tabs.get(id);
+    tab.quiet = true;   // it takes the keyboard only when nothing else is using it (attachActiveTab)
+    if (!wantsOpen() || !drawer || drawer.hidden) {
+      autoOpen = !prefs.open;
+      activeTab = id;
+      showDrawer(true);
+    }
+    return selectTab(id);
+  }
+  function keyboardFree() {
+    const el = document.activeElement;
+    if (narrow() || document.querySelector('dialog[open], [data-agent-popover], #ui-layer .popover')) return false;   // phones: no keyboard popping up
+    return !el || !(el.matches('input, select, textarea, [contenteditable=""], [contenteditable="true"]') || el.closest('.CodeMirror, #live-report-host, [role="dialog"], [role="menu"]'));
+  }
+  // auto: the drawer opened by itself (autoOpenTab). Focus moves a frame later, so whether the keyboard is
+  // still free is asked again then; report-agent.js does not count this focus as looking at the agent.
+  function focusActive(auto) {
     if (activeTab === 'terminal') { if (term) term.focus(); else wantFocus = true; return; }
     const handle = tabs.get(activeTab)?.handle;
-    if (handle?.focus) requestAnimationFrame(() => handle.focus());
+    if (handle?.focus) requestAnimationFrame(() => {
+      if (auto && !keyboardFree()) return;
+      autoFocusing = !!auto;
+      try { handle.focus(); } finally { autoFocusing = false; }
+    });
   }
   function paintTabs() {
     const strip = drawer?.querySelector('[data-term-tabs]');
@@ -1242,7 +1299,7 @@
   function typeText(text, run) {
     if (blocked() || unsafeText(text)) return;  // never send control characters, whatever the caller
     text = text.replace(/\n+$/, '');            // typing alone never presses Enter
-    if (!prefs.open) toggle(true);
+    if (!wantsOpen()) toggle(true);
     if (activeTab !== 'terminal') selectTab('terminal');
     const action = () => {
       termSize.used();   // the text goes to a terminal of this screen's size
@@ -1394,7 +1451,7 @@
     button.className = 'button subtle term-toggle';
     button.dataset.termToggle = '';
     button.setAttribute('aria-controls', 'term-drawer');
-    button.setAttribute('aria-expanded', String(!!prefs.open));
+    button.setAttribute('aria-expanded', String(wantsOpen()));
     button.title = `Sandbox terminal (${shortcutText()})`;
     button.innerHTML = '<i class="fa fa-terminal" aria-hidden="true"></i><span>Terminal</span>';
     button.addEventListener('click', () => toggle());
@@ -1417,8 +1474,9 @@
     });
     document.querySelectorAll('[data-term-reason]').forEach(el => { el.textContent = message; el.hidden = !message; });
     if (message && drawer && !drawer.hidden && activeTab === 'terminal') showDrawer(false);
-    else if (!message && prefs.open && drawer?.hidden && sel) showDrawer(true);
+    else if (!message && wantsOpen() && drawer?.hidden && sel) showDrawer(true);
   }
+  let mountLoad = null;   // settles when the current report's /api/mount answer is in
   async function loadMount() {
     const key = selKey;
     let result = null;
@@ -1441,7 +1499,7 @@
       const next = base && host?.dataset.path ? {family: host.dataset.family, program: host.dataset.program, lane: host.dataset.lane, path: host.dataset.path} : null;
       if (!next) {
         document.querySelectorAll('[data-term-toggle],[data-term-reason],[data-term-controls]').forEach(el => el.remove());
-        if (sel) { sel = null; selKey = ''; clearInterval(pollTimer); pollTimer = null; clearTabs(); shellWanted = false; restoreTab = null; clearTimeout(restoreTimer); if (drawer) { drawer.hidden = true; disconnect(); layout(); } emitClosed(); }
+        if (sel) { sel = null; selKey = ''; clearInterval(pollTimer); pollTimer = null; clearTabs(); shellWanted = false; autoOpen = false; restoreTab = null; clearTimeout(restoreTimer); if (drawer) { drawer.hidden = true; disconnect(); layout(); } emitClosed(); }
         return;
       }
       placeToggle(host);
@@ -1450,13 +1508,15 @@
       if (key !== selKey) {
         sel = next; selKey = key; checks = {}; checksOk = false; info = null; pending = []; mount = null; mountKnown = false; status = 'idle';
         disconnect(); clearTabs(); shellWanted = false; emitClosed(); retry = 0;
+        autoOpen = touched = false;
         const remembered = rememberedTab();
-        restoreTab = remembered && remembered !== 'terminal' ? remembered : null;
+        // Nothing chosen here yet: the shell waits until report-agent.js knows whether an agent takes its place.
+        restoreTab = remembered ? (remembered !== 'terminal' ? remembered : null) : window.BoardReportAgent?.attaches ? AGENT_WAIT : null;
         clearTimeout(restoreTimer);
         restoreTimer = restoreTab ? setTimeout(settleRestore, RESTORE_WAIT) : null;
         if (term) term.reset();
         loadChecks();
-        loadMount();
+        mountLoad = loadMount();
         clearInterval(pollTimer);
         pollTimer = setInterval(() => { if (!document.hidden) loadChecks(); }, 5000);
         showDrawer(!!prefs.open);
@@ -1575,7 +1635,11 @@
     // actions and the /api/mount answer ('mount' event too).
     registerTab, updateTab, removeTab, openTab, registerBlockAction, refreshBlocks: () => schedule(), connectTerminal,
     activeTab: () => activeTab, tabs: () => [...tabs.keys()], mount: () => (mount ? {...mount} : null),
+    mountReady: async () => { await mountLoad; return mount ? {...mount} : null; },
     // Per-report layout: the tab this report had, and "nothing more to restore" for modules that know.
     rememberedTab, settleRestore,
+    // The agent of a report that was just opened: may it show by itself, show it, "there is none", "the user closed it".
+    autoOpens, autoOpenTab, agentSettled: () => { if (restoreTab === AGENT_WAIT) settleRestore(); }, noteClosed,
+    get autoFocusing() { return autoFocusing; },
     get open() { return !!drawer && !drawer.hidden; }};
 })();

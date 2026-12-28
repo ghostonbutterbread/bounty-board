@@ -500,11 +500,12 @@ test('popover start, Agent tab output and typing through the filter, status dot,
     assert.match(await start.textContent(),/Convert to Python/);
     await pop.locator('select[name="agent-model"]').selectOption('opus');   // per-run override
     await start.click();
-    await page.locator('#term-drawer [data-term-tabs]').waitFor({timeout:15000});
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:15000});   // D1's running agent was on screen until now
     assert.deepEqual(page.starts[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},task:{kind:'poc_format',format:'python',note:'Keep the curl as a fallback.'},cli:'claude',model:'opus',permissions:'ask',effort:'high'});
     assert.equal(await pop.count(),0,'popover closes after start');
     // Drawer on the Agent tab.
-    assert.deepEqual(await page.locator('[data-term-tab-select]').allTextContents(),['Terminal','Agent']);
+    // D1's running agent may have its tab too: it shows by itself when the report opens.
+    assert.deepEqual((await page.locator('[data-term-tab-select]').allTextContents()).filter(t=>!t.includes('Lane hunter on D1')),['Terminal','Agent']);
     assert.equal(await page.locator('[data-term-tab-select="agent"]').getAttribute('aria-selected'),'true');
     let text=await waitTab(page,'agent',/READY/,'the fake CLI start');
     assert.match(text,/FAKE-CLI-START/);
@@ -931,6 +932,7 @@ test('live settings: model, reasoning and mode chips restart the running agent w
     assert.deepEqual(reconfigures[0],{selector:{family:'web_bounty',program:'synthetic-term',lane:'web',path:REPORT},model:'claude-opus-5'});
     let text=await waitTab(page,'agent',/ARGV \["--continue", ?"--model", ?"claude-opus-5"/,'restart with the new model');
     assert.equal(await page.locator('dialog').count(),0,'no question while the agent waits');
+    await page.waitForFunction(()=>window.BoardReportAgent.session.state==='waiting',null,{timeout:20000});   // a working agent asks first
     await head.locator('select[name="drawer-live-effort"]').waitFor();
     await page.locator('#term-drawer select[name="drawer-live-effort"]').selectOption('max');
     await page.waitForFunction(()=>window.BoardReportAgent.session.effort==='max',null,{timeout:15000});
@@ -1087,8 +1089,9 @@ test('spawn non-sandbox agents: report popover in the report folder, Agents page
     await dismissToasts(page);
     for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`popover-spawn-${t}`,pop);}
     await theme(page,'light');
+    const shown=await page.evaluate(()=>window.BoardTerminal.activeTab());   // D1's running agent, on screen by itself
     await pop.locator('[data-agent-action="spawn"]').click();
-    await page.waitForFunction(()=>String(window.BoardTerminal.activeTab()||'').startsWith('connect-'),null,{timeout:20000});
+    await page.waitForFunction(old=>{const id=String(window.BoardTerminal.activeTab()||'');return id.startsWith('connect-')&&id!==old;},shown,{timeout:20000});
     const tabId=await page.evaluate(()=>window.BoardTerminal.activeTab());
     await waitTab(page,tabId,/ATTACHED w2:p1/,'the spawned agent');
     const laneReal=fs.realpathSync(lane), packet=fs.realpathSync(path.join(lane,'reports','D1-sqli-login'));
