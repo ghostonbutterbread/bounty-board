@@ -3,7 +3,8 @@
 The index is a read-only view built with the same safe readers the Board uses
 (`read_file`, `ledger`). A single background thread refreshes it incrementally:
 a lane's ledger is re-parsed only when its stat signature changes and a report
-is re-read only when its (mtime, size, inode) changes. Each lane is replaced
+is re-read only when its (mtime, size, inode) changes; a lane where nothing
+changed is kept as it is, so a pass mostly costs the walk. Each lane is replaced
 atomically, so searches never wait for a refresh; the only lock is the pass
 lock that serializes refreshes. Nothing here writes to the data root.
 """
@@ -44,6 +45,11 @@ def packet_meta(rel):
 
 def fold(text):
     """Lowercase without changing length, so offsets map back to the original."""
+    low = text.lower()
+    # Whole-string lowering differs from the per-character rule below in two cases only: a character
+    # that lowers to several, and the capital sigma, whose lowercase depends on its place in the word.
+    if len(low) == len(text) and '\u03a3' not in text:
+        return low
     return ''.join(c.lower() if len(c.lower()) == 1 else c for c in text)
 
 
@@ -272,8 +278,18 @@ class SearchIndex:
         report_paths, evidence_paths = recorded_paths(raw_findings, lane)
         base = lane / 'reports'
         found, other = [], []
-        if base.is_dir() and not base.is_symlink():
-            for rel, filename, stat, markdown in self._walk(base, warnings):
+        walked = list(self._walk(base, warnings)) if base.is_dir() and not base.is_symlink() else []
+        listing = tuple((rel, _signature(stat)) for rel, _, stat, _ in walked)
+        if (old is not None and old['reusable'] and old['ledger_sig'] == ledger_sig and old['listing'] == listing
+                and budget['chars'] + old['chars'] < self.max_total_chars
+                and budget['reports'] + len(old['reports']) <= self.max_reports):
+            budget['chars'] += old['chars']
+            budget['reports'] += len(old['reports'])
+            if old['truncated']:
+                warnings.add('content_truncated')
+            return old
+        if walked:
+            for rel, filename, stat, markdown in walked:
                 if not markdown:
                     other.append((rel, stat.st_mtime))
                 elif is_evidence(rel, report_paths, evidence_paths):
@@ -356,9 +372,16 @@ class SearchIndex:
                 entry['finding_fid'], entry['finding_match'] = map_finding(rel, registered, [], unique)
         fid_counts = Counter(f.get('fid') for f in raw_findings)
         by_fid = {f['fid']: f for f in raw_findings if isinstance(f.get('fid'), str) and fid_counts[f['fid']] == 1}
+        listed = len(found) - len(packet_files)
         return {'family': family, 'program': program, 'lane': name, 'ledger_sig': ledger_sig,
                 'raw_findings': raw_findings, 'by_fid': by_fid, 'findings': findings, 'reports': reports, 'evidence': evidence,
-                'packet_files': packet_files}
+                'packet_files': packet_files, 'listing': listing,
+                'chars': sum(len(r['text']) for r in reports.values()),
+                'truncated': any(r['truncated'] for r in reports.values()),
+                'report_count': sum(1 for r in reports.values() if not r['nav'] and not r['meta']),
+                # Kept whole next time only when every report is here with its text: one that
+                # could not be read, or was left out for lack of room, is tried again.
+                'reusable': len(reports) == listed and all(r['has_text'] for r in reports.values())}
 
     @staticmethod
     def _walk(base, warnings):
@@ -503,7 +526,7 @@ class SearchIndex:
                     entry = seen.setdefault((l['family'], l['program']), {'lanes': [], 'findings': 0, 'reports': 0})
                     entry['lanes'].append(l['lane'])
                     entry['findings'] += len(l['findings'])
-                    entry['reports'] += sum(1 for r in l['reports'].values() if not r['nav'] and not r.get('meta'))
+                    entry['reports'] += l['report_count']
                 for (family, name), info in seen.items():
                     score = self._score_program(terms, full, fold(name), fold(f'{family}/{name}'))
                     if score:

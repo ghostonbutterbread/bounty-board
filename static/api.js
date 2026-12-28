@@ -1,8 +1,8 @@
 /* The only transport integration seam. Writes require an explicit capability.
  * See API_NEEDS.md; the endpoint and contract are proposals, not assumptions. */
 window.BoardAPI = (() => {
-  async function request(url, options) {
-    const response = await fetch(url, options);
+  async function request(url, options, started) {
+    const response = await (started || fetch(url, options));
     if (!response.ok) {
       const error = new Error(`Request failed (${response.status})`); error.status = response.status;
       try {error.code=(await response.json())?.error;} catch {}
@@ -71,6 +71,11 @@ window.BoardAPI = (() => {
     }
     return result;
   }
+  // One large part of a lane ('map' or 'coverage') that a light load left out.
+  function lanePart(program, laneName, part, rootInstance) {
+    const query = new URLSearchParams({family:program.family,program:program.name,lane:laneName,part,root_instance:rootInstance});
+    return request(`/api/lane-details?${query}`, {cache:'no-store'});
+  }
   function collaboration(program, lane, path, payload, rootIdentity) {
     const query = new URLSearchParams({family:program.family,program:program.name,lane,path,root_identity:rootIdentity});
     const options=payload ? {method:'POST',headers:{'Content-Type':'application/json','X-Requested-With':'Bounty-Board'},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)} : {cache:'no-store',signal:AbortSignal.timeout(10000)};
@@ -80,5 +85,11 @@ window.BoardAPI = (() => {
     const query=new URLSearchParams({family:program.family,program:program.name,lane,path,root_identity:rootIdentity,...extra});
     return request(`/api/collaboration/${view}?${query}`,{cache:'no-store',signal:AbortSignal.timeout(10000)});
   }
-  return { load: async (phase, rootInstance) => normalize(await request(phase && phase!=='summary' ? `/api/data?${new URLSearchParams({phase,...(rootInstance ? {root_instance:rootInstance} : {})})}` : '/api/data', {cache:'no-store',...(phase==='summary' ? {headers:{'X-Bounty-Board-Phase':'summary'}} : {})})), lane, laneReports, rootInstance, report, observation, collaboration, collaborationRead, capability, write };
+  // The request index.html already made, for the first load only (it is the 'summary' one).
+  function firstData(phase) {
+    const started = phase==='summary' ? window.BoardFirstData : undefined;
+    window.BoardFirstData = undefined;
+    return started;
+  }
+  return { load: async (phase, rootInstance) => normalize(await request(phase && phase!=='summary' ? `/api/data?${new URLSearchParams({phase,...(rootInstance ? {root_instance:rootInstance} : {})})}` : '/api/data', {cache:'no-store',headers:{'X-Bounty-Board-Details':'defer',...(phase==='summary' ? {'X-Bounty-Board-Phase':'summary'} : {})}}, firstData(phase))), lane, laneReports, lanePart, rootInstance, report, observation, collaboration, collaborationRead, capability, write };
 })();

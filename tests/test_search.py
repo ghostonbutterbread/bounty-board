@@ -139,6 +139,23 @@ class IndexTests(Base):
         self.assertEqual(self.index.search('quokka')['results']['reports'][0]['path'], 'raw/unowned.md')
         self.assertEqual(self.index.search('zebra')['results']['reports'], [])
 
+    def test_an_unchanged_lane_is_kept_and_a_changed_one_rebuilt(self):
+        lists = lambda: {key: lane['reports'] for key, lane in self.index._lanes.items()}
+        before = lists()
+        self.index.refresh()
+        self.assertTrue(all(lists()[key] is reports for key, reports in before.items()))
+        (self.root / 'web_bounty/acme/web/reports/raw/unowned.md').write_text('# Scratch\n\nquokka\n')
+        self.index.refresh()
+        kept = {key for key, reports in before.items() if lists()[key] is reports}
+        self.assertEqual(len(before) - len(kept), 1)
+
+    def test_fold_keeps_one_character_per_character(self):
+        for text in ('Plain ASCII', 'ÄÖÜ É', 'İstanbul', 'ΟΔΟΣ ΣΑΣ', 'ẞ ﬁ', ''):
+            folded = fold(text)
+            self.assertEqual(len(folded), len(text), text)
+            slow = ''.join(c.lower() if len(c.lower()) == 1 else c for c in text)
+            self.assertEqual(folded, slow, text)
+
     def test_ledger_change_new_and_deleted_files(self):
         ledger = self.root / 'web_bounty/globex/web/ledgers/ledger.json'
         ledger.write_text(json.dumps({'findings': [{'fid': 'GX-2', 'title': 'Brand new finding', 'severity': 'LOW',

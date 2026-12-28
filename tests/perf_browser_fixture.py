@@ -1,9 +1,11 @@
 """Synthetic lane with long MapStore and coverage lists, for the batched list browser test (feat/board-perf)."""
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
 
+import app
 from tests.fixture_preferences import make_server as make_test_server
 
 root = Path(sys.argv[1])
@@ -27,6 +29,10 @@ for i in range(250):
     db.execute('INSERT INTO assessments VALUES (?,?,?,?,?,?,?,?,?,?)', (str(i), 'xss', 'untested', None, None, None, '[]', '[]', None, None))
 db.commit()
 db.close()
-server = make_test_server(root, port=0)
+options = {}
+if os.environ.get('WRITER_FIXTURE'):   # finding edits on, as on the live Board: the browser gets the light load
+    app.writer_available = lambda writer: True
+    options = {'writer': root / 'fake-writer', 'accept_uncoordinated_writes': True}
+server = make_test_server(root, port=0, **options)
 print(server.server_port, flush=True)
 server.serve_forever()

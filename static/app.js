@@ -18,6 +18,61 @@
     const value=currentLane()?.[key];
     return list(key==='coverage' && value && !Array.isArray(value) ? value.items : value);
   };
+  // A light load leaves out each lane's MapStore index and coverage: most of the data, shown only in an
+  // open lane. lane.deferred holds their record counts; lanePart() fetches one when a page needs it.
+  // After a refresh the last fetched one stays on screen until the new one arrives (lane._parts: 'old').
+  const PART_LABELS={map:'MapStore',coverage:'Coverage'};
+  const partWaiting = (lane,part) => !!lane?.deferred && part in lane.deferred && lane._parts?.[part]!=='current';
+  const partCount = (lane,part) => partWaiting(lane,part) ? lane.deferred[part] : (part==='coverage' ? list(lane?.coverage?.items ?? lane?.coverage) : list(lane?.[part]))?.length;
+  function lanePart(program, lane, part) {
+    if(!partWaiting(lane,part))return Promise.resolve(true);
+    lane._partLoads ||= {};
+    if(lane._partLoads[part])return lane._partLoads[part];
+    const snapshot=state.data;
+    if(lane._partFailed)delete lane._partFailed[part];
+    const fetchPart=async(tries=3)=>{
+      try {return await BoardAPI.lanePart(program,String(lane.name),part,snapshot.root_instance);}
+      catch(error) {
+        if(error?.status!==503 || tries<=1)throw error;
+        await new Promise(resolve=>setTimeout(resolve,600));return fetchPart(tries-1);
+      }
+    };
+    const shown=()=>state.data===snapshot && state.view==='program' && currentLane()===lane && state.section===part;
+    return lane._partLoads[part]=fetchPart().then(result=>{
+      if(result?.root_instance!==snapshot.root_instance || result.family!==program.family || result.program!==program.name || result.lane!==String(lane.name) || result.part!==part)throw new Error('Stale lane data');
+      const apply=()=>{
+        if(state.data!==snapshot)return;
+        lane[part]=result.value;(lane._parts ||= {})[part]='current';
+        lane.warnings=mergeWarnings((list(lane.warnings)||[]).filter(w=>!String(w).startsWith(part+'_')),list(result.warnings)||[]);
+        if(shown()){phaseMessage('');render();}
+      };
+      if(shown() && !safeToApply())phaseMessage('New lane data is ready. It shows when you finish editing.',apply,'Show it now');
+      else apply();
+      return true;
+    }).catch(error=>{
+      (lane._partFailed ||= {})[part]=error?.status===409 ? 'The data folder changed. Refresh the Board.' : `${PART_LABELS[part]} could not be loaded.`;
+      if(shown() && !editingInApp())render();
+      return false;
+    }).finally(()=>{delete lane._partLoads[part];});
+  }
+  // The page of a part that is not here yet: loading, or why it failed and a way to try again.
+  function partPending(lane, part) {
+    const failed=lane._partFailed?.[part];
+    return `<section class="panel panel-pad"><h2>${PART_LABELS[part]}</h2><div class="state" role="status">${failed ? `${esc(failed)} <button type="button" class="button sm" data-part-retry="${part}">Try again</button>` : `Loading ${part==='map' ? 'the MapStore index' : 'coverage'}…`}</div></section>`;
+  }
+  function loadOpenPart() {
+    const lane=currentLane();
+    if(state.view==='program' && PART_LABELS[state.section] && lane && partWaiting(lane,state.section) && !lane._partFailed?.[state.section])lanePart(currentProgram(),lane,state.section);
+  }
+  // A refresh replaces every lane: keep what was fetched, marked old, so an open page does not go blank.
+  function keepParts(from, to) {
+    if(!to?.details_deferred)return;
+    const before=new Map((list(from?.programs)||[]).flatMap(p=>(list(p.lanes)||[]).filter(l=>l._parts).map(l=>[JSON.stringify([p.id,l.name]),l])));
+    for(const p of list(to.programs)||[])for(const lane of list(p.lanes)||[]){
+      const old=before.get(JSON.stringify([p.id,lane.name]));if(!old || !lane.deferred)continue;
+      for(const part of Object.keys(old._parts)){lane[part]=old[part];(lane._parts ||= {})[part]='old';}
+    }
+  }
   const reportsIncomplete = lane => (list(lane?.warnings)||[]).some(w=>typeof w==='string' && w.startsWith('reports_'));
   const reportWarning = warning => typeof warning==='string' && (warning.startsWith('reports_') || warning.startsWith('report_content_'));
   const mergeWarnings = (...groups) => [...new Set(groups.flat())];
@@ -54,7 +109,7 @@
   }
   // Feature modules (static/modules/*.js) push {name, afterRender(ctx)} onto
   // window.BoardModules and mount into host elements after every render.
-  const moduleContext = () => ({app, state, esc, markdown, sourceLine, sourceTarget, selectSource, display, programs, currentProgram, currentLane, rows, reportById, render, navigate:moduleNavigate, hrefFor, api:window.BoardAPI, ui:window.BoardUI, reload:()=>load(), reportIdFor, evidenceIdFor});
+  const moduleContext = () => ({app, state, esc, markdown, sourceLine, sourceTarget, selectSource, display, programs, currentProgram, currentLane, rows, reportById, render, lanePart, navigate:moduleNavigate, hrefFor, api:window.BoardAPI, ui:window.BoardUI, reload:()=>load(), reportIdFor, evidenceIdFor});
   // ---- Real links (feat/board-report-links-recent) ----
   // Every in-app destination is an <a href> in the hash route format, so
   // middle-click, Ctrl/Cmd/Shift+click and "Open link in new tab" work
@@ -620,7 +675,9 @@
   // are. Shift+click, or any other view, reloads everything as before.
   const refreshButton=document.querySelector('#refresh');
   const liveReportOpen=()=>!!(state.data?.capabilities?.live_edit && !state.loading && state.view==='program' && state.section==='reports' && app.querySelector('#live-report-host'));
-  refreshButton.addEventListener('click',event=>{if(!event.shiftKey && liveReportOpen())softRefresh();else load();});
+  // A light load is quick and swaps in place on every page, so Refresh never blanks the page.
+  const swapsInPlace=()=>!!(state.data?.details_deferred && !state.loading && !hasUnsaved());
+  refreshButton.addEventListener('click',event=>{if(!event.shiftKey && (liveReportOpen() || swapsInPlace()))softRefresh();else load();});
   let softRefreshing=false;
   async function softRefresh() {
     if(state.metadataPending || pendingReportRefresh || softRefreshing || state.loading)return;
@@ -637,12 +694,13 @@
       if(!data || !Array.isArray(data.programs) || data.reports_loading || data.root_identity!==snapshot.root_identity){load();return;}
       const apply=()=>{
         if(generation!==loadGeneration || state.data!==snapshot)return;
+        keepParts(snapshot,data);openedObservations.clear();state.metadataErrors=[];
         state.data=data;normalizeSelection();phaseMessage('');render();
         toast('Refreshed. The page was kept as it was.','success',{timeout:2500});
       };
       if(safeToApply())apply();else phaseMessage(DEFER_REPORTS,apply);
     } catch (error) {
-      if(generation===loadGeneration && state.data===snapshot)toast(error?.code==='portfolio_scan_busy' ? 'A portfolio scan is running. Try Refresh again in a moment.' : 'Refresh failed. The report itself is still live; Shift+click Refresh reloads everything.','warning');
+      if(generation===loadGeneration && state.data===snapshot)toast(error?.code==='portfolio_scan_busy' ? 'A portfolio scan is running. Try Refresh again in a moment.' : liveReportOpen() ? 'Refresh failed. The report itself is still live; Shift+click Refresh reloads everything.' : 'Refresh failed. The page shows the data loaded before; Shift+click Refresh reloads everything.','warning');
     } finally {softRefreshing=false;refreshButton.removeAttribute('aria-busy');refreshButton.querySelector('.fa')?.classList.remove('fa-spin');}
   }
   // Sticky bars ([data-sticky-bar], style.css) are raised while they float over content.
@@ -871,6 +929,7 @@
       if(hasUnrecoverableDraft()) blockRefresh();
       else {
         if (!data || !Array.isArray(data.programs)) throw new Error('Invalid response');
+        keepParts(state.data,data);
         state.data=data; state.unidentifiedRoot=`unidentified-${++unidentifiedSequence}`; state.metadataErrors=[]; normalizeSelection();
         if(data.portfolio_unloaded===true)phaseMessage('Portfolio data and reports are not yet loaded. The selected lane loads first.');
         for(const program of programs())for(const lane of list(program.lanes)||[])for(const report of list(lane.reports)||[]){
@@ -1269,10 +1328,10 @@
     const picker=`<button type="button" class="button" data-program-picker ${programs().length?'':'disabled'}>${icon('search')}<span>Switch program</span></button>`;
     if (!p || !lane) return `${title(p?.name || 'Programs',p?'No lanes are available for this program.':'No programs are available.',`<div class="switcher">${selectors()}${picker}</div>`)}<div class="stack">${rootWarning()}${availability([])}<div class="panel state">${p?'This program has no lane data.':'Configure the program root in the backend and refresh.'}</div></div>`;
     // Gadgets and MapStore tabs are drop targets for modules that move findings.
-    const nav=sections.map(([key,label])=>`<a href="${esc(hrefFor({section:key,report:key==='reports' && state.report ? state.report : undefined,query:key==='scope' ? state.scopeQuery : undefined}))}" data-section="${key}" aria-label="${esc(label)}" class="${state.section===key?'active':''}${key==='map'||key==='gadgets'?' drop-target':''}" ${key==='map'||key==='gadgets'?`data-drop-target="${key}"`:''} ${state.section===key?'aria-current="page"':''}>${icon(SECTION_ICONS[key])}<span>${esc(label)}</span>${key==='scope' ? '' : `<span class="count">${key==='reports' && reportsIncomplete(lane) ? '–' : (key==='reports' ? listedReports(rows(key)) : rows(key))?.length ?? '–'}</span>`}</a>`).join('');
+    const nav=sections.map(([key,label])=>`<a href="${esc(hrefFor({section:key,report:key==='reports' && state.report ? state.report : undefined,query:key==='scope' ? state.scopeQuery : undefined}))}" data-section="${key}" aria-label="${esc(label)}" class="${state.section===key?'active':''}${key==='map'||key==='gadgets'?' drop-target':''}" ${key==='map'||key==='gadgets'?`data-drop-target="${key}"`:''} ${state.section===key?'aria-current="page"':''}>${icon(SECTION_ICONS[key])}<span>${esc(label)}</span>${key==='scope' ? '' : `<span class="count">${key==='reports' && reportsIncomplete(lane) ? '–' : (PART_LABELS[key] ? partCount(lane,key) : (key==='reports' ? listedReports(rows(key)) : rows(key))?.length) ?? '–'}</span>`}</a>`).join('');
     const origin=state.programOrigin==='default' && programs().length>1 ? `<p class="context-note">${icon('info-circle')}<span>Showing the first program because none was chosen yet. Use Switch program or the Program menu to choose another.</span></p>` : '';
     const header=`<div class="titlebar"><div><p class="eyebrow">${icon(p.family==='binaries'?'cube':'globe')}<span>${esc(p.family||'Program workspace')} / ${esc(lane.name)}</span></p><h1>${esc(p.name||p.id)}</h1>${origin}</div><div class="switcher">${selectors()}${picker}</div></div>`;
-    return `${header}<div class="stack">${rootWarning()}<section class="lane-facts" aria-label="Recorded counts"><div class="summary-line" data-tip="Recorded counts, not a measure of complete testing"><div><strong>${rows('coverage')?.length ?? 'Unknown'}</strong><span>Assessment questions</span></div><div><strong>${rows('findings')?.length ?? 'Unknown'}</strong><span>Finding records</span></div><div><strong>${reportsIncomplete(lane) ? 'Unknown' : listedReports(rows('reports'))?.length ?? 'Unknown'}</strong><span>Reports</span></div><div><strong>${rows('findings') ? rows('findings').filter(isNotSubmitted).length : 'Unknown'}</strong><span>Not submitted</span></div></div>${availability([{...p,lanes:[lane]}])}</section><div class="layout"><div class="stack"><nav class="tabs workspace-nav" aria-label="Workspace sections">${nav}</nav>${sectionContent()}</div></div></div>`;
+    return `${header}<div class="stack">${rootWarning()}<section class="lane-facts" aria-label="Recorded counts"><div class="summary-line" data-tip="Recorded counts, not a measure of complete testing"><div><strong>${partCount(lane,'coverage') ?? 'Unknown'}</strong><span>Assessment questions</span></div><div><strong>${rows('findings')?.length ?? 'Unknown'}</strong><span>Finding records</span></div><div><strong>${reportsIncomplete(lane) ? 'Unknown' : listedReports(rows('reports'))?.length ?? 'Unknown'}</strong><span>Reports</span></div><div><strong>${rows('findings') ? rows('findings').filter(isNotSubmitted).length : 'Unknown'}</strong><span>Not submitted</span></div></div>${availability([{...p,lanes:[lane]}])}</section><div class="layout"><div class="stack"><nav class="tabs workspace-nav" aria-label="Workspace sections">${nav}</nav>${sectionContent()}</div></div></div>`;
   }
   const FILTERS=[['severity','Severity','severities'],['duplicate_risk','Duplicate risk','duplicate risks'],['class','Class','classes'],['status','Status','statuses'],['submission','Submission','submission states'],['age','First seen','first seen dates']];
   const emptyFilters = () => ({severity:[],duplicate_risk:[],class:[],status:[],submission:[],age:[],query:'',reports:''});
@@ -1415,6 +1474,7 @@
   const observationKey=(section,path)=>JSON.stringify([state.program,state.lane,section,path]);
   const observationBody=text=>`<pre class="observation-body">\n${esc(text)}</pre>`; // HTML drops the first newline of a <pre>
   function observations(key, label) {
+    if(key==='map' && partWaiting(currentLane(),'map') && !currentLane()._parts?.map)return partPending(currentLane(),'map');
     const items=rows(key);
     if(!items) return unavailable(label);
     if(!items.length) return `<section class="panel panel-pad"><h2>${esc(label)}</h2><div class="state">No records in this lane.</div></section>`;
@@ -1471,6 +1531,7 @@
     controls.querySelector('[data-batch-next]').textContent=`Show ${Math.min(RECORD_BATCH,entry.items.length-end)} more`;
   });
   function coverage() {
+    if(partWaiting(currentLane(),'coverage') && !currentLane()._parts?.coverage)return partPending(currentLane(),'coverage');
     const value=currentLane()?.coverage;
     if (!value) return unavailable('Coverage');
     const inventory=value.mapped_kinds;
@@ -2291,7 +2352,7 @@
     reanchorPopover(); // after the modules: the lists they fill hold the button of an open filter
     refreshButton.title=liveReportOpen() ? 'Refresh this report and its data without resetting the page. Shift+click reloads the whole Board.' : 'Reload the Board data';
     queueStuck();
-    if(!state.loading){loadSelectedLane();loadSelectedReports();retryDeferredApply();}
+    if(!state.loading){loadSelectedLane();loadSelectedReports();loadOpenPart();retryDeferredApply();}
   }
   // Recent reports view: the page frame only; static/modules/recent-reports.js
   // fills #recent-reports-host (filters, list, paging) from /api/recent-reports.
@@ -2533,6 +2594,7 @@
       else state.dashExpanded=state.dashExpanded===target.dataset.breakdown?'':target.dataset.breakdown;
       render();
     }
+    else if(target.hasAttribute('data-part-retry')){lanePart(currentProgram(),currentLane(),target.dataset.partRetry);render();}
     else if(target.hasAttribute('data-dismiss-route-notice')){state.routeNotice='';render();}
     else if(target.hasAttribute('data-show-unconfirmed-now'))setShowUnconfirmed(true);
     else if(target.hasAttribute('data-rationale-toggle')){const key=rationaleKey(state.program,state.lane,target.dataset.rationaleToggle);if(!rationalesOpen.delete(key))rationalesOpen.add(key);render();}

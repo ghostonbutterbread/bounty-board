@@ -20,6 +20,7 @@ Fast search across programs, findings and reports, with direct navigation, and a
 ### Index (`search_index.py`)
 - Created per server, started lazily by the first search request. One daemon thread refreshes every 5 s while searches are recent, and sleeps after 60 s idle.
 - Incremental: a lane's ledger is parsed only when its (mtime, size, inode) changes; a report is re-read only when its signature changes. Reads use `read_file` (no symlinks) and `ledger()`.
+- A lane where neither the ledger nor any file under `reports/` changed is kept as it is, so an idle pass costs the walk only. A lane with a report that could not be read, or that was left out for lack of room, is scanned again.
 - Each lane snapshot is replaced atomically, so searches never wait for a refresh. Only refreshes share a lock.
 - Bounds: 60,000 chars indexed per report, 24M chars total, 60,000 reports. When a bound is hit the report stays searchable by title/path and `index_state` becomes `partial`.
 - Dropped and rebuilt when the root instance (canonical path + dev/inode) changes, including mid-pass.
@@ -27,7 +28,7 @@ Fast search across programs, findings and reports, with direct navigation, and a
 
 ### Frontend (`static/modules/search.js`, `search.css`)
 - `#global-search-host` in the topbar holds a trigger button; Ctrl/Cmd+K opens the palette (capture phase, so it also works inside the editor).
-- Debounce 120 ms, abort of stale requests, retry while the index is building. Up/Down/Home+Ctrl/End+Ctrl/Enter/Shift+Enter (open a finding's report)/Esc. Single-control modal; Tab is held in the input.
+- Debounce 40 ms (90 ms for the search field of the report lists), abort of stale requests, answers kept 20 s while the palette is open (going back to a query shows it at once), retry while the index is building. Up/Down/Home+Ctrl/End+Ctrl/Enter/Shift+Enter (open a finding's report)/Esc. Single-control modal; Tab is held in the input.
 - Results are built with DOM nodes and `textContent`; highlights are `<mark>` nodes from server ranges. Report text never reaches `innerHTML`.
 - Empty query shows recent searches (localStorage `bounty-board-recent-searches`, 8 max, clearable) and a jump-to-program list.
 - Finding result: navigates to the program/lane findings list, highlights the row (`tr.search-hit`, no focus move) and shows a notice with "Open report". Report result: opens Reports on it and offers "Show finding" for the owner.

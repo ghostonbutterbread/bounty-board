@@ -637,6 +637,8 @@
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && alive && view.query.full && !document.querySelector('.popover')) { event.preventDefault(); go({full: false}); }
   });
+  // The Board's Refresh keeps this page on screen, so it reads who is hunting again here.
+  window.addEventListener('board:refresh', () => { if (alive) loadSources(); });
   window.registerBoardModule?.({
     name: 'hunt',
     afterRender(context) {

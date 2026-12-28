@@ -8,6 +8,8 @@
   <!-- preferences-snapshot -->
   <script src="/modules/user-preferences.js"></script>
   <script>/* Apply the saved theme before first paint. */try{var t=window.BoardPreferences.get('bounty-board-theme');if(t==='light'||t==='dark'||t==='dusk')document.documentElement.dataset.theme=t;}catch(e){}</script>
+  <script>/* Ask for the data now, not after every script has loaded: api.js takes this answer for the first load. */
+    window.BoardFirstData=fetch('/api/data',{cache:'no-store',headers:{'X-Bounty-Board-Details':'defer','X-Bounty-Board-Phase':'summary'}});window.BoardFirstData.catch(()=>{});</script>
   <link rel="stylesheet" href="/vendor/font-awesome/css/font-awesome.min.css">
   <link rel="stylesheet" href="/vendor/easymde/easymde.min.css">
   <link rel="stylesheet" href="/style.css">

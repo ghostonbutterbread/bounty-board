@@ -22,6 +22,8 @@ Read-only and bounded:
   * ``close_since`` is when a close-to-bug gadget got the tag: the latest
     ``tag_history`` event that added it, else the entry's own timestamp (the
     tag was set by the write). ``tag_history`` itself is not returned.
+  * Every body is still opened that way on each request, but one whose file has
+    not changed is not read and parsed again (kept in memory, MAX_ENTRIES bodies).
   * Nothing is written, cached on disk or executed. Archived and superseded
     entries are included and flagged by their own fields; hiding them is a
     display decision (static/modules/primitives.js).
@@ -31,7 +33,10 @@ import os
 import re
 import stat
 import threading
+import time
 from pathlib import Path
+
+from read_cache import SignatureCache, stat_signature
 
 MAX_ENTRIES = 2000
 MAX_BODY_BYTES = 64 * 1024
@@ -97,8 +102,29 @@ def safe_body_path(path):
     return all(part not in ('', '.', '..') for part in parts) and parts[-1] == 'index.md'
 
 
-def read_prefix(base, relative, limit):
-    """(bytes, truncated): at most ``limit`` bytes of a regular file, every component opened without following symlinks."""
+_BODIES = SignatureCache(2 * MAX_ENTRIES)
+
+
+def read_body(base, relative, limit):
+    """(parsed fields, bytes read, truncated) of one body, parsed once per file version."""
+    key, opened, now = (str(base), relative, limit), [], time.time_ns()
+    def known(file_stat):
+        opened.append(stat_signature(file_stat))
+        return _BODIES.get(key, opened[0])
+    result = read_prefix(base, relative, limit, known)
+    if len(result) == 3:
+        return result
+    data, truncated = result
+    text = codecs.getincrementaldecoder('utf-8')().decode(data, final=not truncated)
+    value = (parse_body(text), len(data), truncated)
+    _BODIES.put(key, opened[0], value, now)
+    return value
+
+
+def read_prefix(base, relative, limit, known=None):
+    """(bytes, truncated): at most ``limit`` bytes of a regular file, every component opened without following symlinks.
+
+    ``known(stat)`` -> (hit, value) may answer for the opened file instead; ``value`` is then returned."""
     parts = relative.split('/')
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -108,8 +134,12 @@ def read_prefix(base, relative, limit):
             fd = next_fd
         file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         try:
-            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            file_stat = os.fstat(file_fd)
+            if not stat.S_ISREG(file_stat.st_mode):
                 raise ValueError('not a regular file')
+            hit, value = known(file_stat) if known is not None else (False, None)
+            if hit:
+                return value
             with os.fdopen(file_fd, 'rb') as stream:
                 file_fd = -1
                 data = stream.read(limit + 1)
@@ -233,10 +263,8 @@ def collect(root, families, map_entries, *, max_entries=None, max_body_bytes=Non
             body = 'skipped'
         else:
             try:
-                data, truncated = read_prefix(lane_dir, 'recon/maps/' + path, min(max_body_bytes, budget))
-                budget -= len(data)
-                text = codecs.getincrementaldecoder('utf-8')().decode(data, final=not truncated)
-                parsed = parse_body(text)
+                parsed, size, truncated = read_body(lane_dir, 'recon/maps/' + path, min(max_body_bytes, budget))
+                budget -= size
                 body = 'truncated' if truncated else 'ok'
             except FileNotFoundError:
                 body = 'missing'

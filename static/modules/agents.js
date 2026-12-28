@@ -383,4 +383,6 @@
     },
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && alive) load(); });
+  // The Board's Refresh keeps this page on screen, so it lists the agents again here.
+  window.addEventListener('board:refresh', () => { if (alive) load(); });
 })();

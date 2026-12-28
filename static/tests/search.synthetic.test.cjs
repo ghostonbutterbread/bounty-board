@@ -161,3 +161,22 @@ test('screenshot of the palette on synthetic data',{timeout:60000},async()=>{
     await page.screenshot({path:out});
   });
 });
+
+test('going back to a query shows its answer without asking again; a reopened palette asks',{timeout:60000},async()=>{
+  await withBoard(async({page})=>{
+    const asked=[];
+    page.on('request',r=>{const u=new URL(r.url());if(u.pathname==='/api/search'&&u.searchParams.get('q'))asked.push(u.searchParams.get('q'));});
+    await openPalette(page,'xss');
+    await page.keyboard.type('zz');
+    await page.locator('.search-results[data-results-for="xsszz"]').waitFor();
+    const before=asked.length;
+    await page.keyboard.press('Backspace');await page.keyboard.press('Backspace');
+    await page.locator('.search-results[data-results-for="xss"]').waitFor();
+    await page.locator('.search-item').first().waitFor();
+    assert.equal(asked.slice(before).filter(q=>q==='xss').length,0,`asked again: ${asked}`);
+    await page.keyboard.press('Escape');
+    const closed=asked.length;
+    await openPalette(page,'xss');
+    assert.ok(asked.slice(closed).includes('xss'),'a new palette reads the index again');
+  });
+});

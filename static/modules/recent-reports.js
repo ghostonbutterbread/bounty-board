@@ -620,7 +620,7 @@
       L.interacted = true; L.q = event.target.value; L.offset = 0;
       ctx.state[cfg.stateKey] = queryFor(); // the address bar follows after the debounce
       clearTimeout(L.qTimer);
-      L.qTimer = setTimeout(() => { writeUrl(); paintControls(); fresh(); }, 200);
+      L.qTimer = setTimeout(() => { writeUrl(); paintControls(); fresh(); }, 90);
     }
     window.addEventListener('board-preferences-ready',()=>{
       if(L.interacted || L.explicit)return;

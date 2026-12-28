@@ -33,7 +33,7 @@ held = os.environ['HELD_SOURCE']
 original = getattr(app, held)
 counter_lock = threading.Lock()
 count = 0
-def barrier(lane, warnings):
+def barrier(lane, warnings, *extra):
     global count
     if lane.parent.name == 'zeta':
         with counter_lock:
@@ -45,7 +45,7 @@ def barrier(lane, warnings):
             if time.monotonic() > deadline:
                 raise TimeoutError('unreleased source barrier')
             time.sleep(.01)
-    return original(lane, warnings)
+    return original(lane, warnings, *extra)
 setattr(app, held, barrier)
 mode = os.environ.get('BOARD_COLLAB_MODE', '')
 options = ({'collaboration_dir': root / 'private', 'report_autosave': mode == 'autosave'} if mode else {})

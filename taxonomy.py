@@ -96,6 +96,16 @@ def normalize_severity(raw):
 
 
 def annotate_finding(entry):
-    """Additive display fields; the raw class_name and severity stay untouched."""
-    result = normalize_class(entry.get('class_name'))
-    return {'class_category': result['category'], 'class_subclass': result['subclass']}
+    """Additive display fields; the raw class_name and severity stay untouched.
+
+    Thousands of coverage rows share a few class names, so each name is matched
+    against the rules once."""
+    raw = entry.get('class_name')
+    seen = _get().setdefault('annotated', {})
+    pair = seen.get(raw) if isinstance(raw, str) else None
+    if pair is None:
+        result = normalize_class(raw)
+        pair = (result['category'], result['subclass'])
+        if isinstance(raw, str) and len(seen) < 10_000:
+            seen[raw] = pair
+    return {'class_category': pair[0], 'class_subclass': pair[1]}

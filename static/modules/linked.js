@@ -92,6 +92,7 @@
     const gadgetHref = item => { const q = new URLSearchParams({program: text(program.id), q: text(item.title).slice(0, 200)}); if (/^(archived?|superseded)$/i.test(text(item.status))) q.set('hidden', 'show'); return ctx.hrefFor({view: 'primitives', query: q.toString()}); };
     out.push(gadgets == null ? group('gadgets', 'Gadgets', null, none('Gadgets are not loaded for this lane.'))
       : group('gadgets', 'Gadgets that name it', gadgets.length, gadgets.length ? rows(gadgets, g => row(gadgetHref(g), 'puzzle-piece', g.title || 'Untitled gadget', esc([g.surface, g.status].filter(Boolean).join(' · ')), text(g.path)), 'gadgets') : none(`None names ${esc(fid)}.`)));
+    if (lane.map == null && lane.deferred?.map) out.push(group('map', 'MapStore entries that name it', null, none(lane._partFailed?.map ? esc(lane._partFailed.map) : 'Loading…')));
     const paths = new Set((gadgets || []).map(g => g.path)), entries = (naming(lane.map, fid) || []).filter(m => !paths.has(m.path));
     if (entries.length) out.push(group('map', 'MapStore entries that name it', entries.length, rows(entries, m => row(ctx.hrefFor({...here, section: 'map'}), 'map-o', m.title || 'Untitled entry', esc([m.surface, m.status].filter(Boolean).join(' · ')), text(m.path)), 'map')));
     const same = peers(entry, allFindings(), classOf, root.BoardUI.severityRank, root.BoardFilterBar.isOpen);
@@ -111,6 +112,22 @@
     return out.join('');
   }
 
+  // The lane's MapStore index comes separately (app.js lanePart): the body is drawn at once and again when it is here.
+  function fill(host, entry, options) {
+    host.innerHTML = bodyHtml(entry, options);
+    if (entry.lane.map != null || !entry.lane.deferred?.map) return;
+    ctx.lanePart(entry.program, entry.lane, 'map').then(() => {
+      if (!host.isConnected) return;
+      const open = [...host.querySelectorAll('details[open][data-linked-more]')].map(d => d.dataset.linkedMore), active = document.activeElement;
+      const href = active && host.contains(active) ? active.getAttribute('href') : null;
+      root.BoardPlace.hold(() => {
+        host.innerHTML = bodyHtml(entry, options);
+        for (const d of host.querySelectorAll('[data-linked-more]')) d.open = open.includes(d.dataset.linkedMore);
+      });
+      if (href) [...host.querySelectorAll('a')].find(a => a.getAttribute('href') === href)?.focus({preventScroll: true});
+    });
+  }
+
   // ---- panel ----------------------------------------------------------------
   function close(refocus = true) {
     if (!sheet) return;
@@ -125,7 +142,8 @@
     close(false);
     const el = document.createElement('aside');
     el.className = 'linked-sheet'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-labelledby', 'linked-title'); el.dataset.linkedSheet = '';
-    el.innerHTML = `<header class="linked-head"><div><p class="eyebrow">${icon('link')}<span>Linked to ${esc(entry.row.id)} · ${esc(entry.program.name || entry.program.id)} / ${esc(entry.lane.name)}</span></p><h3 id="linked-title">${esc(entry.row.title || 'Untitled finding')}</h3><p class="linked-meta">${root.BoardUI.severityBadge(entry.row.severity)}${root.BoardUI.duplicateRiskBadge(entry.row)}${root.BoardUI.submissionBadge(entry.row)}</p></div><button type="button" class="button ghost icon-only sm" data-linked-close aria-label="Close linked items">${icon('times')}</button></header><div class="linked-body">${bodyHtml(entry)}</div>`;
+    el.innerHTML = `<header class="linked-head"><div><p class="eyebrow">${icon('link')}<span>Linked to ${esc(entry.row.id)} · ${esc(entry.program.name || entry.program.id)} / ${esc(entry.lane.name)}</span></p><h3 id="linked-title">${esc(entry.row.title || 'Untitled finding')}</h3><p class="linked-meta">${root.BoardUI.severityBadge(entry.row.severity)}${root.BoardUI.duplicateRiskBadge(entry.row)}${root.BoardUI.submissionBadge(entry.row)}</p></div><button type="button" class="button ghost icon-only sm" data-linked-close aria-label="Close linked items">${icon('times')}</button></header><div class="linked-body"></div>`;
+    fill(el.querySelector('.linked-body'), entry);
     (document.querySelector('#ui-layer') || document.body).append(el);
     sheet = {el, trigger, key: keyOf(entry), hash: location.hash};
     el.addEventListener('click', event => { if (event.target.closest('[data-linked-close]')) close(); });
@@ -156,7 +174,8 @@
     const host = ctx.app.querySelector('#report-linked-host'); if (!host) return;
     const bar = ctx.app.querySelector('#report-finding-host'), report = bar && ctx.reportById(bar.dataset.reportId);
     const entry = report?.finding_fid ? root.BoardFindingActions?.entry(bar.dataset.programId, bar.dataset.lane, report.finding_fid) : null;
-    host.innerHTML = entry ? `<details class="linked-card" data-linked-card${cardOpen ? ' open' : ''}><summary>Linked</summary><div class="linked-body">${bodyHtml(entry, {onReport: true})}</div></details>` : '';
+    host.innerHTML = entry ? `<details class="linked-card" data-linked-card${cardOpen ? ' open' : ''}><summary>Linked</summary><div class="linked-body"></div></details>` : '';
+    if (entry) fill(host.querySelector('.linked-body'), entry, {onReport: true});
     host.querySelector('summary')?.addEventListener('click', event => { cardOpen = !event.currentTarget.parentElement.open; });
   }
   root.registerBoardModule({

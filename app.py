@@ -136,6 +136,9 @@ def ledger_snapshot(lane):
             if isinstance(f.get('fid'), str) and fids.count(f['fid']) == 1}
 
 
+MAP_FIELDS = ('title', 'url', 'surface', 'scope', 'status', 'path', 'tags', 'timestamp')
+
+
 def map_entries(lane, warnings, extra_fields=()):
     try:
         raw = read_file(lane, 'recon/maps/map.jsonl').decode('utf-8')
@@ -143,7 +146,7 @@ def map_entries(lane, warnings, extra_fields=()):
         if any(not isinstance(item, dict) or not isinstance(item.get('tags', []), list) for item in entries):
             raise ValueError('unsupported map shape')
         # extra_fields: additional index keys for one caller (primitives.py adds superseded_by).
-        fields = ('title', 'url', 'surface', 'scope', 'status', 'path', 'tags', 'timestamp') + tuple(extra_fields)
+        fields = MAP_FIELDS + tuple(extra_fields)
         result = [{key: item.get(key) for key in fields} for item in entries]
         # Check at the actual portfolio nesting depth, before it can break the
         # response for every other lane during final JSON encoding.
@@ -156,17 +159,23 @@ def map_entries(lane, warnings, extra_fields=()):
     return None
 
 
-def coverage(lane, warnings):
+def open_coverage(lane):
+    """The lane's coverage database, read-only. FileNotFoundError when it has none; ValueError for a symlink."""
     import sqlite3
     path = lane / 'ledgers' / 'surface_coverage.sqlite'
+    # No immutable=1: it silently discards committed WAL transactions.
+    for part in (lane / 'ledgers', path, Path(str(path) + '-wal'), Path(str(path) + '-shm')):
+        if part.is_symlink():
+            raise ValueError('symlink')
+    if not path.exists():
+        raise FileNotFoundError()
+    return sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+
+
+def coverage(lane, warnings):
+    import sqlite3
     try:
-        # No immutable=1: it silently discards committed WAL transactions.
-        for part in (lane / 'ledgers', path, Path(str(path) + '-wal'), Path(str(path) + '-shm')):
-            if part.is_symlink():
-                raise ValueError('symlink')
-        if not path.exists():
-            raise FileNotFoundError()
-        db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)
+        db = open_coverage(lane)
         try:
             db.row_factory = sqlite3.Row
             db.execute('BEGIN')
@@ -192,7 +201,10 @@ def coverage(lane, warnings):
         import math
         def validate_scalars(values):
             for value in values:
-                if value is None or isinstance(value, int):
+                kind = type(value)
+                if value is None or kind is int or (kind is str and value.isascii()):
+                    continue
+                if isinstance(value, int):
                     continue
                 if isinstance(value, float) and math.isfinite(value):
                     continue
@@ -322,7 +334,33 @@ def _report_facts(lane, rel, st, generated_navigation):
     return facts
 
 
-def reports(lane, warnings, findings=None, report_autosave=False):
+# The finished report list of each lane, reused while no file under reports/ and no finding changed.
+_REPORT_LISTS = SignatureCache(1024)
+
+
+def reports_cached(lane, warnings, findings=None, report_autosave=False):
+    """reports() for read paths: every file is still looked at (lstat), but an unchanged lane is
+    not grouped into packets and matched to findings again. Returns fresh copies: callers add marks."""
+    base = lane / 'reports'
+    failed = []
+    walked = list(_walk_reports(str(base), failed.append)) if base.is_dir() and not base.is_symlink() else None
+    if walked is None or failed:
+        return reports(lane, warnings, findings, report_autosave)
+    signature = (bool(report_autosave), tuple((rel, stat_signature(st) if st is not None else None) for rel, _, st in walked))
+    hit, value = _REPORT_LISTS.get(str(lane), signature)
+    # The ledger cache returns the same list object until the ledger changes.
+    if not hit or value[0] is not findings:
+        now, produced = time.time_ns(), []
+        items = reports(lane, produced, findings, report_autosave, walked=walked)
+        value = (findings, items, produced)
+        # A file that could not be read is tried again on the next load.
+        if not any(str(w).endswith('_unavailable_or_invalid') for w in produced):
+            _REPORT_LISTS.put(str(lane), signature, value, now)
+    warnings.extend(value[2])
+    return None if value[1] is None else [dict(item) for item in value[1]]
+
+
+def reports(lane, warnings, findings=None, report_autosave=False, *, walked=None):
     import os
     from report_publisher import generated_navigation
     from report_evidence import is_evidence, recorded_paths, reports_relative
@@ -348,7 +386,7 @@ def reports(lane, warnings, findings=None, report_autosave=False):
         warnings.append('reports_unavailable_or_invalid')
     found, evidence, other = [], [], []
     stats = {}
-    for rel, name, st in _walk_reports(str(base), onerror):
+    for rel, name, st in _walk_reports(str(base), onerror) if walked is None else walked:
         mtime = st.st_mtime if st is not None else None
         regular = st is not None and stat.S_ISREG(st.st_mode)
         if _path_suffix(name).lower() == '.md':
@@ -445,11 +483,21 @@ def ledger_cached(lane, warnings):
                    lambda w: ledger(lane, w), warnings)
 
 
+# Every extra index key a caller asks for (primitives.py, hunt_map.py): the index is parsed once
+# with all of them, and each caller's rows are cut from that one parse.
+MAP_EXTRA_FIELDS = ('superseded_by', 'tag_history', 'needs', 'gives', 'headline', 'run_id')
+
+
 def map_entries_cached(lane, warnings, extra_fields=()):
     """map_entries() for read paths, reused while the MapStore index is unchanged."""
     maps = lane / 'recon' / 'maps'
-    return _cached(('map', tuple(extra_fields)), lane, (lane / 'recon', maps, maps / 'map.jsonl'),
-                   lambda w: map_entries(lane, w, extra_fields) if extra_fields else map_entries(lane, w), warnings)
+    paths = (lane / 'recon', maps, maps / 'map.jsonl')
+    def cut(w):
+        rows = _cached('map-index', lane, paths, lambda w2: map_entries(lane, w2, MAP_EXTRA_FIELDS), w)
+        return None if rows is None else [{key: row[key] for key in MAP_FIELDS + tuple(extra_fields)} for row in rows]
+    if not set(extra_fields) <= set(MAP_EXTRA_FIELDS):
+        return _cached(('map', tuple(extra_fields)), lane, paths, lambda w: map_entries(lane, w, extra_fields), warnings)
+    return _cached(('map', tuple(extra_fields)), lane, paths, cut, warnings)
 
 
 def coverage_cached(lane, warnings):
@@ -458,12 +506,41 @@ def coverage_cached(lane, warnings):
     The -shm file counts by presence only: readers update it through a shared
     mapping, which would otherwise look like a change after every read.
     """
+    return _cached('coverage', lane, coverage_paths(lane), lambda w: coverage(lane, w), warnings)
+
+
+def coverage_paths(lane):
     path = lane / 'ledgers' / 'surface_coverage.sqlite'
-    return _cached('coverage', lane, (lane / 'ledgers', path, Path(str(path) + '-wal'), (Path(str(path) + '-shm'), PRESENCE)),
-                   lambda w: coverage(lane, w), warnings)
+    return lane / 'ledgers', path, Path(str(path) + '-wal'), (Path(str(path) + '-shm'), PRESENCE)
 
 
-def discover(root, report_autosave=False, *, include_reports=True, inventory_only=False):
+def coverage_total(lane, warnings):
+    """How many assessments coverage() would list, counted by SQLite without reading them; None when unavailable."""
+    import sqlite3
+    try:
+        db = open_coverage(lane)
+        try:
+            return db.execute('SELECT COUNT(*) FROM assessments a JOIN surfaces s ON s.id=a.surface_id').fetchone()[0]
+        finally:
+            db.close()
+    except FileNotFoundError:
+        warnings.append('coverage_missing')
+    except (OSError, ValueError, sqlite3.Error):
+        warnings.append('coverage_unavailable_or_invalid')
+    return None
+
+
+def coverage_total_cached(lane, warnings):
+    return _cached('coverage-total', lane, coverage_paths(lane), lambda w: coverage_total(lane, w), warnings)
+
+
+# The two large per-lane sources a light portfolio load leaves out (GET /api/lane-details?part=).
+LANE_PARTS = {'map': map_entries_cached, 'coverage': coverage_cached}
+
+
+def discover(root, report_autosave=False, *, include_reports=True, inventory_only=False, defer_details=False):
+    """The portfolio. ``defer_details`` leaves each lane's MapStore index and coverage out (null, with their
+    record counts in ``deferred``): they are most of the response, and only an open lane shows them."""
     if not root.is_dir():
         return {'programs': [], 'warnings': ['root_unavailable']}
     programs = []
@@ -491,10 +568,14 @@ def discover(root, report_autosave=False, *, include_reports=True, inventory_onl
                     warnings = []
                     findings = None if inventory_only else ledger_cached(lane, warnings)
                     entries = None if inventory_only else map_entries_cached(lane, warnings)
-                    found.append({'name': lane.name, 'findings': findings, 'map': entries,
-                                  'coverage': None if inventory_only else coverage_cached(lane, warnings), 'reports': reports(lane, warnings, findings, report_autosave) if include_reports and not inventory_only else None,
+                    if defer_details:
+                        deferred = {'map': None if entries is None else len(entries), 'coverage': coverage_total_cached(lane, warnings)}
+                    found.append({'name': lane.name, 'findings': findings, 'map': None if defer_details else entries,
+                                  'coverage': None if inventory_only or defer_details else coverage_cached(lane, warnings),
+                                  'reports': reports_cached(lane, warnings, findings, report_autosave) if include_reports and not inventory_only else None,
                                   'gadgets': [e for e in entries if 'gadget' in (e['tags'] or [])] if entries is not None else None,
-                                  'warnings': warnings, **({'unscanned': True} if inventory_only else {})})
+                                  'warnings': warnings, **({'unscanned': True} if inventory_only else {}),
+                                  **({'deferred': deferred} if defer_details else {})})
             if found:
                 programs.append({'id': family + '/' + program.name, 'name': program.name,
                                  'family': family, 'lanes': found, 'engagement': engagement_link(root, program)})
@@ -1935,9 +2016,11 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 # Collaborative report writes validate their source independently.
                 phased = (phase in ('summary', 'complete', 'identity') and not self.server.writer
                           and not experimental_fixture_publish)
-                before = root_snapshot() if phased else None
-                if phased and phase == 'identity':
-                    self.reply(200, {'root_instance': before[2] if before else None}); return
+                before = root_snapshot() if phased or phase == 'identity' else None
+                if phase == 'identity':
+                    # Only the root's identity: never a scan, whatever else is configured.
+                    bound = before is not None and (phased or self.server.writer_enabled)
+                    self.reply(200, {'root_instance': before[2] if bound else None}); return
                 if phased and phase == 'complete' and (not before or params.get('root_instance') != [before[2]]):
                     self.reply(409, {'error': 'root_changed'}); return
                 if phased and before:
@@ -1956,7 +2039,12 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     result['portfolio_unloaded'] = phase == 'summary'
                 else:
                     before = root_snapshot() if self.server.writer_enabled else None
-                    result = discover(root, report_autosave)
+                    # The browser asks for the light form; its lanes are completed by
+                    # /api/lane-details, which needs the root instance of this answer.
+                    light = before is not None and self.headers.get('X-Bounty-Board-Details') == 'defer'
+                    result = discover(root, report_autosave, defer_details=light)
+                    if light:
+                        result['details_deferred'] = True
                     if self.server.writer_enabled:
                         if not before or root_snapshot() != before:
                             self.reply(409, {'error': 'root_changed'}); return
@@ -2002,15 +2090,16 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     result['capabilities']['source_authoritative'] = phase != 'summary'
                 self.reply(200, result)
                 return
-            if url.path in ('/api/lane', '/api/lane-reports'):
-                if self.server.writer or experimental_fixture_publish:
+            if url.path in ('/api/lane', '/api/lane-reports', '/api/lane-details'):
+                if url.path != '/api/lane-details' and (self.server.writer or experimental_fixture_publish):
                     self.reply(404, {'error': 'not_found'}); return
                 if not lane_reads.acquire(blocking=False):
                     self.reply(503, {'error': 'lane_read_busy'}); return
                 before = root_snapshot()
                 try:
-                    params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=4)
-                    if set(params) != {'root_instance', 'family', 'program', 'lane'} or any(len(v) != 1 for v in params.values()):
+                    params = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=5)
+                    wanted = {'root_instance', 'family', 'program', 'lane'} | ({'part'} if url.path == '/api/lane-details' else set())
+                    if set(params) != wanted or any(len(v) != 1 for v in params.values()):
                         raise ValueError('invalid selector')
                     if not before or params['root_instance'] != [before[2]]:
                         self.reply(409, {'error': 'root_changed'}); return
@@ -2024,9 +2113,19 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     if any(p.is_symlink() or not p.is_dir() for p in (family_dir, program_dir, lane_dir)):
                         raise ValueError('invalid lane')
                     warnings = []
+                    if url.path == '/api/lane-details':
+                        part = params['part'][0]
+                        if part not in LANE_PARTS:
+                            raise ValueError('invalid part')
+                        value = LANE_PARTS[part](lane_dir, warnings)
+                        if root_snapshot() != before:
+                            self.reply(409, {'error': 'root_changed'}); return
+                        self.reply(200, {'root_instance': before[2], 'family': family, 'program': program,
+                                         'lane': name, 'part': part, 'value': value, 'warnings': warnings})
+                        return
                     findings = ledger_cached(lane_dir, warnings)
                     if url.path == '/api/lane-reports':
-                        items = reports(lane_dir, warnings, findings, report_autosave)
+                        items = reports_cached(lane_dir, warnings, findings, report_autosave)
                         if root_snapshot() != before:
                             self.reply(409, {'error': 'root_changed'}); return
                         marks = self.report_marks([(family, program, name, items, warnings)])
@@ -3029,7 +3128,12 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
         # Primitives) when that differs, so the cache keys match whichever path serves the page.
         def warm():
             canonical = (root_snapshot() or (root,))[0]
-            for path in dict.fromkeys((root, canonical)):
+            paths = tuple(dict.fromkeys((root, canonical)))
+            # What a page load needs first, then the search index, then the large lane details.
+            for path in paths:
+                discover(path, report_autosave, defer_details=True)
+            search_index.start()
+            for path in paths:
                 discover(path, report_autosave)
         threading.Thread(target=warm, name='board-cache-warm', daemon=True).start()
     server.warm_read_caches = warm_read_caches

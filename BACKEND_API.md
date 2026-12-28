@@ -37,6 +37,31 @@ and fail visibly on a changed root, without replacing the retained summary.
 The projection still reads ledger, map and coverage synchronously,
 so those sources can delay it; no production latency improvement is implied.
 
+`?phase=identity` answers `{root_instance}` without scanning on every server
+(`null` when neither phases nor finding edits are on).
+
+### The light answer: `X-Bounty-Board-Details: defer`
+
+A server with finding edits on (`capabilities.finding_metadata`) leaves the two
+largest parts out when this header is sent: every lane has `map: null`,
+`coverage: null` and `deferred: {"map": n, "coverage": n}`, the record counts
+the full answer would have (`null` when the source is missing or unreadable;
+the lane's `warnings` say which). The top level has `details_deferred: true`.
+Everything else, warnings included, is the same as in the full answer. Without
+the header, and on every other server, the answer is unchanged. The Board's
+page always sends it, together with the `summary` header above, and asks before
+its scripts have loaded (`index.html`, `BoardFirstData`).
+
+### `GET /api/lane-details?root_instance=&family=&program=&lane=&part=`
+
+One part (`map` or `coverage`) of one lane, exactly as `/api/data` gives it:
+`{root_instance, family, program, lane, part, value, warnings}`. `value` is
+`null` when the source is missing or unreadable, with the reason in `warnings`.
+Works with and without finding edits. 409 `root_changed` when the root is not
+the one of `root_instance`; 404 for a bad or unknown selector or part. The page
+asks for a part when its section (or a finding's Linked panel, for `map`) is
+opened, and keeps showing the last one while a refresh fetches the next.
+
 JSON shape (all collections are lane-scoped):
 
 ```json

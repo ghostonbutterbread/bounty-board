@@ -10,6 +10,8 @@
   const GROUPS = [['programs', 'Programs', 'fa-folder-o'], ['findings', 'Findings', 'fa-bug'], ['reports', 'Reports', 'fa-file-text-o']];
   let ctx = null, dialog = null, overlay = null, input = null, list = null, status = null, followup = null;
   let items = [], active = -1, opener = null, timer = 0, controller = null, sequence = 0, retries = 0, followTimer = 0;
+  // Answers of the open palette by query, so going back to a search (Backspace) shows it at once.
+  const ANSWER_MS = 20000, TYPING_MS = 40, answers = new Map();
   let field = null; // inline topbar field; focusing it with a pointer or typing opens the palette
 
   const el = (tag, className, text) => {
@@ -53,7 +55,7 @@
     const foot = el('div', 'search-foot hint', 'Up and down to move, Enter to open, Ctrl or Cmd+Enter for a new tab, Shift+Enter to open a finding’s report, Esc to close.');
     dialog.append(field, status, list, foot); overlay.append(dialog); document.body.append(overlay);
     overlay.addEventListener('mousedown', event => { if (event.target === overlay) close(); });
-    input.addEventListener('input', () => { clearTimeout(timer); retries = 0; timer = setTimeout(run, 120); if (!input.value.trim()) run(); });
+    input.addEventListener('input', () => { clearTimeout(timer); retries = 0; timer = setTimeout(run, TYPING_MS); if (!input.value.trim()) run(); });
     input.addEventListener('keydown', onKey);
     list.addEventListener('mousedown', event => { if (event.button === 0) event.preventDefault(); }); // keep focus in the input
     // Results are real links: middle-click, Ctrl/Cmd/Shift+click and the context
@@ -81,7 +83,7 @@
   }
   function close(restore = true) {
     if (!overlay || overlay.hidden) return;
-    clearTimeout(timer); controller?.abort(); ++sequence;
+    clearTimeout(timer); controller?.abort(); ++sequence; answers.clear();
     overlay.hidden = true;
     field?.setAttribute('aria-expanded', 'false');
     if (restore && opener?.isConnected) opener.focus({ preventScroll: true });
@@ -150,9 +152,12 @@
     controller?.abort();
     if (!q) { ++sequence; show(); return; }
     const mine = ++sequence; controller = new AbortController();
+    const known = answers.get(q);
+    if (known && Date.now() - known.at < ANSWER_MS) { present(known.data); return; }
     try {
       const data = await fetchSearch(q, controller.signal);
       if (mine !== sequence) return;
+      if (data.index_state !== 'building') answers.set(q, {at: Date.now(), data});
       present(data);
       if (data.index_state === 'building' && retries++ < 15) timer = setTimeout(run, 700);
     } catch (error) {

@@ -398,6 +398,7 @@
         Object.assign(row, normalized(result.finding)); rebase(row, result.revisions);
         const lane = entry.lane;
         if (Array.isArray(lane.map)) lane.map.push(result.map_entry);
+        if (lane.deferred?.map != null) lane.deferred.map++; // the count shown while the index itself is not loaded
         if (Array.isArray(lane.gadgets) && (result.map_entry.tags || []).includes('gadget')) lane.gadgets.push(result.map_entry);
         show(box, `Created ${name} entry recon/maps/${result.map_entry.path}. The finding and its evidence were kept.`, 'success');
         ctx.render();
