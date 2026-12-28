@@ -351,7 +351,7 @@ test('Recent view paging: page in the URL, Next pushes history, Back returns, co
   await page.locator('.recent-status', {hasText: 'Showing 1 to 50 of 64 reports'}).waitFor();
   assert.equal(hashOf(page), '#/recent?within=7d&order=newest');
   const before = await historyLength(page);
-  await page.getByRole('button', {name: 'Next'}).click();
+  await page.getByRole('button', {name: 'Next', exact: true}).click();
   await page.locator('.recent-status', {hasText: 'Showing 51 to 64'}).waitFor();
   assert.equal(hashOf(page), '#/recent?within=7d&order=newest&page=2');
   assert.equal(await historyLength(page), before + 1, 'a page change pushes');
@@ -359,7 +359,7 @@ test('Recent view paging: page in the URL, Next pushes history, Back returns, co
   await page.locator('.recent-status', {hasText: 'Showing 1 to 50 of 64 reports'}).waitFor();
   assert.equal(hashOf(page), '#/recent?within=7d&order=newest');
   // A filter change returns to page 1 and replaces.
-  await page.getByRole('button', {name: 'Next'}).click();
+  await page.getByRole('button', {name: 'Next', exact: true}).click();
   await page.locator('.recent-status', {hasText: 'Showing 51 to 64'}).waitFor();
   const atPage2 = await historyLength(page);
   await page.locator('#recent-order').selectOption('oldest');

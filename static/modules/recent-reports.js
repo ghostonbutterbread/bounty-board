@@ -649,7 +649,7 @@
     next: createList({id: 'next', view: 'next', host: '#next-host', stateKey: 'nextQuery', prefs: 'bounty-board-next', defaultWindow: 'all', defaultOrder: ['focus'], onlyNext: true,
       subOptions: () => (FB()?.SUBMISSIONS || []).filter(([k]) => NOT_DONE.includes(k)), baseSubs: NOT_DONE, withNone: true,
       subNote: 'None checked shows all three.', noun: 'Reports to submit next', listLabel: 'Reports to submit next', naScope: 'next-view',
-      searchLabel: 'Filter reports to submit next by title, path or program', emptyDefault: 'Nothing picked yet. Star a report in any list to add it here.',
+      searchLabel: 'Filter reports to submit next by title, path or program', emptyDefault: 'Nothing to submit next. Star a report in any list to add it here.',
       footnote: 'Reports you starred. One leaves this list when its finding is marked submitted or dropped.'}),
   };
 

@@ -106,7 +106,7 @@ test('a stale Recent pick is refused, not overwritten; context menu offers the f
   // Right-click on a mapped row.
   await panelRow(page,REPORT).locator('.recent-where').click({button:'right'});
   const menu=page.locator('.context-menu');await menu.waitFor();
-  assert.deepEqual(await menuNames(menu),['Open report in new tab','Open finding','Change severity…','Duplicate risk…','Submission…','Copy ID','Mark Hard path','Mark N/A']);
+  assert.deepEqual(await menuNames(menu),['Open report in new tab','Open finding','Change severity…','Duplicate risk…','Submission…','Copy ID','Add to Submit next','Mark Hard path','Mark N/A']);
   const [tab]=await Promise.all([context.waitForEvent('page'),menu.getByRole('menuitem',{name:'Open report in new tab'}).click()]);
   assert.match(tab.url(),/#\/programs\/web_bounty%2Forchard\/web\/reports\/F001-stored-xss%2Forchard\.example-xss-F001\.md$/);
   await tab.close();
@@ -281,9 +281,9 @@ test('Submit next: a star adds a report to its own page; submitting it takes it 
   const viewRow=file=>page.locator(`.recent-table tr[data-path="${file}"]`);
   const paths=()=>page.locator('.recent-table tr[data-recent-row]').evaluateAll(rs=>rs.map(r=>r.dataset.path));
   const store=path.join(base,'state/report-submit-next.json');
-  // Nothing picked yet: the page says how to add one.
+  // Nothing starred: the page says how to add one.
   await page.locator('.nav a[data-view="next"]').click();
-  await page.locator('#next-host .empty',{hasText:'Nothing picked yet'}).waitFor();
+  await page.locator('#next-host .empty',{hasText:'Nothing to submit next'}).waitFor();
   assert.equal(await page.title(),'Submit next · Bounty Board');
   assert.equal(new URL(page.url()).hash,'#/submit-next?within=all&order=focus');
   // Star from the dashboard (right-click) and from Recent (the row's star). A submitted report offers neither.
