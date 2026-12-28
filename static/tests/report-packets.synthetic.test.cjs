@@ -211,3 +211,58 @@ test('editing a packet file in the live editor saves that file',{timeout:90000},
   assert.equal(await page.locator('#report-select').inputValue(),'D16/SUBMISSION.md');
   if(shots){await reveal(page);await page.screenshot({path:path.join(shots,'switcher-live-light.png')});}
 }));
+
+// An agent finishes a report while its starter is open in the browser (2026-12-28: the page kept
+// calling the starter the main report, and Recent's link to the new one said "Report not found").
+const STARTER='D30-late/STARTER.md', FINAL='D30-late/app-target-io-stored-xss-D30.md';
+// Everything the page asks the workspace API for has been answered, so a later change is really new to it.
+async function openStarter(page,base,reports){
+  const folder=path.join(reports,'D30-late');fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder,'STARTER.md'),'# D30 starter\n\nStatus: starter - not submission-ready\n');
+  fs.writeFileSync(path.join(folder,'EVIDENCE.md'),'# Evidence D30\n');
+  let open=0,last=Date.now();
+  const count=by=>request=>{if(/\/api\/(data|lane)/.test(request.url())){open+=by;last=Date.now();}};
+  page.on('request',count(1));page.on('requestfinished',count(-1));page.on('requestfailed',count(-1));
+  await page.goto(base+'/'+route('reports',STARTER));
+  await page.locator('#live-report-host .live-editor').waitFor();
+  await until(()=>open===0 && Date.now()-last>1500,'workspace data loaded');
+  assert.equal(await page.locator('[data-open-finished]').count(),0);
+  return folder;
+}
+function finish(folder){
+  fs.writeFileSync(path.join(folder,path.basename(FINAL)),'# Stored XSS\n\nRun `python3 poc.py`.\n');
+  fs.writeFileSync(path.join(folder,'poc.py'),'print(1)\n');
+}
+
+test('a final report written while its starter is open is offered and opens with its PoC',{timeout:120000},()=>withBoard('live',async({page,base,reports})=>{
+  const folder=await openStarter(page,base,reports);
+  finish(folder);
+  fs.writeFileSync(path.join(reports,'../stored.js'),'alert(1)\n');
+  fs.symlinkSync('../../stored.js',path.join(folder,'poc-browser.js'));
+  const offer=page.locator('[data-open-finished]');
+  await offer.waitFor();
+  assert.match(await page.locator('.finished-report').innerText(),/final report is written: app-target-io-stored-xss-D30\.md/);
+  assert.equal(await page.locator('#live-report-host').getAttribute('data-path'),STARTER,'the reader is not moved');
+  await offer.click();
+  await until(async()=>await page.locator('#live-report-host').getAttribute('data-path').catch(()=>null)===FINAL,'final report opened');
+  assert.equal(reportOf(await page.evaluate(()=>location.hash)),FINAL);
+  await page.locator('[data-artifact$="/poc.py"]').waitFor();
+  assert.match(await page.locator('[data-artifacts-links]').innerText(),/Not shown, because it is a link, not a real file: poc-browser\.js/);
+  assert.equal(await page.locator('[data-open-finished]').count(),0,'nothing to offer on the final report itself');
+  // An old link to the starter still offers it.
+  await page.goto(base+'/'+route('reports',STARTER));await page.reload();
+  await offer.waitFor();
+}));
+
+test('a report newer than the loaded data opens from Recent; one that does not exist is still missing',{timeout:120000},()=>withBoard('live',async({page,base,reports})=>{
+  const folder=await openStarter(page,base,reports);
+  finish(folder);
+  await page.evaluate(()=>{location.hash='#/recent?within=all';});
+  const row=page.locator(`.recent-table [data-recent-row][data-path="${FINAL}"]`);
+  await row.waitFor();await row.locator('a').first().click();
+  await until(async()=>await page.locator('#live-report-host').getAttribute('data-path').catch(()=>null)===FINAL,'opened from Recent');
+  assert.equal(await page.locator('[data-report-missing]').count(),0);
+  await page.evaluate(hash=>{location.hash=hash;},route('reports','D30-late/gone.md'));
+  await page.locator('[data-report-missing]').waitFor();
+  assert.match(await page.locator('[data-report-missing]').innerText(),/Report not found in this lane: D30-late\/gone\.md/);
+}));

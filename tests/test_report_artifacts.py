@@ -73,6 +73,20 @@ class AssociationTests(Fixture):
         self.assertFalse(any('linkdir' in item or 'outside' in item or 'beta' in item for item in listed))
         self.assertFalse(any(item.startswith('ledgers/') for item in listed))
 
+    def test_links_are_named_and_a_finished_report_is_reported(self):
+        packet = self.lane / 'reports/D77-late'
+        packet.mkdir()
+        for name in ('STARTER.md', 'EVIDENCE.md'):
+            (packet / name).write_text('# x\n')
+        (packet / 'poc.js').symlink_to(self.root / 'elsewhere.js')
+        data = self.listing('D77-late/STARTER.md')
+        self.assertEqual(data['links'], ['poc.js'])
+        self.assertNotIn('reports/D77-late/poc.js', [a['relative'] for a in data['artifacts']])
+        self.assertIsNone(data['finished_report'], 'a starter alone is not a finished report')
+        (packet / 'app-target-io-xss-D77.md').write_text('# Final\n')
+        self.assertEqual(self.listing('D77-late/STARTER.md')['finished_report'], 'D77-late/app-target-io-xss-D77.md')
+        self.assertIsNone(self.listing('D77-late/app-target-io-xss-D77.md')['finished_report'])
+
     def test_flat_shared_folder_never_lists_sibling_reports_files(self):
         f2 = self.listing('findings/confirmed/F2 - HIGH - sample.md')
         self.assertIsNone(f2['folder'])
