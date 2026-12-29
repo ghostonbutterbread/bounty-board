@@ -234,7 +234,7 @@ Lane report entries in `/api/data` and `/api/lane-reports` carry `submit_next` (
 
 Read-only. Lists files associated with one report (its dedicated folder, paths in the owning finding's artifact fields, relative Markdown links; all inside the lane) with `relative`, `size`, `modified`, `category`, `sensitive`, `preview` and the reasons each is linked. `GET /api/report-artifact?…&artifact=<relative>` streams one listed file as an `application/octet-stream` attachment with `nosniff` and a sandbox CSP (Range supported); `/api/report-artifact-media` serves raster images and audio/video inline; `/api/report-artifacts.zip` streams non-sensitive files as a zip (512 MiB cap). Files are reopened per request with `O_NOFOLLOW` walks and must still be associated. Contract and rule: `docs/integrations/report-artifacts.md`.
 
-The list response also carries `upload: {enabled, reason: null|"disabled"|"no_report_folder", max_bytes, delete}` and `version`, `referenced_elsewhere` and `deletable` on every entry (see below).
+The list response also carries `links` (links in the report folder, which are never listed or served), `finished_report` (the packet's own report when `path` is its starter or another file of the packet, else null), `upload: {enabled, reason: null|"disabled"|"no_report_folder", max_bytes, delete}` and `version`, `referenced_elsewhere` and `deletable` on every entry (see below).
 
 ## `POST /api/report-artifact-upload?family=web_bounty&program=example&lane=web&path=D04%2FREPORT.md&name=shot.png`
 

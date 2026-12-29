@@ -71,6 +71,7 @@ The history directory must be private (mode 0700) and outside the data root; it 
 
 In the editor:
 
+- When an agent writes the final report while you have its starter open, the page offers **Open final report** within a few seconds, without a refresh.
 - The status pill shows Saved, Saving, Unsaved, Merged, Conflict, Offline or Read-only. Ctrl/Cmd+S saves immediately.
 - Changes from elsewhere appear in an idle editor with an "Updated by ..." notice. Edits to different lines merge automatically. The update stream sends a heartbeat every 5 s; when it goes silent (sleep, a network change, a proxy dropping the connection) the editor reconnects and rereads the report, and it rereads it at once when the tab becomes visible again.
 - The bar above the editor (status, Edit / Split / Preview, Terminal, Agent, History) stays under the top bar while you scroll. Split shows the source with the rendered preview beside it, scrolled together by line; Preview shows the rendered report. The choice is remembered in this browser for every report. Double-click a block in the preview to put the cursor on its source line (from Preview this opens Split). The toolbar's side-by-side button still opens full screen side by side.

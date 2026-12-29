@@ -92,7 +92,7 @@
   }
 
   // A listing's identity: which files, and their size and modified time.
-  const signature = body => JSON.stringify([body.folder || '', (body.notes || []).slice().sort(),
+  const signature = body => JSON.stringify([body.folder || '', (body.notes || []).slice().sort(), body.links || [],
     body.artifacts.map(a => [a.relative, a.size, a.modified, !!a.sensitive]).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))]);
 
   async function load(panel, {quiet = false} = {}) {
@@ -104,6 +104,8 @@
       const body = await response.json().catch(() => null);
       if (!response.ok || !body || !Array.isArray(body.artifacts)) throw new Error(String(response.status));
       if (panel.generation !== generation) return;
+      // The final report was written while this page shows the packet's starter (app.js offers it).
+      if (panel.node.isConnected) window.dispatchEvent(new CustomEvent('board:finished-report', {detail: {...panel.selector, finished: body.finished_report || ''}}));
       const next = signature(body);
       if (quiet && panel.status === 'ready' && next === panel.signature) return;  // nothing changed
       if (panel.status === 'ready' && panel.data) {
@@ -171,6 +173,8 @@
         if (!NOTES[note] || (note === 'ledger_unreadable' && uploadState(panel) !== 'enabled')) continue;  // only matters where Delete would show
         body.push(el('p', {class: 'hint', text: NOTES[note]}));
       }
+      if (data.links?.length) body.push(el('p', {class: 'message warning', role: 'status', 'data-artifacts-links': true,
+        text: `Not shown, because ${data.links.length === 1 ? 'it is a link, not a real file' : 'they are links, not real files'}: ${data.links.join(', ')}. Ask the agent to copy the real ${data.links.length === 1 ? 'file' : 'files'} into the report folder.`}));
       const upload = uploadState(panel);
       if (upload === 'enabled') body.push(el('p', {class: 'hint artifacts-upload-hint', text: 'Drop files on this panel or use Upload files to add them to the report folder.'}));
       else if (upload === 'no_folder') body.push(el('p', {class: 'hint artifacts-upload-hint', id: `${panel.uploadId}-why`, text: NO_FOLDER_TEXT}));
