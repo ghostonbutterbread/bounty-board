@@ -276,6 +276,8 @@ test('Refresh on an open report keeps the page: view, scroll, drawer and session
     await page.getByText('Refreshed. The page was kept as it was.').waitFor({timeout:20000});
     await page.locator('[data-report-row]').filter({hasText:'example-com-new-D12.md'}).waitFor();
     await page.locator('#live-report-host .editor-preview-side').filter({hasText:'Appended by an agent before Refresh.'}).waitFor();
+    // The terminal's block bars come back a frame after the preview is redrawn; until then its scrollTop differs.
+    await page.waitForFunction(top=>Math.abs(document.querySelector('#live-report-host .editor-preview-side').scrollTop-top)<=40,before.preview,{timeout:5000}).catch(()=>{});
     const after=await page.evaluate(()=>{const cm=document.querySelector('#live-report-host .CodeMirror').CodeMirror;
       return {same:document.querySelector('[data-live-session]')===window.__session,term:window.BoardTerminal.term===window.__term,drawer:!document.querySelector('#term-drawer').hidden,
         view:document.querySelector('[data-live-session]').dataset.view,y:scrollY,editor:cm.getScrollInfo().top,preview:document.querySelector('#live-report-host .editor-preview-side').scrollTop};});
@@ -427,6 +429,22 @@ test('outside writes show in Edit, Split and Preview, focused or not; a silently
       await page.getByText('Updated with changes saved elsewhere').waitFor();
       assert.deepEqual(page.errors,[]);
     } finally {proxy.close();}
+  });
+});
+
+test('coming back to the tab does not wait for a reread that was stuck on a dead connection',{timeout:120000},async()=>{
+  await withLive({},async({port,reports,page:open})=>{
+    const report=path.join(reports,'report.md'), page=await open({width:1280,height:900});
+    let hold=false, held=0;
+    await page.route('**/api/live/report?*',route=>{if(hold){hold=false;held++;return;}return route.continue();}); // never answered
+    await openLive(page,`http://127.0.0.1:${port}`,'report.md');
+    await page.waitForFunction(()=>{const s=[...window.BoardLiveEditor.sessions.values()][0];return s?.heartbeat===5&&!s.refreshing;},null,{timeout:10000});
+    hold=true;
+    outsideWrite(report,ORIGINAL.replace('Intro line.','Intro while a reread was stuck.'),'rename');
+    for(const end=Date.now()+10000;!held;){assert.ok(Date.now()<end,'the change started a reread');await page.waitForTimeout(50);}
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await waitText(page,()=>cmEval(page,cm=>cm.getValue()),'Intro while a reread was stuck.','caught up without waiting for the stuck one',6000);
+    assert.deepEqual(page.errors,[]);
   });
 });
 

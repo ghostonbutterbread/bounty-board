@@ -53,11 +53,11 @@
   const keyOf = sel => JSON.stringify([sel.family, sel.program, sel.lane, sel.path]);
 
   // -- transport ---------------------------------------------------------
-  async function call(view, sel, extra = {}, body = null) {
+  async function call(view, sel, extra = {}, body = null, stop = null) {
     const query = new URLSearchParams({family: sel.family, program: sel.program, lane: sel.lane, path: sel.path, ...extra});
     const options = body
       ? {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'Bounty-Board'}, body: JSON.stringify(body), signal: AbortSignal.timeout(30000)}
-      : {cache: 'no-store', signal: AbortSignal.timeout(15000)};
+      : {cache: 'no-store', signal: stop ? AbortSignal.any([stop, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000)};
     let response;
     try { response = await fetch(`/api/live/${view}?${query}`, options); }
     catch { const error = new Error('offline'); error.offline = true; throw error; }
@@ -576,9 +576,10 @@
     if (s.closed) return;
     if (s.refreshing) { s.refreshAgain = author || s.refreshAgain || true; return; }
     s.refreshing = true;
+    s.rereading = new AbortController();
     const epoch = s.epoch;
     try {
-      const data = await call('report', s.sel);
+      const data = await call('report', s.sel, {}, null, s.rereading.signal);
       if (s.closed) return;
       if (s.missing) { s.missing = false; s.missingDelay = 0; clearTimeout(s.missingTimer); if (s.dirty) schedule(s, 0); }
       const wasReadOnly = !s.editable;
@@ -672,7 +673,11 @@
     for (const s of sessions.values()) {
       if (s.closed || s.parked || !s.ready) continue;
       if (force || silent(s, 1)) reconnect(s);
+      // A reread already on its way may be stuck on a connection that died with the stream (15 s until it
+      // gives up): drop it, and the one asked for here starts at once.
+      const stuck = s.refreshing ? s.rereading : null;
       refresh(s, CATCHUP);
+      stuck?.abort();
     }
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) catchUp(false); });
