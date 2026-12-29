@@ -35,13 +35,25 @@ All are `GET`, go through the existing Host/Origin/Fetch-Metadata gate (`trusted
 | `/api/report-artifacts` | `{report, folder, notes[], links[], finished_report, artifacts[], max_zip_bytes}`. `links`: folder-relative names of links in the report folder (at most 20); they are never listed or served, and the panel names them so a missing PoC isn't silent. `finished_report`: the packet's own report (reports-relative) when `path` is another file of that packet, such as `STARTER.md`; null when `path` is that report or the packet has none yet. Each artifact: `name, relative` (lane-relative, used as the key), `display_path` (folder-relative when inside the folder), `size, modified` (epoch s), `category` (video/audio/image/code/data/capture/archive/document/other), `sensitive`, `preview` (`image`/`video`/`audio`/`text`/null), `source_reason`, `reasons[{reason, detail}]`, `version` (inode + nanosecond mtime, opaque), `referenced_elsewhere` (another finding names it or its folder in an artifact field; used by delete, see `artifact-uploads.md`). Notes: `folder_shared`, `folder_not_dedicated`, `flat_reports_root`, `truncated` (over 500 files listed or 2000 scanned). |
 | `/api/report-artifact?…&artifact=<relative>` | Streams the file: always `application/octet-stream`, `Content-Disposition: attachment; filename="<ascii>"; filename*=UTF-8''<pct>`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cross-Origin-Resource-Policy: same-origin`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `Accept-Ranges: bytes`. Single `Range` is honored (206/416); multi-range falls back to 200. 64 KiB chunks. |
 | `/api/report-artifact-media?…&artifact=` | Inline only for png/jpg/gif/webp and mp4/m4v/webm/mp3/m4a/wav/ogg with a fixed type from the extension; same hardening headers with `inline`. Anything else (SVG, HTML, JS, sensitive files) returns 415. Range supported (video seeking). |
+| `/api/report-poc` | The report's PoC (rule below): one file is sent as that file, several as `<folder>-poc.zip` with one folder inside and the executable bit kept. 404 `no_artifacts` when there is none, 413 above 512 MiB. The list's `poc` names the same files. |
 | `/api/report-artifacts.zip` | Streamed `zipfile` archive of non-sensitive listed files (lane-relative names; deflate for code/data, stored otherwise). 413 when their total exceeds 512 MiB; 404 when there is nothing to zip. HTTP/1.0 close-delimited body. |
 
 Every download re-runs the association and requires the requested `relative` to be in the result, then reopens it by walking directory descriptors with `O_NOFOLLOW` from the root (family, program, lane, then each component) and refuses anything but a regular file. A file swapped for a symlink after listing is refused. If a stream fails after headers are sent the connection is closed (short body) rather than appending an error.
 
 Sensitive: extensions `.har .env .hdr .body .raw .pcap(ng) .saz .pem .key .p12 .pfx .jks .kdbx .cookie(s) .netrc .npmrc .pgpass`, plus name keywords (cookie, token, secret, credential, passw, session, bearer, jwt, api key, private key, id_rsa/id_ed25519, env) for non-media files. Sensitive files show a badge, get no preview and are left out of the zip; individual download still works.
 
+### What counts as the PoC (`poc_files`)
+
+1. The files the finding records in its `poc` field; else code files named like a PoC (`poc.py`, `exploit.js`, ...) or in a `poc/` folder.
+2. With them, from the same folder: files the PoC's text names (code, archives, documents, other), modules it imports, and `requirements.txt`, `package.json`, `package-lock.json`.
+3. Never screenshots, recordings, logs, backups or sensitive files.
+
+On 234 real reports (2026-12-28, counts only): 62 have one, 51 of them a single file; the other 172 packets hold no PoC file. 0.07 ms each on average.
+
 ## Frontend (`static/modules/report-artifacts.js` + `.css`)
+
+- **Download PoC** sits right after the Terminal button (Terminal, Download PoC, Agent, History). Its tooltip names the files; without a PoC it is greyed out and says why.
+- **Reload list stays in place.** The rows stay on screen while the list is read and only rows that changed are rebuilt, so the page, open previews, a playing video and the focus stay where they are. The button answers "Up to date", "Updated" or "Reload failed".
 
 - Registers through `window.registerBoardModule`; on every render it mounts a persistent panel (one per report selector, last 12 kept) into `#report-artifacts-host`, so open previews survive re-renders and a report switch loads that report's list. It does not touch the editor, drafts or focus.
 - Grouped list (Videos, Images, Audio, Code, Text and data, Documents, Traffic captures, Archives, Other) with Font Awesome 4.7 file icons, size, modified time, "Outside the report folder" marker, link reasons, Preview toggle (`aria-expanded`/`aria-controls`) and a Download link. Reload list and Download all in the header (named so the global Refresh button stays unique); notes explain shared/non-dedicated folders, the sensitive exclusion and the zip size cap.
@@ -66,7 +78,7 @@ Run on Ghost with `TMPDIR=/home/ryushe/.hermes/cache/scratch/bb-agents/artifacts
 
 ## Gaps and limits
 
-- The list refreshes on report switch and the Refresh button only, not on live saves or file-system changes. A link added in an unsaved live draft appears after saving and refreshing.
+- A link added in an unsaved live draft appears after saving.
 - A playing video pauses when the Board re-renders, because the host is recreated (the panel itself persists).
 - The association uses the saved report on disk, not the live editor's buffer.
 - No magic-byte check for inline media; safety relies on fixed content types, `nosniff` and the sandbox CSP (an HTML file renamed `.png` renders as a broken image, never as a page).
