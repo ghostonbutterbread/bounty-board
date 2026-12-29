@@ -43,10 +43,21 @@ Port item: `{port, host_port, local_url: "http://127.0.0.1:<host_port>/", tailsc
 
 `tailscale_reason`: `disabled` when the setting (or the flag) is off; `not_found` when on but no address is currently found (it keeps looking every 60 s); `null` when on and bound. `tailscale_address` is null unless on and found.
 
+### Public links (`--public-link`, `terminal_public.py`)
+
+A sandbox has no network of its own, so ngrok and cloudflared cannot run in it. The host runs the tunnel program and points it at the preview port it already forwards.
+
+- `POST /api/ports/public` `{selector, port, on, provider?, serves_report?}` (same gate as other state changes) opens or closes the link of one port. Port items carry its state and address; `public_links` in `/api/status` lists the providers.
+- **Only Ryu opens a link**, from the ports popover. An agent in the sandbox has no way to; its briefing says to name the port instead.
+- **A server that shows the report is refused first** (409 `serves_report`, or `serves_unknown` when the folder cannot be told); the Board asks, and only a second click with `serves_report: true` opens it.
+- A link lives as long as its port: it ends when the server stops, when it is switched off, and when the sandbox or the service ends. At most 4 at a time. The ngrok login stays on the host and its error texts are never shown (they can hold the token), only the error code.
+- Tests use a stand-in tunnel program (`tests/fake_tunnel.py`). A real cloudflared or ngrok link has not been opened yet.
+
 ### Flags (`terminal_service.py`)
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
+| `--public-link ID=PATH` | none | `cloudflared=PATH` (no account needed) or `ngrok=PATH` (this host's ngrok login), repeatable. Needs `--preview-ports`. |
 | `--preview-ports` | off | Off: no `ports.sock`, no listeners, no agent connection accepted, `preview_ports: false` everywhere, POST settings 409. |
 | `--ports-range LO-HI` | `9100-9199` | Host ports used for previews. 1024-65535, at most 1000 numbers, must not contain `--port`. |
 | `--ports-same RANGES` | `1024-8999,10000-65535` | Numbers the Tailscale listener may take from the sandbox (sandbox 8000 → `100.x.y.z:8000`). Comma list of `LO-HI` within 1-65535 (checked at start; bad syntax refused). Empty (`--ports-same ''`) turns it off: Tailscale uses the `--ports-range` number like before. Always excluded whatever the flag says: the service `--port`, 3128 and 3129 (sandbox proxy, model relay) and every `--ports-range` number. 9000-9999 is outside the default because Tailscale Serve uses 9000, 9001 and 9502-9511 on that address today, and a squatted number would block a later `tailscale serve` on it. If the bind fails (in use, privileged, any error) the range number is used. Tried again every time a forward opens (server restart, Tailscale on, address change), so a restarted server gets its number back when free. Loopback never uses it. |

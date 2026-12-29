@@ -253,6 +253,13 @@ Synthetic fixture data, 1280x900, checked by eye in light and dark (nothing cut 
 
 Regenerate: `REPORT_AGENT_SCREENSHOT_DIR=$PWD/docs/integrations node --test --test-concurrency=1 static/tests/report-agent.synthetic.test.cjs`.
 
+### One start form with a Sandbox slider, and finished agents (2026-12-28)
+
+- **One form.** The report's Agent popover and the Agents page start both kinds of agent from the same form; a **Sandbox** slider picks which. The prompt is optional for both. A sandbox agent started without one reads up on the report and is ready (`{kind: "ready"}`).
+- **Finished agents show too.** Opening a report whose agent just finished shows the end of its conversation with **Continue**: the report's own sandbox agent, else the Hoster agent that wrote the report. Nothing is started until Continue is clicked. A running agent always comes first.
+- **Go live together.** An older terminal service refuses `{kind: "ready"}`, so these files need the matching terminal service.
+- Replaces the **+ Spawn** forms described next; the routes there are unchanged.
+
 ### Spawn a non-sandbox Herdr agent (2026-12-19)
 
 - **Report popover.** The "Agents on Hoster" header has a **+ Spawn** button (only when `GET /api/status` says `agent_spawn: true` and the report is inside a finding folder). It replaces the agents list with a small form: Agent kind (Claude, Codex, OMP, OpenCode), optional Name (Herdr's `[a-z][a-z0-9_-]{0,31}`) and optional first prompt (8 KiB, the drawer's unsafe-character check); the hint says "No sandbox · runs in this report's folder." Cancel returns to the list. Spawn sends `POST /api/agents/spawn {selector, kind, name?, prompt?}`; the service creates the workspace in the report's finding packet folder. On success the popover closes and the drawer opens the new agent's connect tab, or a warning toast says the agent started but the first prompt was not sent. When the client is not on localhost or the tailnet, one muted line says "Spawning agents is only allowed from localhost or Tailscale addresses."; outside a finding folder another says to use the Agents page to spawn in a lane. The form is scrolled into view when it opens and hides the writer card and list while open so it fits without scrolling.
