@@ -40,6 +40,25 @@
 .ra-actions .button{white-space:nowrap}
 .ra-where{margin-right:auto;font-size:var(--text-xs)}
 
+/* Sandbox slider at the top of the start form (the switch itself: settings.css). */
+.ra-switch{display:flex;align-items:center;gap:var(--space-3);margin-bottom:var(--space-3);padding:var(--space-2) var(--space-3);border-radius:var(--radius);background:var(--surface-2);cursor:pointer}
+.ra-switch:has(input:disabled){cursor:default}
+.ra-switch .set-switch{width:44px;height:24px}
+.ra-switch .set-switch::after{top:3px;left:3px;width:16px;height:16px}
+.ra-switch .set-switch:checked::after{transform:translateX(20px)}
+.ra-switch .set-switch:disabled{opacity:.6;cursor:default}
+.ra-switch-text{display:flex;flex-direction:column;min-width:0}
+.ra-switch-name{font-size:var(--text-sm);font-weight:650}
+.ra-another{margin-top:var(--space-1)}
+
+/* "Last agent" tab: the end of a finished conversation, plain text. */
+.ra-last{height:100%;overflow:auto;box-sizing:border-box;padding:var(--space-3) var(--space-4);background:var(--surface);color:var(--text);font-size:var(--text-sm)}
+.ra-last:focus-visible{outline:none;box-shadow:inset var(--focus-ring)}
+.ra-last-msg{max-width:90ch;margin:0 0 var(--space-3)}
+.ra-last-who{margin-bottom:2px;font-size:var(--text-xs);font-weight:650;color:var(--text-3)}
+.ra-last-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.ra-last-msg[data-role="ryu"] .ra-last-text{padding:var(--space-2) var(--space-3);border-radius:var(--radius);background:var(--surface-2)}
+
 /* Running agents (agent connect). Row layout follows the Recent row:
    title and a muted subline on the left, pills on the right, one line each. */
 .ra-connect{margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px solid var(--border)}
@@ -132,12 +151,6 @@
 .ra-start-over{margin-top:var(--space-1)}
 .ra-manage{display:inline-flex;align-items:center;gap:4px;margin-top:var(--space-2);font-size:var(--text-xs)}
 .ra-cleanup-row{border-top:1px solid var(--border)}
-/* Spawn a non-sandbox Herdr agent from the report popover. */
-.ra-spawn-form{margin-top:var(--space-2);padding-top:var(--space-2);border-top:1px solid var(--border)}
-.ra-spawn-form .ra-models{margin-top:0}
-.ra-spawn-prompt{margin-top:var(--space-2)}
-.ra-spawn-form .ra-ask{min-height:56px}
-.ra-spawn-form .ra-where{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ra-spawn-off{margin:var(--space-2) 0 0}
 /* Per-CLI login prompt in the popover/Settings and the interactive login dialog. */
 .ra-login-needed{flex:1 0 100%;margin:var(--space-1) 0 0}

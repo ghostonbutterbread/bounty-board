@@ -11,6 +11,8 @@
  *   machine) and the 127.0.0.1 one is "on the server".
  * - terminal: a printed http://localhost:8000/... (127.x, 0.0.0.0, [::1], [::])
  *   for a forwarded sandbox port is a link to that port's URL, path kept.
+ * - popover: a public internet link per port, when the service allows it (--public-link):
+ *   opened and closed here only, for as long as the port lives.
  * - one rule for every URL: Ctrl/Cmd+click (or middle click) opens in a new tab,
  *   a plain click copies; on touch-only devices a tap opens.
  * - Settings: the "Sandbox ports" section (Tailscale switch, saved on the server).
@@ -36,7 +38,10 @@
     settings_unreadable: 'Could not save the setting.',
   };
   let ctx = null;
-  let selector = null, ports = [], flags = {preview_ports: false, ports_tailscale: false};
+  let selector = null, ports = [], flags = {preview_ports: false, ports_tailscale: false, public_links: []};
+  const asking = new Map();   // port -> {provider, message, busy, error}: a public link being asked for
+  const readFlags = data => ({preview_ports: !!data.preview_ports, ports_tailscale: !!data.ports_tailscale,
+    public_links: (Array.isArray(data.public_links) ? data.public_links : flags.public_links).filter(p => p && typeof p.id === 'string')});
   let pop = null, popFor = null, fetchSeq = 0, tip = null, tipTimer = 0;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   const terminalBase = () => ctx?.state?.data?.capabilities?.terminal_url || null;
@@ -80,7 +85,7 @@
       const data = await request(`api/ports?${query(s)}`);
       if (seq !== fetchSeq || keyOf(s) !== keyOf(selector)) return;
       ports = Array.isArray(data.ports) ? data.ports : [];
-      flags = {preview_ports: !!data.preview_ports, ports_tailscale: !!data.ports_tailscale};
+      flags = readFlags(data);
     } catch {
       if (seq !== fetchSeq) return;   // keep what the session told us; the drawer shows the service state
     }
@@ -106,9 +111,10 @@
     slot.dataset.portsTight = mode === 'tight' ? 'true' : 'false';
     slot.dataset.portsFit = mode;
     if (mode === 'none') { slot.innerHTML = ''; return; }
-    const all = `All sandbox ports: ${ports.map(p => `:${p.port}`).join(', ')}`;
+    const links = flags.public_links.length > 0, live = ports.some(p => publicUrl(p));
+    const all = `All sandbox ports: ${ports.map(p => `:${p.port}`).join(', ')}${links ? `\n${live ? 'A public link is open' : 'Public links'}` : ''}`;
     slot.innerHTML = ports.slice(0, count).map((p, i) => chipHtml(p, i === 0)).join('')
-      + (more > 0 ? `<button type="button" class="term-ports-chip term-ports-more" data-ports-more aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(`${more} ${more === 1 ? 'port' : 'ports'}. ${all}`)}" title="${esc(all)}">${count ? '' : '<i class="fa fa-plug" aria-hidden="true"></i>'}+${esc(more)}</button>` : '');
+      + (more > 0 || links ? `<button type="button" class="term-ports-chip term-ports-more${live ? ' live' : ''}" data-ports-more aria-haspopup="dialog" aria-expanded="false" aria-label="${esc(more > 0 ? `${more} ${more === 1 ? 'port' : 'ports'}. ${all}` : all)}" title="${esc(all)}">${links ? '<i class="fa fa-globe" aria-hidden="true"></i>' : count ? '' : '<i class="fa fa-plug" aria-hidden="true"></i>'}${more > 0 ? `+${esc(more)}` : ''}</button>` : '');
   }
 
   // Chips must not add a header row, move the dock picker or the actions, or overflow:
@@ -250,6 +256,38 @@
     </div>`;
   }
 
+  // A public link as the tunnel program's own kind of address, or null.
+  const PUBLIC_RE = /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.(?:trycloudflare\.com|ngrok(?:-free)?\.(?:app|dev|io))$/;
+  const publicUrl = p => (p.public?.state === 'open' && PUBLIC_RE.test(p.public.url || '') ? `${p.public.url}/` : null);
+  function publicHtml(p) {
+    if (!flags.public_links.length) return '';
+    const ask = asking.get(p.port), now = p.public, url = publicUrl(p);
+    const button = (attrs, text, busy) => `<button type="button" class="button sm subtle" ${attrs}${busy ? ' disabled' : ''}>${text}</button>`;
+    const off = text => button(`data-ports-public-off="${esc(p.port)}"`, text, ask?.busy);
+    const wrap = (inner, tone = '') => `<div class="term-ports-public" data-ports-public-state="${esc(url ? 'open' : now?.state || 'off')}"${tone ? ` data-tone="${tone}"` : ''} role="status">${inner}</div>`;
+    if (url) return wrap(`<span class="term-ports-where"><i class="fa fa-globe" aria-hidden="true"></i> public</span>${linkHtml(url, 'term-ports-link')}${off('Turn off')}`);
+    if (now?.state === 'starting' || now?.state === 'open') return wrap(`<span class="hint">Opening a public link…</span>${off('Cancel')}`);
+    if (ask?.message) return wrap(`<span class="hint">${esc(ask.message)}</span>${button(`data-ports-public-on="${esc(p.port)}" data-provider="${esc(ask.provider)}" data-anyway`, 'Open it anyway', ask.busy)}${button(`data-ports-public-cancel="${esc(p.port)}"`, 'Cancel', ask.busy)}`, 'warn');
+    const error = ask?.error || (now?.state === 'failed' ? now.error : '');
+    const names = flags.public_links.length > 1;
+    return wrap(`${flags.public_links.map(x => button(`data-ports-public-on="${esc(p.port)}" data-provider="${esc(x.id)}"`, `<i class="fa fa-globe" aria-hidden="true"></i> ${names ? esc(x.label || x.id) : 'Public link'}`, ask?.busy)).join('')}${error ? `<span class="hint">${esc(error)}</span>` : ''}`, error ? 'warn' : '');
+  }
+  async function setPublic(port, on, provider, anyway) {
+    if (!selector || asking.get(port)?.busy) return;
+    const key = keyOf(selector);
+    asking.set(port, {provider, busy: true}); fillPopover();
+    let next = null;
+    try {
+      const data = await request('api/ports/public', {selector, port, on, ...(on ? {provider} : {}), ...(anyway ? {serves_report: true} : {})});
+      if (key === keyOf(selector)) { ports = Array.isArray(data.ports) ? data.ports : ports; flags = readFlags(data); }
+    } catch (error) {
+      if (['serves_report', 'serves_unknown'].includes(error.code)) next = {provider, message: error.message};
+      else next = {provider, error: error.status === 401 ? 'Sign in to the terminal first.' : error.message};
+    }
+    if (next) asking.set(port, next); else asking.delete(port);
+    if (key === keyOf(selector)) paint();
+  }
+
   // Copied / blocked note, 1.6 s: on a header chip itself, else next to the link.
   function flash(anchor, ok) {
     if (anchor.matches('[data-ports-chip]')) {
@@ -291,14 +329,17 @@
       const note = p.state === 'paused' ? '<span class="term-ports-paused">paused, opens on first visit</span>' : '';
       let rows = p.tailscale_url ? urlRow(p.tailscale_url, false, tsPort(p), 'tailscale') : urlRow(p.local_url, false, p.host_port, 'local');
       if (p.tailscale_url) rows += urlRow(p.local_url, true, p.host_port, 'local');
-      return `<li class="term-ports-item" data-ports-item="${esc(p.port)}"><div class="term-ports-port"><code>:${esc(p.port)}</code>${note}</div>${rows}</li>`;
+      return `<li class="term-ports-item" data-ports-item="${esc(p.port)}"><div class="term-ports-port"><code>:${esc(p.port)}</code>${note}</div>${rows}${publicHtml(p)}</li>`;
     }).join('');
     const anyTailnet = ports.some(p => p.tailscale_url);
     const foot = anyTailnet ? ''
       : flags.ports_tailscale
         ? `<p class="term-ports-note" data-ports-note>${esc(NO_ADDRESS)}</p>`
         : `<p class="term-ports-note" data-ports-note>${NOTE_OFF} <a href="#/settings" data-ports-settings>Settings</a>.</p>`;
-    pop.innerHTML = `<div class="term-ports-title" id="term-ports-title">Sandbox ports</div><ul class="term-ports-list">${items}</ul>${foot}`;
+    const publicNote = flags.public_links.length ? '<p class="term-ports-note" data-ports-public-note>Anyone who has a public link can open that server until you turn it off or the server stops.</p>' : '';
+    const had = pop.contains(document.activeElement) ? document.activeElement : null, port = had?.closest('[data-ports-item]')?.dataset.portsItem;
+    pop.innerHTML = `<div class="term-ports-title" id="term-ports-title">Sandbox ports</div><ul class="term-ports-list">${items}</ul>${publicNote}${foot}`;
+    if (had) (pop.querySelector(port ? `[data-ports-item="${CSS.escape(port)}"] .term-ports-public :is(a,button):not(:disabled)` : 'a,button') || pop.querySelector('a,button:not(:disabled)'))?.focus();
   }
 
   function place(anchor) {
@@ -360,7 +401,11 @@
   }
   function onPopClick(event) {
     if (onUrlClick(event)) return;
-    if (event.target.closest('[data-ports-settings]')) closePopover(false);
+    if (event.target.closest('[data-ports-settings]')) { closePopover(false); return; }
+    const on = event.target.closest('[data-ports-public-on]'), off = event.target.closest('[data-ports-public-off]'), cancel = event.target.closest('[data-ports-public-cancel]');
+    if (on) setPublic(Number(on.dataset.portsPublicOn), true, on.dataset.provider, 'anyway' in on.dataset);
+    else if (off) setPublic(Number(off.dataset.portsPublicOff), false);
+    else if (cancel) { asking.delete(Number(cancel.dataset.portsPublicCancel)); fillPopover(); }
   }
 
   // -- terminal links (1a) ------------------------------------------------------------
@@ -501,8 +546,9 @@
   }
 
   function onSession({selector: s, session}) {
-    if (!s) { selector = null; ports = []; fetchSeq++; paint(); return; }
+    if (!s) { selector = null; ports = []; asking.clear(); fetchSeq++; paint(); return; }
     const changed = keyOf(s) !== keyOf(selector);
+    if (changed) asking.clear();
     selector = s;
     ports = Array.isArray(session?.ports) ? session.ports : (changed ? [] : ports);
     paint();
@@ -557,7 +603,7 @@
           const answer = await request('api/settings', {ports_tailscale: wanted});
           if (!alive) return;
           show(answer);
-          flags = {preview_ports: !!answer.preview_ports, ports_tailscale: !!answer.ports_tailscale};
+          flags = readFlags(answer);
           if (selector) refresh();
         } catch (error) {
           if (!alive) return;

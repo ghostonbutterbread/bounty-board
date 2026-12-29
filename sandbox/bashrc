@@ -1,7 +1,13 @@
 # Bounty Board sandbox shell. The prompt shows the report folder mounted at /report.
 PS1='\[\e[36m\]sandbox\[\e[0m\]:\[\e[33m\]\w\[\e[0m\]\$ '
 alias ll='ls -la'
+# /etc/profile resets PATH. Installed tools stay last, so nothing kept in /work replaces a system command.
+case ":$PATH:" in
+  *:/work/.local/bin:*) ;;
+  *) export PATH="$PATH:/work/.local/bin:/work/.npm-global/bin:/opt/host-tools" ;;
+esac
 if [ -z "$BBTERM_BANNER_SHOWN" ]; then
   export BBTERM_BANNER_SHOWN=1
-  echo "Report folder: /report (live, read-write). Internet only through the sandbox proxy; host, LAN and tailnet are blocked."
+  echo "Report folder: /report (live, read-write). /work keeps your files and installs (pip, npm -g) for this report."
+  echo "Internet only through the sandbox proxy; host, LAN and tailnet are blocked. watch-browser URL opens a browser you can use."
 fi

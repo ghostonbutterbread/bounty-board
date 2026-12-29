@@ -51,6 +51,7 @@ import time
 from pathlib import Path
 
 import report_artifacts as ra
+import terminal_finished
 import terminal_pty
 import terminal_sandbox as sb
 
@@ -267,9 +268,11 @@ class Herdr:
         except ConnectError:
             pass
 
-    def start_agent(self, name, kind, pane_id):
-        """Start a supported interactive agent in the new workspace's shell pane; returns Herdr's AgentInfo."""
-        result, code = self._call(['agent', 'start', name, '--kind', kind, '--pane', pane_id], START_TIMEOUT)
+    def start_agent(self, name, kind, pane_id, args=()):
+        """Start a supported interactive agent in the new workspace's shell pane; returns Herdr's AgentInfo.
+        ``args`` go to the agent's own command line."""
+        extra = ['--', *args] if args else []
+        result, code = self._call(['agent', 'start', name, '--kind', kind, '--pane', pane_id, *extra], START_TIMEOUT)
         if code is not None:
             if code == 'agent_name_taken':
                 raise ConnectError(409, 'agent_name_taken', f'An agent named "{name}" is already running. Pick another name.')
@@ -356,7 +359,7 @@ class ConnectSession:
 
 class ConnectHub:
     def __init__(self, *, enabled, root, herdr=None, max_sessions=MAX_SESSIONS, grace=GRACE, pty_env=None,
-                 clock=time.monotonic, labels_path=None):
+                 clock=time.monotonic, labels_path=None, claude_projects=None):
         self.enabled = bool(enabled)
         self.root = os.path.realpath(str(root))
         self.herdr = herdr
@@ -364,6 +367,7 @@ class ConnectHub:
         self.grace = grace
         self.pty_env = pty_env
         self.clock = clock
+        self.claude_projects = Path(claude_projects or os.path.expanduser('~/.claude/projects'))
         self.lock = threading.Lock()
         self.sessions = {}
         # Ryu's names for Herdr agents (Agents page), keyed by Herdr's terminal_id (pane ids are reused).
@@ -417,6 +421,8 @@ class ConnectHub:
         try:
             if path == '/api/agents/spawn':
                 return 200, self.spawn(body)
+            if path == '/api/agents/resume':
+                return 200, self.resume_writer(body)
             if path == '/api/agents/label':
                 return 200, self.set_label(body)
         except ConnectError as error:
@@ -499,6 +505,63 @@ class ConnectHub:
                 warning = f'The agent started, but the first prompt was not sent: {error.message}'
         item = self._row(started, lane=lane) or self._row(started)
         return {'agent': item, 'name': name, 'workspace_id': workspace_id, 'prompted': prompted, 'warning': warning}
+
+    # -- the agent that wrote a report, after it closed --------------------------------
+    def _writer(self, sel):
+        """(session id, transcript path) of the report's recorded Claude Code writer, or (id or None, None)."""
+        author = report_author(self.root, sel) or {}
+        if author.get('cli') not in (None, 'claude'):
+            return None, None
+        ref = author.get('id')
+        return ref, terminal_finished.session_transcript(self.claude_projects, ref)
+
+    def finished(self, query):
+        """GET /api/agents/finished?<selector>: the end of the conversation of the agent that wrote this report,
+        when it is not running: {finished, messages, cli, resume} or {messages: []}."""
+        if not self.enabled:
+            return {'messages': []}
+        ref, path = self._writer(sb.clean_selector(query))
+        if path is None or any(session_ref(agent) == ref for agent in self.herdr.list_agents()):
+            return {'messages': []}
+        try:
+            last = terminal_finished.last_messages(path)
+            cwd = terminal_finished.session_cwd(path)
+        except OSError as error:
+            raise ConnectError(500, 'conversation_unreadable', f'The conversation could not be read ({error.strerror}).') from None
+        return {**last, 'cli': 'claude', 'resume': cwd is not None} if last else {'messages': []}
+
+    def resume_writer(self, body):
+        """POST /api/agents/resume {selector}: open the conversation of the agent that wrote this report again
+        (``claude --resume``) in a new Herdr workspace, in the folder it ran in. No prompt is sent."""
+        if not self.enabled or self.herdr is None:
+            raise ConnectError(409, 'agent_connect_disabled', 'Agent connect is off (start the terminal service with --agent-connect).')
+        if not isinstance(body, dict) or set(body) != {'selector'}:
+            raise ConnectError(400, 'bad_request', 'Send selector.')
+        try:
+            sel = sb.clean_selector(body['selector'])
+        except sb.SandboxError as error:
+            raise ConnectError(400, error.code, error.message) from None
+        ref, path = self._writer(sel)
+        if path is None:
+            raise ConnectError(409, 'no_conversation', 'The conversation of the agent that wrote this report is not on Hoster any more.')
+        running = next((agent for agent in self.herdr.list_agents() if session_ref(agent) == ref), None)
+        if running is not None:
+            raise ConnectError(409, 'agent_running', 'That agent is already running. Refresh the list and open it.')
+        try:
+            cwd = terminal_finished.session_cwd(path)
+        except OSError:
+            cwd = None
+        if cwd is None:
+            raise ConnectError(409, 'folder_gone', 'The folder that agent ran in is gone, so its conversation cannot be continued.')
+        name = f'board-claude-{secrets.token_hex(3)}'
+        workspace_id, pane_id = self.herdr.create_workspace(cwd, name)
+        try:
+            started = self.herdr.start_agent(name, 'claude', pane_id, ['--resume', ref])
+        except BaseException:
+            self.herdr.close_workspace(workspace_id)
+            raise
+        lane = os.path.join(self.root, sel['family'], sel['program'], sel['lane'])
+        return {'agent': self._row(started, lane=lane) or self._row(started), 'name': name, 'workspace_id': workspace_id}
 
     # -- listing -----------------------------------------------------------------------
     def _relative(self, path):
@@ -709,10 +772,10 @@ class ConnectHub:
 
     # -- routes -----------------------------------------------------------------------
     def handle_get(self, path, query):
-        if path != '/api/agents/active':
+        if path not in ('/api/agents/active', '/api/agents/finished'):
             return None
         try:
-            return 200, self.active(query)
+            return 200, self.finished(query) if path.endswith('finished') else self.active(query)
         except ConnectError as error:
             return error.status, error.payload()
         except sb.SandboxError as error:

@@ -11,7 +11,9 @@ import stat
 import sys
 import threading
 import time
+import subprocess
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -589,6 +591,21 @@ class FakeDocker:
     def reap_stale(self):
         names, self.stale = self.stale, []
         return names
+
+
+class DockerStateTests(unittest.TestCase):
+    def test_a_missing_container_is_none_whatever_the_docker_version_calls_it(self):
+        for text in ('Error: No such object: bbterm-x', 'error: no such object: bbterm-x'):   # older, and 29.1
+            backend = mock.Mock(run=lambda *a, text=text, **kw: subprocess.CompletedProcess(a, 1, b'', text.encode()))
+            self.assertIsNone(sb.DockerBackend.state(backend, mock.Mock()))
+            text = text.replace('object', 'container')
+            for verb in ('pause', 'unpause'):
+                with self.assertRaises(sb.SandboxVanished):
+                    sb.DockerBackend._lifecycle(mock.Mock(run=lambda *a, text=text, **kw: subprocess.CompletedProcess(a, 1, b'', text.encode())),
+                                                verb, mock.Mock(), 'is already')
+        refused = mock.Mock(run=lambda *a, **kw: subprocess.CompletedProcess(a, 1, b'', b'permission denied'))
+        with self.assertRaises(sb.SandboxError):   # not known to be gone: never taken for gone
+            sb.DockerBackend.state(refused, mock.Mock())
 
 
 class LifecycleTests(unittest.TestCase):

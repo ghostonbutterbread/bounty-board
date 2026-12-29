@@ -11,6 +11,8 @@ MODE is a comma list (always tailnet identity):
   down       the Board has --terminal-url but no terminal service answers
   nolive     the Board runs without live editing (the non-live report view)
   notokenflag  the service runs without --report-agent-token-file (login not editable)
+  finished   the agent that wrote D1 is not running; the end of its conversation is on this host (use with noagents)
+  oldfinished  the same, but it finished weeks ago
   noagents   Herdr runs no agents (one in the opened report's folder would show by itself)
 
 The service runs in this process with the TEST-ONLY local backend, the fake CLI
@@ -20,6 +22,7 @@ one JSON line {port, lane, token, herdr_state, herdr_log, program}.
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -50,6 +53,25 @@ def herdr_agent(pane, terminal, ref, status, seq, foreground, kind='claude', tit
             'agent_status': status, 'focused': False, 'pane_id': pane, 'revision': 1, 'state_change_seq': seq,
             'tab_id': 'w1:t1', 'terminal_id': terminal, 'terminal_title': title, 'terminal_title_stripped': title,
             'workspace_id': 'w1', 'foreground_cwd': foreground}
+
+
+def write_finished(lane, projects, days):
+    session = '0f0e0d0c-1111-4222-8333-444455556666'
+    ledger_path, cwd = lane / 'ledgers/ledger.json', os.path.realpath(lane)
+    ledger = json.loads(ledger_path.read_text())
+    for finding in ledger['findings']:
+        if finding['fid'] == 'D1':
+            finding['agent_session'] = {'cli': 'claude', 'id': session, 'pane_id': 'w9:p9', 'herdr_session': 'test-session',
+                                        'recorded_at': '2026-12-11T10:00:00Z'}
+    ledger_path.write_text(json.dumps(ledger))
+    folder = projects / re.sub(r'[^A-Za-z0-9]', '-', cwd)
+    folder.mkdir(parents=True)
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 1800 - days * 86400))
+    records = [{'type': 'user', 'message': {'role': 'user', 'content': 'Write up the login injection'}},
+               {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'tool_use', 'name': 'Bash', 'input': {}}]}},
+               {'type': 'user', 'isMeta': True, 'message': {'role': 'user', 'content': 'HIDDEN-META'}},
+               {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'Report written.\n<img src=x onerror=alert(1)> stays text.'}]}}]
+    (folder / f'{session}.jsonl').write_text(''.join(json.dumps({**r, 'cwd': cwd, 'sessionId': session, 'timestamp': stamp}) + '\n' for r in records))
 
 
 def main():
@@ -88,6 +110,10 @@ def main():
                                             'recorded_at': '2026-12-11T10:00:00Z'}
         ledger_path.write_text(json.dumps(ledger))
 
+    projects = target / 'claude-projects'   # never the real ~/.claude/projects
+    if modes & {'finished', 'oldfinished'}:
+        write_finished(lane, projects, days=20 if 'oldfinished' in modes else 0)
+
     upstream = hub = connect = None
     if 'down' not in modes:
         cert, key = fu.make_cert(target / 'tls')
@@ -104,7 +130,8 @@ def main():
                    'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
             fake_herdr.serve_api(herdr_state, herdr_log, target / 'herdr.sock')
             connect = tc.ConnectHub(enabled=True, root=root, herdr=tc.Herdr(FAKE_HERDR, 'test-session', env=env),
-                                    max_sessions=4, grace=0.5, pty_env=env, labels_path=target / 'term-state' / 'agent-labels.json')
+                                    max_sessions=4, grace=0.5, pty_env=env, labels_path=target / 'term-state' / 'agent-labels.json',
+                                    claude_projects=projects)
         server = ts.make_service(root, port=term_port, allowed_origins=[f'http://127.0.0.1:{front}'],
                                  allowed_users=['ryu@example.test'], state_dir=target / 'term-state',
                                  backend=sb.LocalBackend(target / 'local'), min_free_memory=0, reap_interval=1,

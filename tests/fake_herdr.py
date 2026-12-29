@@ -175,10 +175,12 @@ def agent_start(rest):
         return 2
     name = rest[0]
     kind = pane = None
+    extra = []   # the agent's own arguments: `-- --resume ID` keeps that session id, as Claude Code does
     index = 1
     while index < len(rest):
         arg = rest[index]
         if arg == '--' and index + 1 < len(rest):
+            extra = rest[index + 1:]
             break
         if arg in ('--kind', '--pane', '--timeout') and index + 1 < len(rest):
             if arg == '--kind':
@@ -205,7 +207,7 @@ def agent_start(rest):
     labels = {'claude': 'Claude Code', 'codex': 'Codex', 'omp': 'OMP', 'opencode': 'OpenCode'}
     agent = {'agent': kind, 'name': name,
              'agent_session': {'agent': kind, 'kind': 'id' if kind == 'claude' else 'path',
-                               'source': f'herdr:{kind}', 'value': f'{kind}-spawn-{number}'},
+                               'source': f'herdr:{kind}', 'value': extra[1] if extra[:1] == ['--resume'] else f'{kind}-spawn-{number}'},
              'agent_status': 'idle', 'focused': False, 'pane_id': pane, 'revision': 1,
              'state_change_seq': 1000 + number, 'tab_id': shell['tab_id'], 'terminal_id': shell['terminal_id'],
              'terminal_title': labels.get(kind, kind), 'terminal_title_stripped': labels.get(kind, kind),

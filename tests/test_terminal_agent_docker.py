@@ -1,7 +1,7 @@
 """Real-container tests for the report agent and the model relay (local Docker).
 
-Skipped unless BBTERM_DOCKER_TESTS=1. Containers are named ``bbterm-test-*``
-and removed. The CLI is tests/fake_agent_cli.py (mounted read-only like the
+Skipped unless BBTERM_DOCKER_TESTS=1. Containers are named ``bbterm-testagent-*``
+(not the other suite's prefix: each removes what carries its own) and removed. The CLI is tests/fake_agent_cli.py (mounted read-only like the
 real binary); the upstream is a fake TLS server on 127.0.0.1 with a throwaway
 CA; the login is a fake token. Nothing reaches the internet.
 
@@ -32,10 +32,12 @@ import terminal_report_agent as ra  # noqa: E402
 import terminal_sandbox as sb  # noqa: E402
 from tests import fake_model_upstream as fu  # noqa: E402
 from tests import terminal_fixture as fx  # noqa: E402
-from tests.test_terminal_docker import ENABLED, PREFIX, docker, our_containers  # noqa: E402
+from tests.test_terminal_docker import ENABLED, docker  # noqa: E402
+from tests import test_terminal_docker as td  # noqa: E402
 from tests.test_terminal_sandbox import FakeViewer  # noqa: E402
 
 IMAGE = os.environ.get('BBTERM_TEST_IMAGE', 'bbterm-test-image-agent:latest')
+PREFIX = 'bbterm-testagent-'
 FAKE_TOKEN = 'sk-ant-oat01-FAKE-docker-test-token-zyxwvutsrqponmlkji'
 FAKE_CLI = Path(__file__).resolve().parent / 'fake_agent_cli.py'
 CLAUDE_BIN = os.environ.get('BBTERM_CLAUDE_BIN')
@@ -62,6 +64,10 @@ for top in sys.argv[1:]:
                 pass
 sys.stdout.buffer.write(b"\n".join(out))
 '''
+
+
+def our_containers():
+    return td.our_containers(PREFIX)
 
 
 @unittest.skipUnless(ENABLED, 'set BBTERM_DOCKER_TESTS=1 to run real-container tests')
@@ -154,7 +160,7 @@ class ReportAgentDockerTests(unittest.TestCase):
             self.assertNotIn(gone, request['headers'])
         inspect = json.loads(docker('inspect', self.name()).stdout)[0]
         self.assertEqual(inspect['HostConfig']['Memory'], 2 * 1024 ** 3)
-        self.assertEqual(inspect['HostConfig']['MemorySwap'], 2 * 1024 ** 3)
+        self.assertEqual(inspect['HostConfig']['MemorySwap'], 4 * 1024 ** 3)   # past 2 GB it goes to disk
         self.assertEqual(inspect['HostConfig']['NetworkMode'], 'none')
         mounts = {(m['Destination'], m['Source'], m['RW']) for m in inspect['Mounts']}
         self.assertEqual(mounts, {
@@ -164,6 +170,7 @@ class ReportAgentDockerTests(unittest.TestCase):
             ('/opt/report-agent/skills', session.agent_mounts['skills_tree'], False),   # one tree for every skill
             ('/etc/claude-code', str(self.hub.policy_dir(session).absolute()), False),   # this sandbox's own policy
             ('/opt/report-agent/conversation', str(self.hub.store.projects(self.sel).absolute()), True),   # saved conversation
+            ('/work', str(self.hub.store.work(self.sel).absolute()), True),   # this report's own installs and scratch files
         })
         self.assertEqual(self.exec('readlink', '/home/sandbox/.claude/projects').stdout.strip(), '/opt/report-agent/conversation')
         managed = json.loads(self.exec('cat', '/etc/claude-code/managed-settings.json').stdout)
@@ -288,6 +295,20 @@ class ReportAgentDockerTests(unittest.TestCase):
         self.assertEqual(self.hub.info(self.manager, self.sel)['state'], 'none')
         self.assertNotIn(old_name, our_containers())
 
+    def test_05b_work_survives_a_reset_and_start_over_empties_it(self):
+        sel = self.sel
+        self.start(sel=sel, task={'kind': 'ready'})
+        self.addCleanup(self.hub.stop, self.manager, {'selector': sel})
+        made = self.exec('sh', '-c', 'mkdir -p /work/.local/bin && printf "#!/bin/sh\\necho kept" > /work/.local/bin/mytool '
+                         '&& chmod +x /work/.local/bin/mytool && mytool', sel=sel)
+        self.assertEqual((made.returncode, made.stdout.strip()), (0, 'kept'), made.stderr)
+        self.manager.reset(sel)
+        self.assertEqual(self.exec('mytool', sel=sel).stdout.strip(), 'kept', 'on PATH in the new sandbox too')
+        self.start(sel=sel, task={'kind': 'ready'})
+        self.hub.forget(self.manager, {'selector': sel, 'reset': True})
+        self.assertEqual(self.exec('ls', '-A', '/work', sel=sel).stdout.strip(), '')
+        self.assertEqual(self.exec('touch', '/work/x', sel=sel).returncode, 0)
+
     @unittest.skipUnless(CLAUDE_BIN, 'set BBTERM_CLAUDE_BIN to run the real Claude Code binary against the fake upstream')
     def test_06_real_claude_code_through_the_relay(self):
         sel = fx.selector(fx.SECOND)
@@ -308,7 +329,7 @@ class ReportAgentDockerTests(unittest.TestCase):
                 self.assertEqual(request['headers']['authorization'], [f'Bearer {FAKE_TOKEN}'])
                 self.assertIn(terminal_relay.OAUTH_BETA, request['headers']['anthropic-beta'][0])
                 self.assertNotIn('x-api-key', request['headers'])
-                self.assertEqual(json.loads(request['body'])['model'], 'claude-opus-5-5')
+                self.assertRegex(json.loads(request['body'])['model'], r'^claude-opus-\d')   # the alias follows the newest Opus
                 names |= set(request['headers'])
             self.assertEqual(self.egress, [])  # nothing tried the sandbox proxy (nonessential traffic is off)
             print('CLAUDE RELAY EVIDENCE requests', len(requests), 'header names', sorted(names), file=sys.stderr)

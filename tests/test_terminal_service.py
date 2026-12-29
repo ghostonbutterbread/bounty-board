@@ -1,4 +1,6 @@
 """terminal_service.py over real HTTP/WebSocket (test-only LocalBackend shell)."""
+import contextlib
+import io
 import http.client
 import ipaddress
 import json
@@ -8,6 +10,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -282,12 +285,52 @@ class ServiceTests(unittest.TestCase):
         status, _, payload = self.request('POST', '/api/settings', {'ports_tailscale': True})
         self.assertEqual((status, payload['error']), (409, 'preview_ports_disabled'))
         status, _, payload = self.request('GET', '/api/ports?' + urlencode(fx.selector()))
-        self.assertEqual((status, payload), (200, {'ports': [], 'preview_ports': False, 'ports_tailscale': False}))
+        self.assertEqual((status, payload), (200, {'ports': [], 'preview_ports': False, 'ports_tailscale': False, 'public_links': []}))
         status, _, payload = self.request('GET', '/terminal/api/status')
         self.assertEqual((payload['preview_ports'], payload['ports_tailscale']), (False, False))
         self.assertIsNone(self.server.ports)
         self.assertIsNone(self.server.manager.backend.ports_hub)
         self.assertFalse((self.base / 'state' / 'settings.json').exists())
+
+
+class SandboxFlagTests(unittest.TestCase):
+    def run_main(self, *flags):
+        """The DockerBackend arguments and make_service keywords that these flags lead to."""
+        seen = {}
+
+        def backend(**kw):
+            seen['backend'] = kw
+            return mock.Mock()
+
+        def service(*_args, **kw):
+            seen['service'] = kw
+            raise ValueError('captured')
+        with mock.patch.object(ts.sb, 'DockerBackend', backend), mock.patch.object(ts, 'make_service', service), \
+                self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as err:
+            ts.main(['--allowed-origin', 'https://node.tail1.ts.net:9001', '--root', '/nonexistent', '--state-dir', str(self.base), *flags])
+        return seen, err.getvalue()
+
+    def setUp(self):
+        self.base = fx.tmp_base('flags')
+        self.addCleanup(shutil.rmtree, self.base, True)
+
+    def test_limits_tools_and_public_links(self):
+        seen, _ = self.run_main()
+        self.assertEqual({k: seen['backend'][k] for k in ('memory', 'swap', 'cpus', 'pids', 'tools')},
+                         {'memory': '2g', 'swap': '2g', 'cpus': '2.0', 'pids': 1024, 'tools': {}})
+        self.assertFalse(seen['service']['public_links'])
+        seen, _ = self.run_main('--sandbox-tool', 'ffuf=~/go/bin/ffuf', '--preview-ports', '--public-link', 'cloudflared=/bin/true', '--swap', '0')
+        self.assertEqual(seen['backend']['tools'], {'ffuf': os.path.expanduser('~/go/bin/ffuf')})
+        self.assertEqual((seen['backend']['swap'], seen['service']['public_links']), ('0', {'cloudflared': '/bin/true'}))
+
+    def test_bad_flags_stop_the_service_with_a_reason(self):
+        for flags, text in ((['--sandbox-tool', 'ffuf'], 'NAME=/path'), (['--sandbox-tool', '../x=/bin/true'], 'NAME=/path'),
+                            (['--memory', 'lots'], 'size such as 2G'), (['--public-link', 'cloudflared=/bin/true'], 'needs --preview-ports'),
+                            (['--preview-ports', '--public-link', 'ngrok=/nonexistent'], 'is not a program')):
+            with self.subTest(flags=flags):
+                seen, err = self.run_main(*flags)
+                self.assertNotIn('service', seen)
+                self.assertIn(text, err)
 
 
 class PortsServiceTests(unittest.TestCase):
@@ -379,7 +422,7 @@ class PortsServiceTests(unittest.TestCase):
         from tests.test_terminal_ports import AutoAgent, EchoServer, close_all, wait
         sel = fx.selector()
         self.assertEqual(self.request('GET', '/api/ports?' + urlencode(sel))[2],
-                         {'ports': [], 'preview_ports': True, 'ports_tailscale': False})
+                         {'ports': [], 'preview_ports': True, 'ports_tailscale': False, 'public_links': []})
         client = self.ws(sel)
         echo = EchoServer()
         try:
@@ -395,7 +438,7 @@ class PortsServiceTests(unittest.TestCase):
             pushed = [m for m in client.controls if m['type'] == 'ports'][-1]['ports']
             self.assertEqual([i['port'] for i in pushed], [echo.port])
             item = pushed[0]
-            self.assertEqual(set(item), {'port', 'host_port', 'local_url', 'tailscale_port', 'tailscale_url', 'state'})
+            self.assertEqual(set(item), {'port', 'host_port', 'local_url', 'tailscale_port', 'tailscale_url', 'state', 'public'})
             self.assertEqual(item['local_url'], f'http://127.0.0.1:{item["host_port"]}/')
             status, _, payload = self.request('GET', '/terminal/api/ports?' + urlencode(sel))
             self.assertEqual((status, payload['ports']), (200, pushed))

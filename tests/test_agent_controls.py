@@ -59,6 +59,10 @@ class PolicyPerModeTests(unittest.TestCase):
                 policy = self.policy(mode)
                 rules = policy.pop('permissions')
                 self.assertIs(policy.pop(skip), True)
+                if mode == 'auto':   # facts about the container, on top of Claude Code's own; never an allow rule
+                    told = policy.pop('autoMode')
+                    self.assertEqual(set(told), {'environment'})
+                    self.assertEqual(told['environment'][0], '$defaults')
                 self.assertEqual(policy, common, 'hooks, MCP, managed-only rules and env are the same in every mode')
                 self.assertEqual(rules['deny'], REVIEWED_ASK_PERMISSIONS['deny'], 'deny rules stay')
                 self.assertEqual(rules['allow'], REVIEWED_ASK_PERMISSIONS['allow'])

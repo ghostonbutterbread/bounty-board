@@ -11,7 +11,7 @@ const repo = path.resolve(__dirname, '../..');
 const REPORT = 'D1-sqli-login/example-com-sqli-D1.md', OTHER = 'D10-xss/example-com-xss-D10.md';
 const shots = process.env.REPORT_AGENT_SCREENSHOT_DIR;
 
-async function withFixture(mode, fn) {
+async function withFixture(mode, fn, {starts = []} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'raa-'));
   const child = spawn('python3', ['-u', 'tests/report_agent_browser_fixture.py', dir, mode], {cwd: repo, env: {...process.env, PYTHONPATH: repo}, stdio: ['ignore', 'pipe', 'inherit']});
   let browser;
@@ -25,9 +25,10 @@ async function withFixture(mode, fn) {
     page.on('request', r => { if (r.method() === 'POST' && /\/api\/agents?\/(start|resume|spawn)$/.test(r.url())) started.push(r.url()); });
     const agents = change => { const state = JSON.parse(fs.readFileSync(info.herdr_state, 'utf8')); state.agents = change(state.agents); fs.writeFileSync(info.herdr_state, JSON.stringify(state)); };
     const status = pane => JSON.parse(fs.readFileSync(info.herdr_state, 'utf8')).agents.find(a => a.pane_id === pane).agent_status;
-    await fn({page, agents, status, base: `http://127.0.0.1:${info.port}`});
+    const fail = change => fs.writeFileSync(info.herdr_state, JSON.stringify({...JSON.parse(fs.readFileSync(info.herdr_state, 'utf8')), ...change}));
+    await fn({page, agents, status, fail, base: `http://127.0.0.1:${info.port}`});
     assert.deepEqual(errors, []);
-    assert.deepEqual(started, [], 'opening a report never starts or resumes an agent');
+    assert.deepEqual(started.map(u => u.replace(/^.*\/api\//, '')), starts, 'opening a report never starts or resumes an agent');
   } finally {
     if (browser) await browser.close();
     child.kill('SIGTERM'); await new Promise(resolve => child.exitCode !== null || child.signalCode !== null ? resolve() : child.once('exit', resolve));
@@ -146,6 +147,47 @@ test('the Terminal button switches from an agent that opened by itself to the sh
     await page.locator('[data-term-toggle]').first().click();
     assert.equal(await T(page, 'open'), false, 'now it closes, as before');
   });
+});
+
+test('an agent that finished: its last messages show when the report opens, and Continue starts the same conversation again', {timeout: 180000}, async () => {
+  await withFixture('noagents,finished', async ({page, base}) => {
+    await open(page, base);
+    await page.waitForFunction(() => window.BoardTerminal.open && window.BoardTerminal.activeTab() === 'last-agent', null, {timeout: 20000});
+    const last = page.locator('[data-agent-last="writer"]');
+    await last.waitFor();
+    assert.deepEqual(await last.locator('.ra-last-text').allTextContents(), ['Write up the login injection', 'Report written.\n<img src=x onerror=alert(1)> stays text.']);
+    assert.equal(await last.locator('img').count(), 0);
+    assert.match(await page.locator('[data-term-meta]').textContent(), /The agent that wrote this report · finished 30 min ago/);
+    assert.equal(await savedOpen(page), false);
+    if (shots) await page.screenshot({path: path.join(shots, 'last-agent.png')});
+    // The Agent menu offers the same, and closing the tab lasts.
+    await page.locator('[data-term-tab-close="last-agent"]').click();
+    await page.locator('[data-agent-toggle]').click();
+    const gone = page.locator('[data-agent-writer="gone"]');
+    assert.match(await gone.textContent(), /Claude, finished 30 min ago\./);
+    if (shots) await page.locator('[data-agent-popover]').screenshot({path: path.join(shots, 'last-agent-menu.png')});
+    await gone.locator('[data-agent-action="show-last"]').click();
+    await last.waitFor();
+    await page.locator('[data-agent-action="continue-last"]').click();
+    await attached(page, 'w1:p1');
+    assert.equal((await T(page, 'tabs')).includes('last-agent'), false, 'its live tab replaces it');
+    await page.reload();
+    await pick(page, REPORT);
+    await attached(page, 'w1:p1');
+  }, {starts: ['agents/resume']});
+});
+
+test('an agent that finished weeks ago stays in the Agent menu; one that cannot start again says why', {timeout: 180000}, async () => {
+  await withFixture('noagents,oldfinished', async ({page, base, fail}) => {
+    await open(page, base);
+    await settled(page);
+    assert.equal(await T(page, 'open'), false);
+    fail({start_error: {code: 'agent_start_failed', message: 'x'}});
+    await page.locator('[data-agent-toggle]').click();
+    await page.locator('[data-agent-writer="gone"] [data-agent-action="continue-writer"]').click();
+    await page.locator('#toasts .toast').filter({hasText: 'Not continued: Herdr could not start the agent'}).waitFor({timeout: 15000});
+    assert.equal(await page.locator('[data-agent-action="continue-writer"]').isEnabled(), true, 'can be tried again');
+  }, {starts: ['agents/resume']});
 });
 
 test('nothing opens by itself while the Agent menu is open', {timeout: 180000}, async () => {

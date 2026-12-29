@@ -1,0 +1,3 @@
+# The sandbox has no network of its own: ssh, scp, rsync and git over ssh go through its proxy.
+Host * !localhost !127.0.0.1
+  ProxyCommand ncat --proxy 127.0.0.1:3128 --proxy-type http %h %p

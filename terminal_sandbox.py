@@ -36,6 +36,7 @@ from pathlib import Path
 
 import report_artifacts as ra
 import terminal_modes
+import terminal_public
 
 SCROLLBACK_BYTES = 256 * 1024
 def write_all(fd, data):
@@ -55,6 +56,8 @@ TRANSCRIPT_BYTES = 2 * 1024 * 1024
 EVIDENCE_BYTES = 1024 * 1024
 LABEL = 'org.bountyboard.terminal'
 MOUNT_TARGET = '/report'
+WORK_TARGET = '/work'            # a report's own scratch files and installs, kept across resets
+TOOLS_TARGET = '/opt/host-tools'  # host programs (--sandbox-tool), one read-only file each
 PROXY_PORT = 3128
 
 TRAMPOLINE = ('import fcntl, os, sys, termios\n'
@@ -76,6 +79,15 @@ class SandboxError(Exception):
 
 
 # -- selectors and folders ------------------------------------------------------
+
+def parse_size(value):
+    """Bytes from '2147483648', '2G', '512M' or '0'; ValueError otherwise."""
+    match = re.fullmatch(r'(\d+)\s*([KMG]i?B?)?', str(value).strip(), re.I)
+    if not match:
+        raise ValueError('expected a size such as 2G or 512M')
+    unit = (match.group(2) or '').upper()[:1]
+    return int(match.group(1)) * {'': 1, 'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3}[unit]
+
 
 def clean_selector(raw):
     """Validate a report selector dict; raise SandboxError('bad_selector')."""
@@ -374,20 +386,29 @@ class DockerBackend:
     proxy over a mounted Unix socket), all capabilities dropped,
     no-new-privileges, Docker's default seccomp and AppArmor profiles, a
     read-only root filesystem with tmpfs /tmp and HOME, pids/memory/CPU limits,
-    the host user's UID/GID, and exactly two mounts: the report folder
-    (read-write, at /report) and the per-session proxy socket directory
-    (read-only). No Docker socket, no host network, nothing else from the host.
+    the host user's UID/GID, and these mounts: the report folder (read-write, at
+    /report), the per-session proxy socket directory (read-only), the host
+    programs named in ``tools`` (read-only files under /opt/host-tools) and, with
+    the report agent, this report's kept /work folder and the agent's read-only
+    files. No Docker socket, no host network, nothing else from the host.
+
+    Programs may run from /tmp and HOME (``exec``: Docker mounts tmpfs noexec
+    unless told otherwise, so everything installed there failed with "Permission
+    denied"). /report always allowed it, so this is no new right.
 
     With ``ports_hub`` (``--preview-ports``) the same directory also holds the
     host-owned ``ports.sock`` that the in-container agent dials out to.
     """
 
-    def __init__(self, *, image, state_dir, proxy, prefix='bbterm-', docker='docker', memory='1g', cpus='1.0',
-                 pids=256, uid=None, gid=None, instance=None, ports_hub=None):
+    def __init__(self, *, image, state_dir, proxy, prefix='bbterm-', docker='docker', memory='2g', swap='2g', cpus='2.0',
+                 pids=1024, uid=None, gid=None, instance=None, ports_hub=None, tools=None, log=None):
         if not re.fullmatch(r'[a-z][a-z0-9-]{1,30}-', prefix):
             raise ValueError('container prefix must look like "bbterm-"')
         self.image, self.prefix, self.docker = image, prefix, docker
-        self.memory, self.cpus, self.pids = memory, cpus, pids
+        # Past ``memory`` a sandbox goes to disk (``swap``) and still finishes; only a real runaway is stopped.
+        self.memory, self.swap, self.cpus, self.pids = memory, swap, cpus, pids
+        self.tools = dict(tools or {})   # name in the sandbox -> program on the host
+        self.log = log or (lambda message: print(f'sandbox: {message}', file=sys.stderr, flush=True))
         self.uid = os.getuid() if uid is None else uid
         self.gid = os.getgid() if gid is None else gid
         self.proxy = proxy
@@ -417,23 +438,39 @@ class DockerBackend:
                'NO_PROXY': 'localhost,127.0.0.1,::1', 'no_proxy': 'localhost,127.0.0.1,::1',
                'NODE_USE_ENV_PROXY': '1', 'TERM': 'xterm-256color', 'HOME': '/home/sandbox'}
         owner = f'uid={self.uid},gid={self.gid}'
+        extra = self.agent_hub.run_args_extra(session) if self.agent_hub is not None else []  # CLI, skills, /work
         args = ['run', '-d', '--name', self.name(session),
                 '--label', f'{LABEL}=1', '--label', f'{LABEL}.prefix={self.prefix}',
                 '--label', f'{LABEL}.instance={self.instance}',
                 '--init', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
                 '--security-opt', 'no-new-privileges', '--user', f'{self.uid}:{self.gid}', '--hostname', 'sandbox',
-                '--pids-limit', str(self.pids), '--memory', self.memory, '--memory-swap', self.memory,
-                '--cpus', self.cpus, '--ulimit', 'nofile=4096:4096',
-                '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m,mode=1777',
-                '--tmpfs', f'/home/sandbox:rw,nosuid,nodev,size=128m,{owner},mode=0700',
+                '--pids-limit', str(self.pids), '--memory', self.memory, '--memory-swap', self.memory_and_swap(),
+                '--cpus', self.cpus, '--ulimit', 'nofile=16384:16384', '--shm-size', '512m',
+                '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777',
+                '--tmpfs', f'/home/sandbox:rw,exec,nosuid,nodev,size=1g,{owner},mode=0700',
                 '--mount', f'type=bind,source={session.mount.path},target={MOUNT_TARGET}',
                 '--mount', f'type=bind,source={sock_dir},target=/run/bbterm,readonly',
                 '--workdir', MOUNT_TARGET]
         for key, value in env.items():
             args += ['--env', f'{key}={value}']
-        if self.agent_hub is not None:
-            args += self.agent_hub.run_args_extra(session)  # report agent: read-only CLI binary and skills
-        return args + [self.image]
+        if not any(f'target={WORK_TARGET}' in part.split(',') for part in extra):
+            args += ['--tmpfs', f'{WORK_TARGET}:rw,exec,nosuid,nodev,size=1g,{owner},mode=0700']  # nothing keeps it
+        return args + self.tool_mounts() + extra + [self.image]
+
+    def memory_and_swap(self):
+        return str(parse_size(self.memory) + parse_size(self.swap))
+
+    def tool_mounts(self):
+        """Read-only mounts of the host programs in ``tools``. One that is missing is left out and logged:
+        the sandbox still starts, and the command is simply not there."""
+        args = []
+        for name, path in sorted(self.tools.items()):
+            real = os.path.realpath(path)
+            if ',' in real or not os.path.isfile(real) or not os.access(real, os.X_OK):
+                self.log(f'tool {name} left out: {path} is not a program')
+                continue
+            args += ['--mount', f'type=bind,source={real},target={TOOLS_TARGET}/{name},readonly']
+        return args
 
     def create(self, session):
         sock_dir = self.sock_root / session.id
@@ -472,6 +509,12 @@ class DockerBackend:
     def shell_argv(self, session):
         return [self.docker, 'exec', '-it', '-w', MOUNT_TARGET, self.name(session), 'bash', '-l']
 
+    def server_folder(self, session, port):
+        """The working folder of the server on a sandbox port, as the sandbox sees it; None when unknown."""
+        result = self.run('exec', self.name(session), 'python3', '-I', '-c', terminal_public.LISTENER_FOLDER, str(port),
+                          MOUNT_TARGET, check=False, timeout=15)
+        return result.stdout.decode('utf-8', 'replace').strip() or None if result.returncode == 0 else None
+
     def shell_cwd(self, session):
         return None
 
@@ -498,7 +541,7 @@ class DockerBackend:
         err = result.stderr.decode('utf-8', 'replace')
         if done_marker in err:
             return  # already in the wanted state: idempotent
-        if 'No such container' in err or 'is not running' in err:
+        if 'no such container' in err.lower() or 'is not running' in err:
             raise SandboxVanished(err.strip()[-200:])
         raise SandboxError(f'{verb}_failed', err.strip()[-300:])
 
@@ -512,7 +555,7 @@ class DockerBackend:
         """'running', 'paused', another Docker status, or None when the container is gone."""
         result = self.run('inspect', '--format', '{{.State.Status}}', self.name(session), check=False, timeout=30)
         if result.returncode != 0:
-            if b'No such' in result.stderr:
+            if b'no such' in result.stderr.lower():   # "No such object" in older versions, lower case in Docker 29.1
                 return None
             raise SandboxError('inspect_failed', result.stderr.decode('utf-8', 'replace').strip()[-300:])
         return result.stdout.decode().strip()
@@ -553,6 +596,12 @@ class LocalBackend:
             if self.agent_hub is not None:
                 self.agent_hub.open_relay(dir_fd, session)
 
+    def server_folder(self, session, port):
+        report = os.path.realpath(session.mount.path)   # no container: the real report folder stands for /report
+        result = subprocess.run([sys.executable, '-I', '-c', terminal_public.LISTENER_FOLDER, str(port), report], capture_output=True, timeout=15)
+        folder = result.stdout.decode('utf-8', 'replace').strip()
+        return (MOUNT_TARGET + folder[len(report):] if (folder + '/').startswith(report + '/') else folder) or None
+
     def shell_argv(self, session):
         return ['bash', '--noprofile', '--norc', '-i']
 
@@ -582,7 +631,7 @@ class LocalBackend:
             os.killpg(session.proc.pid, 18)  # SIGCONT
 
     def state(self, session):
-        return 'paused' if session.paused else 'running'
+        return None if not session.started else 'paused' if session.paused else 'running'
 
     def reap_stale(self):
         return []
@@ -908,10 +957,13 @@ class SessionManager:
         session.paused = False
         return 'resumed'
 
-    def _recreate_locked(self, session, event):
-        """The container is gone (removed outside the service): start a fresh one in place."""
+    def _recreate_locked(self, session, event, between=None):
+        """The container is gone (removed outside the service): start a fresh one in place. ``between`` runs when
+        the old container is gone and the new one is not made yet; if it raises, no new one is made."""
         self._check_memory()
         session._destroy()
+        if between is not None:
+            between()
         session.paused = False
         session.clear_output()
         session.id = secrets.token_hex(6)
@@ -961,8 +1013,9 @@ class SessionManager:
                     session.left_at = self.clock()
                 session._broadcast({'type': 'viewers', 'count': len(session.viewers)})
 
-    def reset(self, sel):
-        """Recreate the sandbox for a report (fresh container, same mounted folder)."""
+    def reset(self, sel, between=None):
+        """Recreate the sandbox for a report (fresh container, same mounted folder). ``between``: see
+        ``_recreate_locked``."""
         sel = clean_selector(sel)
         session = self.get(sel)
         if session is None:
@@ -972,7 +1025,7 @@ class SessionManager:
                 return None
             session._broadcast({'type': 'reset'})
             try:
-                self._recreate_locked(session, 'reset')
+                self._recreate_locked(session, 'reset', between)
             except BaseException:
                 session.closed = True
                 with self.lock:

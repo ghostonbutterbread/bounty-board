@@ -17,6 +17,8 @@ MODE is a comma list:
              127.0.0.1, and a fake agent thread that reports the ports listed in DIR/ports.json
              and answers opens with the real agent's forward() (sandbox/bbterm-ports.py)
 
+  public     with ports: public links through a fake tunnel program (its mode: DIR/bin/mode)
+
 Prints one JSON line {port, password, keys, lane} (+ {sandbox_port, ports_file,
 tailscale_file, ports_range} in ports mode). Uses the TEST-ONLY local
 backend (plain bash in the report folder); the Docker sandbox is covered by
@@ -237,6 +239,10 @@ def main():
         # TEST ONLY: the fake sandbox server is a host process here; tell the local backend to
         # leave it out of the host-listener scan (in Docker it lives in the container).
         extra_env = {'BBTERM_TEST_TAILSCALE_FILE': str(tailscale_file), 'BBTERM_TEST_SANDBOX_PORTS': str(sandbox_port)}
+        if 'public' in modes:   # --public-link with a fake tunnel program (tests/fake_tunnel.py)
+            from tests.test_terminal_public import programs
+            for name, program in programs(target)[1].items():
+                ports_args += ['--public-link', f'{name}={program}']
         extra_info = {'sandbox_port': sandbox_port, 'ports_file': str(ports_file),
                       'tailscale_file': str(tailscale_file), 'ports_range': list(ports_range)}
         threading.Thread(target=fake_agent, args=(target / 'term-state/local/ports', ports_file), daemon=True).start()

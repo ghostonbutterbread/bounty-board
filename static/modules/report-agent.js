@@ -3,11 +3,14 @@
  * - Settings: an "Agent" section in the Terminal card (CLI, named model, reasoning
  *   effort and permission mode, host-wide, saved by the terminal service; Update
  *   Claude on Hoster; login and connect status, read-only).
- * - Report view: an "Agent" button next to the Terminal button. Its popover starts
- *   the report agent (change the PoC format, or ask a question), shows a running
- *   agent with Stop, and lists agents already running on Hoster (agent connect),
- *   the agent that wrote this report first (recorded in the ledger by BBH). Model,
- *   reasoning and permissions can be picked there and saved as the default.
+ * - Report view: an "Agent" button next to the Terminal button. Its popover has one
+ *   start form with a Sandbox slider: on, the report agent in this report's sandbox
+ *   (first prompt optional; or change the PoC format), off, a Herdr agent on Hoster in
+ *   the report's folder. It shows a running agent with Stop, and lists agents already
+ *   running on Hoster (agent connect), the agent that wrote this report first (recorded
+ *   in the ledger by BBH). Model, reasoning and permissions can be picked there and
+ *   saved as the default.
+ * - "Last agent" tab: the end of a finished agent's conversation, with Continue.
  * - Code blocks: a "Convert" action in the terminal's block bar starts the agent on
  *   that block (task.block).
  * - Drawer tabs: "Agent" (WebSocket kind=agent) and one tab per connect session
@@ -48,10 +51,15 @@
   let pop = null, popAnchor = null, convertMenu = null;
   const form = {format: null, text: '', cli: null, model: null, custom: '', effort: null, permissions: null, busy: false, error: '', saved: ''};
   const agentsView = {all: false, loading: false, enabled: null, items: [], error: '', author: null, key: ''};
-  const spawnView = {open: false, kind: 'claude', name: '', prompt: '', busy: false, error: ''};
+  const spawnView = {open: false, kind: 'claude', name: ''};   // the Hoster side of the start form
+  const lastAgents = {key: '', sandbox: null, writer: null, busy: false};   // ended conversations of this report
   const update = {busy: false, message: '', tone: ''};   // Update Claude (shared by Settings and the popover)
   const resumeForm = {model: null, effort: null, permissions: null, busy: false, error: '', key: ''};   // saved conversation
   const OPEN_AGENT = 'bounty-board-open-agent:v1';   // one-shot: the Agents page asks to open this report's Agent tab
+  // The Sandbox slider, remembered in this browser.
+  const SANDBOX_PREF = 'bounty-board-agent-sandbox:v1';
+  const wantsSandbox = () => { try { return localStorage.getItem(SANDBOX_PREF) !== 'off'; } catch { return true; } };
+  const setWantsSandbox = on => { try { localStorage.setItem(SANDBOX_PREF, on ? 'on' : 'off'); } catch {} };
   let agentTab = null;        // tab api of the Agent tab while attached
   const handles = new Map();  // tab id -> terminal handle (tests and diagnostics)
   const BT = () => window.BoardTerminal;
@@ -79,7 +87,7 @@
   const unsafe = text => (BT()?.unsafeText ? BT().unsafeText(text) : false);
   const ago = seconds => {
     const s = Math.max(0, Math.round(Date.now() / 1000 - seconds));
-    return s < 60 ? 'under a minute ago' : s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min ago`;
+    return s < 60 ? 'under a minute ago' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 172800 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min ago` : `${Math.floor(s / 86400)} days ago`;
   };
   const cliLabel = id => config?.clis?.find(c => c.id === id)?.label || id || '';
   const cliOf = id => config?.clis?.find(c => c.id === id) || null;
@@ -257,7 +265,8 @@
   }
   // Opening a report shows the agent working on it, if one is running: the report's own sandbox agent,
   // else a Herdr agent (the session that wrote it, one running in its finding folder, or the pane it was
-  // written in), else the sandbox agent that just ended. Nothing is started or resumed here.
+  // written in), else the sandbox agent that just ended, else the last messages of an agent that
+  // finished in the last days. Nothing is started or resumed here.
   const ATTACH_WITHIN = 8000;   // a slower answer comes too late: the user is reading by then
   async function attachOnOpen(key, polled, listed) {
     const opened = Date.now();
@@ -267,11 +276,13 @@
       if (!running()) await listed;
       if (key !== selKey || Date.now() - opened > ATTACH_WITHIN) return;
       const T = BT(), item = running() ? null : await workingAgent();
+      const last = item || hasSession() ? null : await recentLast(key);
       if (key !== selKey || pop) return;   // the Agent menu is open: the user is choosing by hand
       if (item) {
         const id = connectId(item);
         if (T?.autoOpens?.(id) && registerConnect(item)) T.autoOpenTab(id);
       } else if (hasSession()) { ensureAgentTab(); T?.autoOpenTab?.('agent'); }
+      else if (last && T?.autoOpens?.(LAST_TAB)) { registerLast(last); T.autoOpenTab(LAST_TAB); }
     } catch (error) { console.error('Opening the report\'s agent failed:', error); }
     finally { if (key === selKey) BT()?.agentSettled?.(); }
   }
@@ -303,6 +314,7 @@
     if (sig === sessionSig) return;
     const wasLive = hasSession();
     session = next; sessionSig = sig;
+    if (running() && lastAgents.sandbox) { lastAgents.sandbox = null; if (lastShown === 'sandbox') BT()?.removeTab?.(LAST_TAB); }   // it goes on in the Agent tab
     if (hasSession()) { ensureAgentTab(); BT()?.updateTab?.('agent', {label: session.name ? `Agent · ${session.name}` : 'Agent'}); }
     else if (wasLive) BT()?.removeTab?.('agent');
     paintAgentTab();
@@ -373,7 +385,7 @@
     closeConvert();
     popAnchor = anchor;
     form.error = '';
-    spawnView.open = false; spawnView.error = ''; spawnView.busy = false;
+    spawnView.open = false;
     const cfgCli = config?.selected?.cli, ready = c => c?.sandbox_ready && c.id;
     if (!form.cli || !config?.clis?.some(c => c.id === form.cli && c.sandbox_ready)) {
       form.cli = ready(config?.clis?.find(c => c.id === cfgCli)) || ready(config?.clis?.find(c => c.sandbox_ready)) || cfgCli || null;
@@ -390,10 +402,11 @@
     paintPopover();
     position(pop, anchor);
     loadAgents();
+    loadLast();
     document.addEventListener('pointerdown', onOutside, true);
     document.addEventListener('keydown', onPopKey, true);
     window.addEventListener('resize', reposition);
-    if (focusForm) pop.querySelector('[data-agent-format], textarea')?.focus({preventScroll: true});
+    if (focusForm) pop.querySelector('[name="agent-sandbox"]:enabled, [data-agent-format], textarea')?.focus({preventScroll: true});
   }
   function closePopover(returnFocus) {
     if (!pop) return;
@@ -442,9 +455,14 @@
     // Without a usable report agent (outside a finding folder, feature off) the
     // popover offers only the running agents, with one muted line saying why.
     // A missing CLI login is handled inside startForm with a clickable Log in.
-    const startReason = baseUnavailable();
+    const startReason = baseUnavailable(), hosterReason = hosterUnavailable();
     if (!live && !startReason && session.stored) parts.push(savedSection());
-    if (!live) parts.push(startReason ? h('p', {className: 'hint ra-start-off', dataset: {agentStartOff: ''}, text: startReason}) : startForm());
+    if (live ? spawnView.open && !hosterReason : !startReason || !hosterReason) parts.push(startForm(startReason, hosterReason));
+    else if (!live) parts.push(h('p', {className: 'hint ra-start-off', dataset: {agentStartOff: ''}, text: startReason}));
+    else if (!hosterReason) {
+      parts.push(h('button', {type: 'button', className: 'button sm ghost ra-another', dataset: {agentAction: 'spawn-open'}, title: 'Start another agent on Hoster in this report\'s folder, without a sandbox',
+        onclick: () => { spawnView.open = true; paintPopover(); pop?.querySelector('[name="agent-ask"]')?.focus({preventScroll: true}); }}, icon('plus'), ' Another agent, without a sandbox'));
+    }
     parts.push(connectSection());
     if (config?.enabled && !configError) parts.push(updateLine());
     parts.push(h('a', {className: 'ra-manage hint', href: '#/agents', dataset: {agentManage: ''}, onclick: () => closePopover()}, icon('magic'), ' Manage all agents'));
@@ -474,69 +492,96 @@
       h('div', {className: 'ra-actions'}, stop, startOverButton(() => closePopover()), openTab));
   }
 
-  function startForm() {
-    const baseReason = baseUnavailable();
-    const loginNeeded = !baseReason && form.cli && cliSpec(form.cli)?.sandbox_ready && !loginReady(form.cli);
-    const chips = h('div', {className: 'ra-chips', role: 'group', 'aria-label': 'Change PoC format'},
+  // Why no agent can start on Hoster from here ('' when one can).
+  function hosterUnavailable() {
+    if (!base || configError || status?.agent_connect !== true) return 'Agents on Hoster are off on this Board.';
+    if (BT()?.mount?.()?.ok === false) return 'Spawning here needs a report inside a finding folder. Use the Agents page to spawn in a lane.';
+    if (status.agent_spawn === false) return 'Spawning agents is only allowed from localhost or Tailscale addresses.';
+    return status.agent_spawn === true ? '' : 'This terminal service does not spawn agents.';
+  }
+  // One form for both kinds of agent. The Sandbox slider picks where it runs and which settings show; the
+  // first prompt is optional everywhere. When only one side can start, the slider is fixed and says why.
+  function startForm(sandboxReason, hosterReason) {
+    const live = running();
+    const inSandbox = !live && !sandboxReason && (!!hosterReason || wantsSandbox());
+    const fixed = live ? 'The sandbox agent of this report is already running.' : sandboxReason || (status?.agent_connect === true && status.agent_spawn === false ? hosterReason : '');
+    const choice = !fixed && !hosterReason;
+    const loginNeeded = inSandbox && form.cli && cliSpec(form.cli)?.sandbox_ready && !loginReady(form.cli);
+    const slider = !choice && !fixed ? null : h('label', {className: 'ra-switch', dataset: {agentSandbox: inSandbox ? 'on' : 'off'}},
+      h('input', {type: 'checkbox', role: 'switch', name: 'agent-sandbox', className: 'set-switch', checked: inSandbox, disabled: !choice || form.busy,
+        onchange: event => { setWantsSandbox(event.target.checked); form.error = ''; form.errorCode = ''; paintPopover(); }}),
+      h('span', {className: 'ra-switch-text'}, h('span', {className: 'ra-switch-name', text: 'Sandbox'}),
+        h('span', {className: 'hint', dataset: fixed && !live && !sandboxReason ? {agentSpawnOff: 'client-ip'} : {},
+          text: fixed || (inSandbox ? 'Isolated, with browsers and tools. It has this report.' : 'Straight on Hoster, in this report\'s folder.')})));
+    const chips = inSandbox ? h('div', {className: 'ra-chips', role: 'group', 'aria-label': 'Change PoC format'},
       FORMATS.map(([id, label]) => h('button', {type: 'button', className: 'ra-chip', dataset: {agentFormat: id}, 'aria-pressed': String(form.format === id),
-        onclick: () => { form.format = form.format === id ? null : id; form.error = ''; syncChips(); paintHint(); }}, label)));
+        onclick: () => { form.format = form.format === id ? null : id; form.error = ''; syncChips(); paintHint(); }}, label))) : null;
     // With a chip picked the textarea holds optional extra instructions (sent as task.note);
-    // without one it is the ask box.
+    // without one it is the first prompt. Empty: the agent starts and waits.
     const areaLabel = h('div', {className: 'ra-label', dataset: {agentAreaLabel: ''}});
-    const area = h('textarea', {name: 'agent-ask', className: 'ra-ask', rows: 3, value: form.text,
+    const area = h('textarea', {name: 'agent-ask', className: 'ra-ask', rows: 2, value: form.text,
       oninput: event => { form.text = event.target.value; form.error = ''; paintHint(); }});
+    const converting = () => inSandbox && !!form.format;
     const syncChips = () => {
-      chips.querySelectorAll('[data-agent-format]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.agentFormat === form.format)));
-      areaLabel.textContent = form.format ? 'Anything else? (optional)' : 'Or ask the agent';
-      area.placeholder = form.format ? 'Anything else? (optional)' : 'Ask the agent...';
-      area.setAttribute('aria-label', form.format ? 'Extra instructions for the format change (optional)' : 'Ask the agent');
+      chips?.querySelectorAll('[data-agent-format]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.agentFormat === form.format)));
+      areaLabel.textContent = converting() ? 'Anything else? (optional)' : 'First prompt (optional)';
+      area.placeholder = converting() ? 'Anything else? (optional)' : inSandbox ? 'Empty: it reads the report and waits for you' : 'Empty: it starts and waits for you';
+      area.setAttribute('aria-label', converting() ? 'Extra instructions for the format change (optional)' : 'First prompt (optional)');
     };
     syncChips();
-    const fields = modelFields(form, quiet => { form.error = ''; form.saved = ''; if (quiet) paintHint(); else paintPopover(); }, 'agent');
+    const fields = inSandbox ? modelFields(form, quiet => { form.error = ''; form.saved = ''; if (quiet) paintHint(); else paintPopover(); }, 'agent') : [
+      h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Agent'}),
+        h('select', {name: 'spawn-kind', className: 'ra-select', 'aria-label': 'Agent kind', onchange: event => { spawnView.kind = event.target.value; form.error = ''; paintHint(); }},
+          SPAWN_KINDS.map(id => h('option', {value: id, selected: id === spawnView.kind}, KIND_LABEL[id] || id)))),
+      h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Name'}),
+        h('input', {type: 'text', name: 'spawn-name', value: spawnView.name, maxlength: '32', placeholder: 'Optional', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Agent name (optional)',
+          oninput: event => { spawnView.name = event.target.value; form.error = ''; paintHint(); }}))];
     // "Make default": the popover is where Ryu works, so the default can be set there too.
-    const differs = differsFromDefault(form.cli, effectiveModel(form), form.permissions, form.effort);
+    const differs = inSandbox && differsFromDefault(form.cli, effectiveModel(form), form.permissions, form.effort);
     const makeDefault = h('button', {type: 'button', className: 'button sm ghost ra-make-default', dataset: {agentAction: 'make-default'},
       title: 'Save this CLI, model, reasoning and permission mode as the default (Settings)',
       onclick: () => saveDefaultFromForm()}, 'Make default');
-    const savedNote = form.saved ? h('span', {className: 'hint ra-saved', dataset: {agentSaved: ''}, text: form.saved}) : null;
-    const permNote = form.permissions && form.permissions !== 'ask' ? h('p', {className: 'hint ra-perm-note', dataset: {agentPermNote: form.permissions}, text: PERM_HINT[form.permissions]}) : null;
+    const savedNote = inSandbox && form.saved ? h('span', {className: 'hint ra-saved', dataset: {agentSaved: ''}, text: form.saved}) : null;
+    const permNote = inSandbox && form.permissions && form.permissions !== 'ask' ? h('p', {className: 'hint ra-perm-note', dataset: {agentPermNote: form.permissions}, text: PERM_HINT[form.permissions]}) : null;
     const hint = h('p', {className: 'hint ra-hint', dataset: {agentHint: ''}, role: 'status', 'aria-live': 'polite'});
-    const startOver = form.errorCode === 'start_over_needed' ? startOverButton(() => { form.error = ''; form.errorCode = ''; }) : null;
-    const start = h('button', {type: 'button', className: 'button primary sm', dataset: {agentAction: 'start'}, onclick: () => startFromForm()}, icon('play'), ' Start');
-    const wrap = h('div', {className: 'ra-form'},
-      h('div', {className: 'ra-label', text: 'Change PoC format'}), chips,
-      areaLabel, area,
+    const startOver = inSandbox && form.errorCode === 'start_over_needed' ? startOverButton(() => { form.error = ''; form.errorCode = ''; }) : null;
+    const start = h('button', {type: 'button', className: 'button primary sm', dataset: {agentAction: 'start'}, onclick: () => (inSandbox ? startFromForm() : spawnFromForm())}, icon('play'), ' Spawn');
+    const wrap = h('div', {className: 'ra-form', dataset: {agentStartForm: inSandbox ? 'sandbox' : 'hoster'}},
+      slider, areaLabel, area,
+      chips ? h('div', {className: 'ra-label', text: 'Or change the PoC format'}) : null, chips,
       h('div', {className: 'ra-models'}, fields),
       permNote,
       (differs || savedNote) ? h('div', {className: 'ra-default-row'}, savedNote, differs && effectiveModel(form) !== null ? makeDefault : null) : null,
       hint, startOver,
-      h('div', {className: 'ra-actions'}, h('span', {className: 'ra-where hint', text: 'Runs in this report\'s sandbox.'}), start));
+      h('div', {className: 'ra-actions'}, start));
     function paintHint() {
-      const problem = formProblem();
-      const reason = baseReason || (loginNeeded ? loginMessage(form.cli) : '');
+      const problem = inSandbox ? formProblem() : spawnProblem();
+      const reason = loginNeeded ? loginMessage(form.cli) : '';
       hint.textContent = form.error || reason || problem.text;
       hint.dataset.tone = form.error || reason || problem.bad ? 'warn' : '';
-      start.disabled = !!reason || problem.bad || form.busy || !problem.ready;
-      start.lastChild.textContent = form.busy ? ' Starting' : form.format ? ` Convert to ${FORMAT_LABEL[form.format]}` : ' Start';
+      start.disabled = !!reason || problem.bad || form.busy;
+      start.lastChild.textContent = form.busy ? ' Starting' : converting() ? ` Convert to ${FORMAT_LABEL[form.format]}` : ' Spawn';
     }
     paintHint();
     return wrap;
   }
-  // {ready, bad, text} for the start form.
+  // {bad, text} for each side of the start form.
+  function promptProblem(text, limit, tooLong) {
+    if (!text.trim()) return {bad: false, text: ''};
+    if (unsafe(text)) return {bad: true, text: UNSAFE_TEXT};
+    return bytes(text) > limit ? {bad: true, text: tooLong} : {bad: false, text: ''};
+  }
+  const formText = () => form.text.replace(/\r\n?/g, '\n');
   function formProblem() {
-    const model = effectiveModel(form);
-    if (model === null) return {ready: false, bad: true, text: 'Custom model ids use lowercase letters, digits, dots and dashes.'};
-    const text = form.text.replace(/\r\n?/g, '\n');
-    if (form.format) {
-      if (!text.trim()) return {ready: true, bad: false, text: ''};
-      if (unsafe(text)) return {ready: false, bad: true, text: UNSAFE_TEXT};
-      if (bytes(text) > MAX_NOTE) return {ready: false, bad: true, text: 'The extra instructions are too long (2 KiB at most).'};
-      return {ready: true, bad: false, text: 'Sent with the format change as your extra instructions.'};
-    }
-    if (!text.trim()) return {ready: false, bad: false, text: 'Pick a format or type a question.'};
-    if (unsafe(text)) return {ready: false, bad: true, text: UNSAFE_TEXT};
-    if (bytes(text) > MAX_ASK) return {ready: false, bad: true, text: 'The question is too long (8 KiB at most).'};
-    return {ready: true, bad: false, text: ''};
+    if (effectiveModel(form) === null) return {bad: true, text: 'Custom model ids use lowercase letters, digits, dots and dashes.'};
+    if (!form.format) return promptProblem(formText(), MAX_ASK, 'The first prompt is too long (8 KiB at most).');
+    const problem = promptProblem(formText(), MAX_NOTE, 'The extra instructions are too long (2 KiB at most).');
+    return problem.bad || !form.text.trim() ? problem : {bad: false, text: 'Sent with the format change as your extra instructions.'};
+  }
+  function spawnProblem() {
+    const name = spawnView.name.trim();
+    if (name && !SPAWN_NAME_RE.test(name)) return {bad: true, text: 'A name is 1-32 lowercase letters, digits, dashes or underscores, starting with a letter.'};
+    return promptProblem(formText(), SPAWN_PROMPT_MAX, 'The first prompt is too long (8 KiB at most).');
   }
   // The model to send: the select, or the custom field (null when the custom id is invalid).
   function effectiveModel(state) {
@@ -597,7 +642,7 @@
       title: 'Stop the agent, clear its saved conversation and reset the sandbox (the Terminal shell restarts too)',
       onclick: async () => {
         const ok = await confirmDialog({title: 'Start over?', confirm: 'Start over', id: 'start-over',
-          lines: ['The agent stops, its saved conversation is cleared and the sandbox is reset (the Terminal shell restarts).', 'Files in the report folder stay.']});
+          lines: ['The agent stops, its saved conversation is cleared and the sandbox is reset (the Terminal shell restarts).', 'Its /work folder (scratch files and installed tools) is emptied. Files in the report folder stay.']});
         if (!ok) return;
         const key = selKey;
         try { await api('api/agent/forget', {selector: sel, reset: true}); }
@@ -632,7 +677,7 @@
     return h('section', {className: 'ra-saved-conv', dataset: {agentSaved: ''}},
       h('div', {className: 'ra-saved-head'}, h('h3', {text: session.name ? `Saved conversation: ${session.name}` : 'Saved conversation'}),
         stored.updated ? h('span', {className: 'hint', text: `Last active ${ago(stored.updated)}`}) : null),
-      h('p', {className: 'hint ra-copy', text: 'The agent stopped (a restart, Stop or its own exit). Resume continues the same conversation; a new task below starts a fresh one.'}),
+      h('p', {className: 'hint ra-copy', text: 'The agent stopped (a restart, Stop or its own exit). Resume continues the same conversation; Spawn below starts a fresh one.'}),
       h('div', {className: 'ra-live-row'}, chips),
       resumeForm.error ? h('p', {className: 'hint ra-error', role: 'status', text: resumeForm.error}) : null,
       resumeForm.code === 'start_over_needed' ? startOverButton(() => { resumeForm.key = ''; }) : null,
@@ -660,7 +705,7 @@
   }
   async function forgetSaved() {
     const ok = await confirmDialog({title: 'Clean up this agent?', confirm: 'Clean up', id: 'forget',
-      lines: ['Its saved conversation is cleared; it cannot be resumed.', 'Files in the report folder stay.']});
+      lines: ['Its saved conversation is cleared; it cannot be resumed.', 'Its /work folder (scratch files and installed tools) goes too, unless the sandbox is still up. Files in the report folder stay.']});
     if (!ok) return;
     const key = selKey;
     try { await api('api/agent/forget', {selector: sel}); }
@@ -696,13 +741,33 @@
     } catch (error) { form.error = `Not saved: ${error.message}`; }
     paintPopover(); paintButton();
   }
+  // Off the slider: a Herdr agent on Hoster in this report's folder.
+  async function spawnFromForm() {
+    if (spawnProblem().bad || form.busy) return;
+    const key = selKey, body = {selector: sel, kind: SPAWN_KINDS.includes(spawnView.kind) ? spawnView.kind : 'claude'};
+    if (spawnView.name.trim()) body.name = spawnView.name.trim();
+    if (form.text.trim()) body.prompt = formText();
+    form.busy = true; form.error = ''; paintPopover();
+    try {
+      const result = await api('api/agents/spawn', body);
+      form.busy = false;
+      window.BoardUI?.toast?.(result.warning || `Agent spawned: ${result.name}.`, result.warning ? 'warning' : 'success', {timeout: result.warning ? 8000 : 3500});
+      if (key !== selKey) return;
+      form.text = ''; spawnView.name = ''; spawnView.kind = 'claude'; spawnView.open = false;
+      const item = result.agent;
+      if (item?.pane_id && item.terminal_id && item.session_ref) openConnect(item);
+      else { paintPopover(); loadAgents(); }
+    } catch (error) {
+      form.busy = false;
+      if (key === selKey) { form.error = error.message || 'The agent could not be spawned.'; paintPopover(); }
+    }
+  }
   async function startFromForm() {
-    const problem = formProblem();
-    if (!problem.ready || problem.bad || form.busy) return;
+    if (formProblem().bad || form.busy) return;
     const spec = cliSpec(form.cli);
     if (spec?.sandbox_ready && !loginReady(form.cli)) { openLogin(form.cli); return; }
-    const text = form.text.replace(/\r\n?/g, '\n');
-    const task = !form.format ? {kind: 'ask', text} : text.trim() ? {kind: 'poc_format', format: form.format, note: text} : {kind: 'poc_format', format: form.format};
+    const text = formText(), typed = !!text.trim();
+    const task = form.format ? {kind: 'poc_format', format: form.format, ...(typed ? {note: text} : {})} : typed ? {kind: 'ask', text} : {kind: 'ready'};
     form.busy = true; form.error = ''; paintPopover();
     const error = await start(task, runChoice(form.cli, effectiveModel(form), form.permissions, form.effort));
     form.busy = false;
@@ -950,12 +1015,6 @@
   function spawnOff(kind, text) {
     return h('p', {className: 'hint ra-off ra-spawn-off', dataset: {agentSpawnOff: kind}, text});
   }
-  function revealSpawnForm(form) {
-    if (!pop || !form) return;
-    const pr = pop.getBoundingClientRect(), fr = form.getBoundingClientRect();
-    if (fr.bottom > pr.bottom - 8) pop.scrollTop += fr.bottom - pr.bottom + 8;
-    else if (fr.top < pr.top + 8) pop.scrollTop -= pr.top + 8 - fr.top;
-  }
   function paintConnect() {
     const host = pop?.querySelector('[data-agent-connect]');
     if (!host) return;
@@ -964,18 +1023,11 @@
       host.replaceChildren(h('p', {className: 'hint ra-off', dataset: {agentConnectOff: ''}, text: 'Connecting to running agents is off on this Board.'}));
       return;
     }
-    const mountBlocked = BT()?.mount?.()?.ok === false;
-    const canSpawn = status?.agent_spawn === true && !mountBlocked;
-    const spawnOpen = spawnView.open && canSpawn;
     const showAll = h('button', {type: 'button', className: 'button sm ghost ra-showall', dataset: {agentAction: 'show-all'}, 'aria-pressed': String(agentsView.all),
       title: agentsView.all ? 'Show only agents in this program' : 'Show every agent on Hoster',
       onclick: () => { agentsView.all = !agentsView.all; loadAgents(); }}, agentsView.all ? 'This program' : 'Show all');
     const refresh = h('button', {type: 'button', className: 'button sm ghost icon-only', dataset: {agentAction: 'refresh'}, 'aria-label': 'Refresh the list', title: 'Refresh the list', onclick: () => loadAgents()}, icon('refresh'));
-    const spawnBtn = canSpawn ? h('button', {type: 'button', className: 'button sm ghost', dataset: {agentAction: 'spawn-open'},
-      title: 'Spawn a new Herdr agent on Hoster in this report\'s folder (no sandbox)',
-      onclick: () => { spawnView.open = true; spawnView.error = ''; paintConnect(); pop?.querySelector('[data-agent-spawn-form] select')?.focus({preventScroll: true}); }},
-      icon('plus'), ' Spawn') : null;
-    const tools = spawnOpen ? null : h('span', {className: 'ra-connect-tools'}, spawnBtn, refresh, showAll);
+    const tools = h('span', {className: 'ra-connect-tools'}, refresh, showAll);
     const head = h('div', {className: 'ra-connect-head'}, h('h3', {text: agentsView.all ? 'All agents on Hoster' : 'Agents on Hoster'}), tools);
     const body = [];
     const writer = writerItem();
@@ -985,85 +1037,69 @@
     else if (!rest.length) body.push(h('p', {className: 'hint', text: writer ? 'No other agents are running in this program.' : agentsView.all ? 'No agents are running on Hoster.' : 'No agents are running in this program. Show all lists every agent.'}));
     else body.push(h('ul', {className: 'ra-agents', dataset: {agentList: ''}}, rest.map(agentRow)));
     const copy = h('p', {className: 'hint ra-copy', text: CONNECT_COPY});
-    if (spawnOpen) {
-      const form = spawnForm();
-      host.replaceChildren(head, copy, form);
-      if (popAnchor) position(pop, popAnchor);
-      revealSpawnForm(form);
-      return;
-    }
     const parts = [...writerBlock(writer), head, copy, ...body];
-    if (status?.agent_spawn === true && mountBlocked)
-      parts.push(spawnOff('outside-packet', 'Spawning here needs a report inside a finding folder. Use the Agents page to spawn in a lane.'));
-    else if (status?.agent_connect === true && status.agent_spawn === false)
-      parts.push(spawnOff('client-ip', 'Spawning agents is only allowed from localhost or Tailscale addresses.'));
+    if (status?.agent_spawn === true && BT()?.mount?.()?.ok === false) parts.push(spawnOff('outside-packet', hosterUnavailable()));
+    else if (status?.agent_connect === true && status.agent_spawn === false && baseUnavailable()) parts.push(spawnOff('client-ip', hosterUnavailable()));
     host.replaceChildren(...parts);
     if (popAnchor) position(pop, popAnchor);
   }
-  function spawnForm() {
-    const kind = spawnView.kind || 'claude';
-    const kindSelect = h('select', {name: 'spawn-kind', className: 'ra-select', 'aria-label': 'Agent kind',
-      onchange: event => { spawnView.kind = event.target.value; refresh(); }},
-      SPAWN_KINDS.map(id => h('option', {value: id, selected: id === kind}, KIND_LABEL[id] || id)));
-    const nameInput = h('input', {type: 'text', name: 'spawn-name', value: spawnView.name, maxlength: '32', placeholder: 'Name (optional, auto)',
-      autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Agent name',
-      oninput: event => { spawnView.name = event.target.value; refresh(); }});
-    const promptArea = h('textarea', {name: 'spawn-prompt', className: 'ra-ask', rows: 2, placeholder: 'First prompt (optional)',
-      'aria-label': 'First prompt', oninput: event => { spawnView.prompt = event.target.value; refresh(); }});
-    promptArea.value = spawnView.prompt;
-    const hint = h('p', {className: 'hint ra-hint', dataset: {agentSpawnHint: ''}, role: 'status'});
-    const spawnBtn = h('button', {type: 'button', className: 'button primary sm', dataset: {agentAction: 'spawn'}, onclick: () => doSpawn()},
-      icon('play'), ' Spawn');
-    const cancel = h('button', {type: 'button', className: 'button sm ghost', dataset: {agentAction: 'spawn-cancel'},
-      onclick: () => { spawnView.open = false; spawnView.error = ''; paintConnect(); pop?.querySelector('[data-agent-action="spawn-open"]')?.focus({preventScroll: true}); }}, 'Cancel');
-    const form = h('div', {className: 'ra-form ra-spawn-form', role: 'form', 'aria-label': 'Spawn a Herdr agent on Hoster', dataset: {agentSpawnForm: ''}},
-      h('div', {className: 'ra-models'},
-        h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Agent'}), kindSelect),
-        h('label', {className: 'ra-field'}, h('span', {className: 'ra-field-label', text: 'Name (optional)'}), nameInput)),
-      h('label', {className: 'ra-field ra-spawn-prompt'}, h('span', {className: 'ra-field-label', text: 'First prompt (optional)'}), promptArea),
-      hint,
-      h('div', {className: 'ra-actions'}, h('span', {className: 'ra-where hint', text: 'No sandbox · runs in this report\'s folder.'}), cancel, spawnBtn));
-    function problem() {
-      const name = spawnView.name.trim();
-      if (name && !SPAWN_NAME_RE.test(name)) return {bad: true, text: 'A name is 1-32 lowercase letters, digits, dashes or underscores, starting with a letter.'};
-      const prompt = spawnView.prompt.replace(/\r\n?/g, '\n');
-      if (prompt.trim()) {
-        if (unsafe(prompt)) return {bad: true, text: UNSAFE_TEXT};
-        if (bytes(prompt) > SPAWN_PROMPT_MAX) return {bad: true, text: 'The first prompt is too long (8 KiB at most).'};
-      }
-      return {bad: false, text: ''};
+  // -- finished agents ------------------------------------------------------------------
+  // The end of an ended conversation of this report: its sandbox agent's (GET /api/agent/finished) and the
+  // Hoster agent's that wrote it (GET /api/agents/finished). Continue resumes that same conversation.
+  const LAST_TAB = 'last-agent', LAST_WITHIN = 3 * 86400;   // older ones open from the Agent menu, not by themselves
+  let lastShown = null, lastLoading = null;
+  function loadLast() {
+    const key = selKey;
+    if (!sel || lastAgents.key === key) return lastLoading || Promise.resolve();
+    Object.assign(lastAgents, {key, sandbox: null, writer: null, busy: false});
+    const get = async (path, kind) => {
+      try { const data = await api(`${path}?${query(sel)}`); if (key === selKey && data.messages?.length) lastAgents[kind] = {...data, kind}; }
+      catch (error) { if (error.status !== 404) console.error('Reading a finished agent failed:', error); }   // 404: an older terminal service
+    };
+    lastLoading = Promise.all([config?.enabled ? get('api/agent/finished', 'sandbox') : null, connectAvailable() ? get('api/agents/finished', 'writer') : null])
+      .then(() => { if (key === selKey) { lastLoading = null; paintConnect(); } });
+    return lastLoading;
+  }
+  async function recentLast(key) {
+    await loadLast();
+    if (key !== selKey) return null;
+    const latest = [lastAgents.sandbox, lastAgents.writer].filter(Boolean).sort((a, b) => b.finished - a.finished)[0];
+    return latest && Date.now() / 1000 - latest.finished < LAST_WITHIN ? latest : null;
+  }
+  function registerLast(last) {
+    const T = BT(), key = selKey, label = KIND_LABEL[last.cli] || 'Agent';
+    lastShown = last.kind;
+    T.registerTab({id: LAST_TAB, label: `Last agent · ${last.name || label}`, title: 'The end of a finished agent\'s conversation', heading: 'Finished', closable: true,
+      onClose: () => { if (key === selKey) T.noteClosed?.(true); },
+      connect: (container, tabApi) => {
+        tabApi.setStatus('exited', 'Finished');
+        tabApi.setMeta(`${last.kind === 'sandbox' ? 'Sandbox agent' : 'The agent that wrote this report'} · finished ${ago(last.finished)}`);
+        const again = last.kind === 'sandbox' || last.resume ? h('button', {type: 'button', className: 'button sm primary', dataset: {agentAction: 'continue-last'}, onclick: () => continueLast(last, tabApi.note)}, icon('play'), ' Continue') : null;
+        tabApi.setControls(again);
+        const list = h('div', {className: 'ra-last', tabindex: '0', role: 'log', 'aria-label': 'Last messages of the finished agent', dataset: {agentLast: last.kind}},
+          last.messages.map(m => h('div', {className: 'ra-last-msg', dataset: {role: m.role}},
+            h('div', {className: 'ra-last-who', text: m.role === 'agent' ? label : 'You'}), h('div', {className: 'ra-last-text', text: m.text + (m.cut ? ' […]' : '')}))));
+        container.append(list);
+        list.scrollTop = list.scrollHeight;
+        return {dispose() {}, focus: () => list.focus({preventScroll: true})};
+      }});
+  }
+  function showLast(last) { registerLast(last); closePopover(); BT().openTab(LAST_TAB); }
+  async function continueLast(last, note) {
+    if (lastAgents.busy) return;
+    const key = selKey, say = text => (note ? note(text) : window.BoardUI?.toast?.(text, 'warning', {timeout: 8000}));
+    lastAgents.busy = true; note?.('Starting it again. This can take a few seconds.'); paintConnect();
+    try {
+      const result = await api(last.kind === 'sandbox' ? 'api/agent/resume' : 'api/agents/resume', {selector: sel});
+      if (key !== selKey) return;
+      lastAgents.busy = false; lastAgents[last.kind] = null;
+      if (last.kind === 'sandbox') { setSession(result); ensureAgentTab(); BT()?.openTab?.('agent'); closePopover(); schedulePoll(1500); }
+      else if (result.agent?.pane_id && result.agent.terminal_id && result.agent.session_ref) openConnect(result.agent);
+      else { say('It is running again on Hoster. Open it from the list in the Agent menu.'); loadAgents(true); return; }
+      if (lastShown === last.kind) BT()?.removeTab?.(LAST_TAB);
+    } catch (error) {
+      if (key === selKey) { lastAgents.busy = false; say(`Not continued: ${error.message}`); paintConnect(); }
     }
-    function refresh() {
-      const p = problem();
-      hint.textContent = spawnView.error || p.text;
-      hint.dataset.tone = spawnView.error || p.bad ? 'warn' : '';
-      spawnBtn.disabled = spawnView.busy || p.bad;
-      spawnBtn.lastChild.textContent = spawnView.busy ? ' Spawning' : ' Spawn';
-    }
-    async function doSpawn() {
-      if (spawnView.busy || problem().bad) return;
-      spawnView.busy = true; spawnView.error = ''; refresh();
-      const body = {selector: sel, kind: SPAWN_KINDS.includes(spawnView.kind) ? spawnView.kind : 'claude'};
-      const name = spawnView.name.trim();
-      if (name) body.name = name;
-      const prompt = spawnView.prompt.replace(/\r\n?/g, '\n');
-      if (prompt.trim()) body.prompt = prompt;
-      try {
-        const result = await api('api/agents/spawn', body);
-        spawnView.open = false; spawnView.busy = false; spawnView.error = '';
-        spawnView.name = ''; spawnView.prompt = ''; spawnView.kind = 'claude';
-        if (result.warning) window.BoardUI?.toast?.(result.warning, 'warning', {timeout: 8000});
-        else window.BoardUI?.toast?.(`Agent spawned: ${result.name}.`, 'success', {timeout: 3500});
-        const item = result.agent;
-        if (item && item.pane_id && item.terminal_id && item.session_ref) { openConnect(item); return; }
-        loadAgents();
-      } catch (error) {
-        spawnView.busy = false; spawnView.error = error.message || 'The agent could not be spawned.';
-        refresh();
-      }
-    }
-    refresh();
-    return form;
   }
   // "Wrote this report": the agent BBH recorded when it added the finding to the ledger.
   function writerBlock(writer) {
@@ -1075,8 +1111,13 @@
     if (!writer) {
       const why = author.other_herdr_session ? `It ran in another Herdr session (${author.herdr_session}), which this Board does not list.`
         : `It is not running in Herdr now (${kind}, ${where}).`;
+      const last = lastAgents.key === selKey ? lastAgents.writer : null;
       return [h('section', {className: 'ra-writer ra-writer-gone', dataset: {agentWriter: 'gone'}},
-        h('h3', {text: 'Agent that wrote this report'}), h('p', {className: 'hint', text: why}))];
+        h('h3', {text: 'Agent that wrote this report'}), h('p', {className: 'hint', text: last ? `${kind}, finished ${ago(last.finished)}.` : why}),
+        last ? h('div', {className: 'ra-actions'},
+          h('button', {type: 'button', className: 'button sm subtle', dataset: {agentAction: 'show-last'}, onclick: () => showLast(last)}, 'Show its last messages'),
+          last.resume ? h('button', {type: 'button', className: 'button sm primary', dataset: {agentAction: 'continue-writer'}, disabled: lastAgents.busy,
+            title: 'Open the same conversation again on Hoster', onclick: () => continueLast(last)}, icon('play'), lastAgents.busy ? ' Starting' : ' Continue') : null) : null)];
     }
     const exact = writer.author_match === 'session';
     const open = h('button', {type: 'button', className: 'button sm primary ra-writer-open', dataset: {agentAction: 'open-writer'},
@@ -1564,8 +1605,8 @@
         sel = next; selKey = key;
         session = {state: 'none'}; sessionSig = ''; agentTab = null;
         agentsView.all = false; agentsView.items = []; agentsView.enabled = null;
-        spawnView.open = false; spawnView.name = ''; spawnView.prompt = ''; spawnView.error = ''; spawnView.busy = false;
-        form.format = null; form.text = ''; form.error = ''; form.cli = null;   // each report starts from the saved default
+        spawnView.open = false; spawnView.name = '';
+        form.format = null; form.text = ''; form.error = ''; form.cli = null; form.busy = false;   // each report starts from the saved default
         closePopover(); closeConvert();
         agentsView.author = null; agentsView.key = '';
         restoreConnectTabs();
@@ -1579,5 +1620,5 @@
 
   // For synthetic browser tests and diagnostics only.
   window.BoardReportAgent = {attaches: true, get session() { return {...session}; }, get config() { return config; }, tabTerm: id => handles.get(id)?.term || null, unavailable,
-    cleanupAll, confirm: confirmDialog, openAgentKey: OPEN_AGENT, keyOf};
+    cleanupAll, confirm: confirmDialog, openAgentKey: OPEN_AGENT, keyOf, wantsSandbox, setWantsSandbox};
 })();

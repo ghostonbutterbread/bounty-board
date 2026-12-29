@@ -61,6 +61,8 @@ import threading
 import time
 from pathlib import Path
 
+import terminal_public
+
 MAX_LINE = 4096
 MAX_PORTS = 8             # forwarded sandbox ports per session
 MAX_REPORTED = 64         # ports in one report line (more is malformed)
@@ -589,7 +591,8 @@ class SessionPorts:
                             'local_url': f'http://{LOCAL_HOST}:{fwd.host_port}/',
                             'tailscale_port': ts_port,
                             'tailscale_url': f'http://{ts_ip}:{ts_port}/' if ts_port is not None else None,
-                            'state': state})
+                            'state': state,
+                            'public': self.hub.public.view(self, port) if self.hub.public is not None else None})
             return out
 
     def _notify(self):
@@ -767,8 +770,25 @@ class SessionPorts:
 
     def _deactivate(self, port):
         fwd = self.forwards.pop(port)
+        if self.hub.public is not None:
+            self.hub.public.drop(self, port)   # first: the host port may belong to another program next
         for ip in list(fwd.listeners):
             self._drop_listener(fwd, ip)
+
+    def set_public(self, port, on, provider):
+        """Open or close the public link of a forwarded port (terminal_public.PublicError when it cannot)."""
+        public = self.hub.public
+        if public is None:
+            raise terminal_public.PublicError(409, 'no_provider', 'Public links are not set up on this Board (terminal service flag --public-link).')
+        with self.hub.lock:
+            fwd = None if self.closed else self.forwards.get(port)
+            if on and fwd is None:
+                raise terminal_public.PublicError(409, 'port_closed', f'Nothing is listening on sandbox port {port} any more.')
+            if on:
+                public.open(self, port, fwd.host_port, provider, self._notify)
+            else:
+                public.drop(self, port)
+        self._notify()
 
     # -- browser side ----------------------------------------------------------------------
     def _accept_client(self, fwd, via, client):
@@ -908,8 +928,9 @@ class PortsHub:
 
     def __init__(self, *, state_dir, ports_range=DEFAULT_RANGE, exclude=(), tailscale=None, log=None,
                  refresh_interval=TAILSCALE_REFRESH, same_ranges=parse_same_ranges(DEFAULT_SAME),
-                 host_ports=host_listening_ports):
+                 host_ports=host_listening_ports, public=None):
         self.log = log or _warn
+        self.public = public    # terminal_public.PublicLinks with --public-link
         self.range = tuple(ports_range)
         self.exclude = set(exclude)
         # Tailscale listeners may use the sandbox's own number when it is in these ranges.
@@ -1156,3 +1177,5 @@ class PortsHub:
                 sock.close()
             self._bound.clear()
         self.acceptor.close()
+        if self.public is not None:
+            self.public.close()

@@ -50,6 +50,17 @@ CLAUDE_MANAGED_DENY = [f'Edit(/{SANDBOX_HOME}/.claude/**)', f'Edit(/{SANDBOX_HOM
                        # rules also govern Grep and Glob; the PoC reads it through Bash, which asks (review rv2 V4).
                        'Read(//tmp/bb-auth)']
 CREDENTIAL_FILE = '/tmp/bb-auth'
+# What auto mode's checker is told about where the agent runs. Facts only, no allow rule: without them it
+# took an ordinary "pip install" for a change to Ryu's own machine and refused it.
+CLAUDE_AUTO_ENVIRONMENT = [
+    '$defaults',
+    'Host containment: Claude Code runs in a disposable Docker container made for one bug bounty report, not on '
+    'a person\'s machine. The container has no network of its own; everything goes through a filtering proxy that '
+    'blocks the host, the LAN and the tailnet. It has no root access and is thrown away after a few hours. The only '
+    'credential Ryu puts in it is a test-account value in /tmp/bb-auth.',
+    'Packages: there is no internal package registry. pip install, npm install and npx fetch from the public PyPI '
+    'and npm registries into /work or the home folder of this container only, which is their normal use here.',
+]
 # Flags that keep project settings, project skills and MCP servers out (verified with 2.1.331:
 # /report/.claude/settings.json, /report/.claude/skills and /report/.mcp.json are ignored).
 CLAUDE_FIXED_ARGS = ['--setting-sources', 'user', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']
@@ -148,6 +159,7 @@ class ClaudeAdapter:
         elif permissions == 'auto':
             rules.update({'defaultMode': 'auto', 'disableBypassPermissionsMode': 'disable'})
             extra['skipAutoPermissionPrompt'] = True
+            extra['autoMode'] = {'environment': list(CLAUDE_AUTO_ENVIRONMENT)}
         else:
             rules.update({'defaultMode': 'bypassPermissions', 'disableAutoMode': 'disable'})
             extra['skipDangerousModePermissionPrompt'] = True

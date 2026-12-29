@@ -22,8 +22,7 @@ a.ag-sub:hover{color:var(--accent-text)}
 @media (max-width:900px){.ag-row{grid-template-columns:1fr}.ag-actions{justify-content:flex-start}}
 /* Spawn a non-sandbox Herdr agent in a lane. */
 .ag-spawn{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-2);margin-top:var(--space-3);padding:var(--space-3);border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2)}
-.ag-spawn-head{display:flex;align-items:center;gap:var(--space-2);flex:1 1 100%}
-.ag-spawn-title{font-size:var(--text-sm);font-weight:650}
+.ag-spawn .ra-switch{flex:1 1 100%;margin:0;padding:0;background:none}
 .ag-field{display:flex;flex-direction:column;gap:3px;flex:1 1 220px;min-width:150px}
 .ag-field-small{flex:1 1 140px}
 .ag-field-wide{flex:1 1 100%}

@@ -42,7 +42,12 @@ DEPRECATED_V6 = (ipaddress.ip_network('::/96'), ipaddress.ip_network('::ffff:0:0
 MAPPED_V6 = ipaddress.ip_network('::ffff:0:0/96')
 EXPLICIT_BLOCKS = (CGNAT, TAILSCALE_V6, MAPPED_V6, *DEPRECATED_V6)
 HANDSHAKE_DEADLINE = 20     # seconds for a whole request head or SOCKS handshake
-PER_LISTENER_CONNECTIONS = 24
+# A browser page opens dozens of connections at once. At the limit new ones wait for a free slot
+# (they queue in the listen backlog); they are not refused.
+PER_LISTENER_CONNECTIONS = 128
+MAX_CONNECTIONS = 512
+LISTEN_BACKLOG = 512
+FULL_LOG_EVERY = 60
 HOST_ADDRESS_REFRESH = 60
 
 MAX_HEAD = 64 * 1024
@@ -245,12 +250,20 @@ class _Listener:
         self.proxy, self.sock, self.path = proxy, sock, path
         self.closed = False
         self._ino = os.lstat(path).st_ino
+        self._full_logged = float('-inf')
         self._thread = threading.Thread(target=self._loop, daemon=True, name=f'proxy-accept:{path}')
         self._thread.start()
 
     def _loop(self):
         try:
             while not self.closed:
+                if not self.proxy.has_room(self):
+                    now = time.monotonic()
+                    if now - self._full_logged >= FULL_LOG_EVERY:
+                        self._full_logged = now
+                        self.proxy._log('all connection slots are in use; new connections wait')
+                    time.sleep(0.02)
+                    continue
                 try:
                     conn, _ = self.sock.accept()
                 except TimeoutError:
@@ -281,7 +294,7 @@ class _Listener:
 
 class FilteringProxy:
     def __init__(self, *, allow_networks=(), static_hosts=None, connect_timeout=10, idle_timeout=600,
-                 max_connections=64, per_listener_connections=PER_LISTENER_CONNECTIONS,
+                 max_connections=MAX_CONNECTIONS, per_listener_connections=PER_LISTENER_CONNECTIONS,
                  handshake_deadline=HANDSHAKE_DEADLINE, host_addresses=None, log=None, resolver=socket.getaddrinfo):
         self.allow_networks = tuple(allow_networks)
         self.static_hosts = {k.lower(): v for k, v in (static_hosts or {}).items()}
@@ -312,7 +325,7 @@ class FilteringProxy:
         try:
             sock.bind(path)
             os.chmod(path, 0o600)  # the container runs as the service's own UID
-            sock.listen(64)
+            sock.listen(LISTEN_BACKLOG)
             sock.settimeout(0.25)
             listener = _Listener(self, sock, path)
         except BaseException:
@@ -348,12 +361,21 @@ class FilteringProxy:
                 for s in rec['socks']:
                     _shutdown(s)
 
+    def _room_locked(self, owner):
+        if len(self._conns) >= self.max_connections:
+            return False
+        # one sandbox cannot use up every slot
+        return owner is None or sum(1 for r in self._conns.values() if r['owner'] is owner) < self.per_listener_connections
+
+    def has_room(self, owner):
+        """False while a listener should leave new connections waiting in its backlog."""
+        with self._lock:
+            return self._closed or self._room_locked(owner)
+
     def _admit(self, conn, owner):
         with self._lock:
-            if self._closed or len(self._conns) >= self.max_connections:
+            if self._closed or not self._room_locked(owner):
                 return False
-            if owner is not None and sum(1 for r in self._conns.values() if r['owner'] is owner) >= self.per_listener_connections:
-                return False  # one sandbox cannot use up every slot
             self._conns[conn] = {'owner': owner, 'socks': [conn], 'dead': False}
             return True
 

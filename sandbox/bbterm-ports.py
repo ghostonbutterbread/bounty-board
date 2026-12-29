@@ -25,7 +25,7 @@ import threading
 import time
 
 SOCKET = '/run/bbterm/ports.sock'  # set by bbterm-forward when loaded as a thread
-EXCLUDE = {3128}
+EXCLUDE = {3128, 9222}  # the proxy; watch-browser's control port, which would hand over the browser
 MAX_PORTS = 64
 POLL = 1.0
 
@@ -183,5 +183,5 @@ def main():
 
 if __name__ == '__main__':
     SOCKET = sys.argv[1] if len(sys.argv) > 1 else SOCKET
-    EXCLUDE = {int(sys.argv[2]) if len(sys.argv) > 2 else 3128}
+    EXCLUDE = {int(sys.argv[2]) if len(sys.argv) > 2 else 3128, 9222}
     main()

@@ -480,7 +480,10 @@ test('popover start, Agent tab output and typing through the filter, status dot,
     for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`popover-${t}`,pop);}
     await theme(page,'light');
     const start=pop.locator('[data-agent-action="start"]');
-    assert.equal(await start.isDisabled(),true,'nothing picked yet');
+    assert.equal(await start.isDisabled(),false,'no prompt is needed');
+    assert.equal((await start.textContent()).trim(),'Spawn');
+    assert.equal(await pop.locator('[data-agent-area-label]').textContent(),'First prompt (optional)');
+    assert.equal(await pop.locator('input[name="agent-sandbox"]').isChecked(),true,'the sandbox side is the default');
     assert.equal(await pop.locator('select[name="agent-cli"]').inputValue(),'claude','defaults to the Settings choice');
     assert.equal(await pop.locator('select[name="agent-model"]').inputValue(),'claude-opus-5-5');
     assert.equal(await pop.locator('select[name="agent-effort"]').inputValue(),'high');
@@ -1076,21 +1079,28 @@ test('spawn non-sandbox agents: report popover in the report folder, Agents page
     await barToTop(page);
     await button.click();
     const pop=popover(page);
-    await pop.locator('[data-agent-action="spawn-open"]').click();
-    const form=pop.locator('[data-agent-spawn-form]');
+    const slider=pop.locator('input[name="agent-sandbox"]');
+    assert.equal(await slider.isChecked(),true);
+    await slider.click();
+    const form=pop.locator('[data-agent-start-form="hoster"]');
     await form.waitFor({timeout:15000});
-    assert.equal(await pop.locator('[data-agent-list]').count(),0,'the list is hidden while the spawn form is open');
-    assert.equal(await page.evaluate(()=>{const p=document.querySelector('[data-agent-popover]'),f=document.querySelector('[data-agent-spawn-form]');if(!p||!f)return false;const a=p.getBoundingClientRect(),b=f.getBoundingClientRect();return b.top>=a.top-1&&b.bottom<=a.bottom+1;}),true,'the whole spawn form is visible inside the popover');
-    assert.match(await form.locator('.ra-where').textContent(),/No sandbox.*this report's folder/);
+    assert.equal(await pop.locator('[data-agent-format], select[name="agent-model"]').count(),0,'no sandbox settings on the Hoster side');
+    assert.equal(await page.evaluate(()=>document.activeElement?.name),'agent-sandbox','the slider keeps the keyboard');
+    await page.keyboard.press('Space');
+    await pop.locator('[data-agent-start-form="sandbox"]').waitFor();
+    await page.keyboard.press('Space');
+    await form.waitFor();
+    assert.equal(await page.evaluate(()=>{const p=document.querySelector('[data-agent-popover]'),f=document.querySelector('[data-agent-start-form="hoster"]');if(!p||!f)return false;const a=p.getBoundingClientRect(),b=f.getBoundingClientRect();return b.top>=a.top-1&&b.bottom<=a.bottom+1;}),true,'the whole spawn form is visible inside the popover');
+    assert.match(await form.locator('.ra-switch').textContent(),/Straight on Hoster, in this report's folder/);
     await form.locator('select[name="spawn-kind"]').selectOption('omp');
     await form.locator('input[name="spawn-name"]').fill('spawned-helper');
-    await form.locator('textarea[name="spawn-prompt"]').fill('Review the report');
+    await form.locator('textarea[name="agent-ask"]').fill('Review the report');
     await insideViewport(page,pop,'popover with the spawn form');
     await dismissToasts(page);
     for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`popover-spawn-${t}`,pop);}
     await theme(page,'light');
     const shown=await page.evaluate(()=>window.BoardTerminal.activeTab());   // D1's running agent, on screen by itself
-    await pop.locator('[data-agent-action="spawn"]').click();
+    await pop.locator('[data-agent-action="start"]').click();
     await page.waitForFunction(old=>{const id=String(window.BoardTerminal.activeTab()||'');return id.startsWith('connect-')&&id!==old;},shown,{timeout:20000});
     const tabId=await page.evaluate(()=>window.BoardTerminal.activeTab());
     await waitTab(page,tabId,/ATTACHED w2:p1/,'the spawned agent');
@@ -1100,8 +1110,9 @@ test('spawn non-sandbox agents: report popover in the report folder, Agents page
     assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','workspace','create','--cwd',packet,'--label','spawned-helper','--no-focus'])),'workspace create in the report folder');
     assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','agent','start','spawned-helper','--kind','omp','--pane','w2:p1'])),'agent start');
     assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','agent','prompt','spawned-helper','Review the report'])),'first prompt');
-    // The spawned agent is listed for this report and can be connected again.
+    // The spawned agent is listed for this report and can be connected again. The slider stays where it was put.
     await button.click();
+    assert.equal(await pop.locator('input[name="agent-sandbox"]').isChecked(),false,'remembered');
     await pop.locator('[data-agent-list] [data-agent-pane="w2:p1"]').waitFor({timeout:15000});
     await page.keyboard.press('Escape');
     // Agents page: spawn in a lane.
@@ -1124,6 +1135,20 @@ test('spawn non-sandbox agents: report popover in the report folder, Agents page
     log=argvs();
     assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','workspace','create','--cwd',laneReal,'--label','lane-helper','--no-focus'])),'workspace create in the lane folder');
     assert.equal(await page.locator('[data-ag-spawn-form]').count(),0,'the form closes after a spawn');
+    // The same slider here: on, it picks a report and starts its sandbox agent without a prompt.
+    await page.locator('[data-ag-spawn-open]').click();
+    await page.locator('input[name="ag-sandbox"]').click();
+    const picked=page.locator('[data-ag-spawn-form] select[name="ag-spawn-report"]');
+    await page.waitForFunction(r=>[...document.querySelectorAll('select[name="ag-spawn-report"] option')].some(o=>o.value===r),REPORT,{timeout:15000});
+    assert.equal(await picked.locator('option[value="active.md"]').count(),0,'only reports in finding folders');
+    await picked.selectOption(REPORT);
+    await dismissToasts(page);
+    await shot(page,'agents-page-spawn-sandbox',page.locator('#agents-host'));
+    await page.locator('[data-ag-spawn-form] [data-ag-spawn]').click();
+    await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:20000});
+    assert.deepEqual(page.starts.map(s=>[s.task,s.selector.path]),[[{kind:'ready'},REPORT]]);
+    const text=await waitTab(page,'agent',/READY/,'the agent started from the Agents page');
+    assert.match(text,/has not asked for anything yet/,'the ready task reached the CLI');
     assert.deepEqual(page.errors,[]);
   });
 });
@@ -1137,11 +1162,15 @@ test('spawn is hidden when the client is not on localhost or the tailnet (farip)
     await button.click();
     const pop=popover(page);
     await pop.locator('[data-agent-spawn-off]').waitFor({timeout:15000});
-    assert.equal(await pop.locator('[data-agent-action="spawn-open"]').count(),0);
+    assert.equal(await pop.locator('input[name="agent-sandbox"]').isDisabled(),true,'only the sandbox side can start from here');
+    assert.equal(await pop.locator('input[name="agent-sandbox"]').isChecked(),true);
+    assert.equal(await pop.locator('[data-agent-start-form="sandbox"] [data-agent-action="start"]').isDisabled(),false);
     await page.keyboard.press('Escape');
     await page.locator('a[data-view="agents"]').first().click();
     await page.locator('[data-ag-spawn-off]').waitFor({timeout:15000});
-    assert.equal(await page.locator('[data-ag-spawn-open]').count(),0);
+    await page.locator('[data-ag-spawn-open]').click();
+    await page.locator('[data-ag-spawn-form] select[name="ag-spawn-report"]').waitFor();
+    assert.equal(await page.locator('[data-ag-sandbox], select[name="ag-spawn-kind"]').count(),0,'sandbox only');
     assert.deepEqual(page.errors,[]);
   });
 });
@@ -1162,12 +1191,12 @@ test('spawn controls stay hidden without a misleading line when status omits age
     const pop=popover(page);
     await pop.locator('[data-agent-list] .ra-row').first().waitFor({timeout:15000});
     assert.equal(await pop.locator('.ra-connect h3').textContent(),'Agents on Hoster');
-    assert.equal(await pop.locator('[data-agent-action="spawn-open"]').count(),0);
+    assert.equal(await pop.locator('input[name="agent-sandbox"]').count(),0,'nothing to choose');
+    assert.equal(await pop.locator('[data-agent-start-form="sandbox"]').count(),1);
     assert.equal(await pop.locator('[data-agent-spawn-off]').count(),0,'no misleading IP line for an old service');
     await page.keyboard.press('Escape');
     await page.locator('a[data-view="agents"]').first().click();
     await page.locator('[data-ag-herdr]').waitFor({timeout:15000});
-    assert.equal(await page.locator('[data-ag-spawn-open]').count(),0);
     assert.equal(await page.locator('[data-ag-spawn-off]').count(),0,'no misleading IP line on the Agents page');
     assert.deepEqual(page.errors,[]);
   });

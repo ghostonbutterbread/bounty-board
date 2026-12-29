@@ -400,19 +400,14 @@ class ProxyTests(unittest.TestCase):
         held = self.client()
         held.sendall(b'\x05')  # partial greeting: handler holds the slot
         time.sleep(0.1)
-        with self.client() as s:
-            resp = self.read_all(s)
-        self.assertTrue(resp == b'' or resp.startswith(b'HTTP/1.1 503'), resp)
-        held.close()
-        deadline = time.monotonic() + TIMEOUT
-        while True:  # slot is released once the held connection ends
-            with self.client() as s:
-                s.sendall(b'GET /x HTTP/1.1\r\n\r\n')
-                resp = self.read_all(s)
-            if b' 400 ' in resp or time.monotonic() > deadline:
-                break
-            time.sleep(0.05)
-        self.assertIn(b' 400 ', resp)
+        with self.client() as s:   # waits for a slot; it is not refused
+            s.sendall(b'GET /x HTTP/1.1\r\n\r\n')
+            s.settimeout(0.5)
+            with self.assertRaises(TimeoutError):
+                s.recv(1)
+            held.close()
+            s.settimeout(TIMEOUT)
+            self.assertIn(b' 400 ', self.read_all(s))
 
     def test_per_listener_cap_leaves_room_for_other_sandboxes(self):
         # Review item 4: one sandbox could take every global slot.
@@ -427,14 +422,18 @@ class ProxyTests(unittest.TestCase):
             c.sendall(b'\x05')  # partial greeting holds the slot
             held.append(c)
         time.sleep(0.2)
-        with self.client() as s:
-            resp = self.read_all(s)
-        self.assertTrue(resp == b'' or resp.startswith(b'HTTP/1.1 503'), resp)
-        with self.client(other_path) as s:  # another sandbox still gets in
-            s.sendall(b'GET /x HTTP/1.1\r\n\r\n')
-            self.assertIn(b' 400 ', self.read_all(s))
-        for c in held:
-            c.close()
+        with self.client() as waiting:
+            waiting.sendall(b'GET /x HTTP/1.1\r\n\r\n')
+            waiting.settimeout(0.5)
+            with self.assertRaises(TimeoutError):
+                waiting.recv(1)
+            with self.client(other_path) as s:  # another sandbox still gets in
+                s.sendall(b'GET /x HTTP/1.1\r\n\r\n')
+                self.assertIn(b' 400 ', self.read_all(s))
+            for c in held:
+                c.close()
+            waiting.settimeout(TIMEOUT)
+            self.assertIn(b' 400 ', self.read_all(waiting))   # served as soon as a slot is free
 
     def test_handshake_has_a_total_deadline(self):
         # Review item 5: a client trickling bytes reset the per-recv timeout forever.

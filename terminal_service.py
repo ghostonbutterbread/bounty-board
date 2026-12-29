@@ -37,7 +37,11 @@ Routes (after the optional prefix):
   POST /api/agent/login         {cli: "claude", token}  (writes --report-agent-token-file; 4 KiB body cap)
   POST /api/agent/logout        {cli: "claude"}
   GET  /api/agent/session?<selector>  report agent state
+  POST /api/ports/public        open or close a public internet link to a sandbox port (--public-link)
+  GET  /api/agent/finished?<selector>   the end of this report's saved sandbox conversation
   GET  /api/agents/active?<selector>|all=1  Herdr agents to connect to (agent connect)
+  GET  /api/agents/finished?<selector>  the end of the conversation of the agent that wrote the report
+  POST /api/agents/resume {selector}    continue that conversation in Herdr
   GET  /ws?<selector>[&kind=shell|agent]  WebSocket attach (RFC 6455)
   GET  /ws?kind=connect&pane&terminal_id&session_ref  attach to a Herdr agent (agent connect)
 
@@ -59,7 +63,10 @@ import ipaddress
 import json
 import os
 import queue
+import re
+import resource
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -71,6 +78,7 @@ import terminal_auth
 import terminal_checks
 import terminal_connect
 import terminal_ports
+import terminal_public
 import terminal_report_agent
 import terminal_sandbox as sb
 import terminal_ws
@@ -86,7 +94,9 @@ VIEWER_QUEUE_BYTES = 4 * 1024 * 1024
 PING_INTERVAL = 20
 MAX_CONNECTIONS = 64   # identified requests and WebSockets in progress (each viewer holds one)
 TAILSCALE_V6 = ipaddress.ip_network('fd7a:115c:a1e0::/48')
-SPAWN_PATH = '/api/agents/spawn'
+# From localhost or the tailnet only: these start a program on Hoster, or open something to the internet.
+HOST_ACTIONS = {'/api/agents/spawn': 'Spawning agents', '/api/agents/resume': 'Continuing agents on Hoster',
+                '/api/ports/public': 'Opening public links'}
 MAX_ANONYMOUS = 8      # requests without an allowlisted tailnet header or valid session cookie
 MAX_PENDING = 128      # connections still sending their request head (oldest evicted first)
 REQUEST_DEADLINE = 10  # seconds for the whole request head and body
@@ -172,7 +182,7 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
                  preview_ports=False, ports_range=terminal_ports.DEFAULT_RANGE, tailscale_address='auto',
                  tailscale=None, ports_refresh=terminal_ports.TAILSCALE_REFRESH,
                  ports_same=terminal_ports.parse_same_ranges(terminal_ports.DEFAULT_SAME), host_ports=None,
-                 report_agent=None, agent_connect=None):
+                 report_agent=None, agent_connect=None, public_links=None):
     """``tailscale`` (a terminal_ports.TailscaleAddress) and ``host_ports`` are for tests only;
     the command line reaches ``tailscale_address``. ``report_agent`` is a
     terminal_report_agent.ReportAgentHub and ``agent_connect`` a
@@ -199,7 +209,9 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
         ports = terminal_ports.PortsHub(state_dir=state_dir, ports_range=ports_range, exclude={port},
                                         tailscale=tailscale or terminal_ports.TailscaleAddress(tailscale_address),
                                         refresh_interval=ports_refresh, same_ranges=ports_same,
-                                        host_ports=host_ports or terminal_ports.host_listening_ports)
+                                        host_ports=host_ports or terminal_ports.host_listening_ports,
+                                        public=terminal_public.PublicLinks(public_links, state_dir / 'public-links')
+                                        if public_links else None)
     # Off: no ports.sock, no listeners, no agent connection.
     if backend is not None and hasattr(backend, 'ports_hub'):
         backend.ports_hub = ports
@@ -222,7 +234,8 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
 
     def ports_flags():
         current = settings_payload()
-        return {'preview_ports': current['preview_ports'], 'ports_tailscale': current['ports_tailscale']}
+        return {'preview_ports': current['preview_ports'], 'ports_tailscale': current['ports_tailscale'],
+                'public_links': ports.public.providers() if ports is not None and ports.public is not None else []}
 
     login_html = (STATIC / 'login.html').read_bytes()
     login_js = (STATIC / 'login.js').read_bytes()
@@ -495,11 +508,13 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
             user, _ = self.identity()
             if not user:
                 return self.reply(401, {'error': 'login_required', 'login_url': f'{PREFIX}/login'})
-            if path == SPAWN_PATH and not self.spawn_ip_allowed():
+            if path in HOST_ACTIONS and not self.spawn_ip_allowed():
                 return self.reply(403, {'error': 'spawn_forbidden',
-                                        'message': 'Spawning agents is only allowed from localhost or Tailscale addresses.'})
+                                        'message': f'{HOST_ACTIONS[path]} is only allowed from localhost or Tailscale addresses.'})
             if path == '/api/settings':
                 return self.post_settings(body)
+            if path == '/api/ports/public':
+                return self.post_public(body)
             handled = agent_hub.handle_post(manager, path, body) or connect_hub.handle_post(path, body)
             if handled:
                 return self.reply(*handled)
@@ -527,6 +542,37 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
                           'unsafe_folder': 409, 'too_many_sessions': 503}.get(error.code, 500)
                 return self.reply(status, {'error': error.code, 'message': error.message})
             return self.reply(404, {'error': 'not_found'})
+
+        def post_public(self, body):
+            """POST /api/ports/public {selector, port, on, provider?, serves_report?}: open or close the public
+            internet link of a sandbox port. A server that runs in the report folder (or one whose folder is
+            unknown) needs ``serves_report: true``: its link can show the unpublished report."""
+            if (not {'selector', 'port', 'on'} <= set(body) <= {'selector', 'port', 'on', 'provider', 'serves_report'}
+                    or type(body['port']) is not int or not isinstance(body['on'], bool)
+                    or not isinstance(body.get('serves_report', False), bool)):
+                return self.reply(400, {'error': 'bad_request'})
+            try:
+                session = manager.get(sb.clean_selector(body['selector']))
+                sandbox_ports = session.ports if session is not None else None
+                if sandbox_ports is None:
+                    raise terminal_public.PublicError(409, 'no_session', 'This report has no running sandbox ports.')
+                if body['on'] and not body.get('serves_report'):
+                    folder = backend.server_folder(session, body['port'])
+                    if folder is None:
+                        raise terminal_public.PublicError(409, 'serves_unknown', 'The Board could not tell which folder this '
+                                                          'server shows. If it is the report folder, the link shows the report.')
+                    if (folder + '/').startswith(sb.MOUNT_TARGET + '/') or folder == '/':
+                        raise terminal_public.PublicError(409, 'serves_report', f'This server runs in {folder}, so the link can '
+                                                          'show the unpublished report and its evidence.')
+                sandbox_ports.set_public(body['port'], body['on'], body.get('provider') or next(iter(ports.public.programs), '')
+                                         if ports.public is not None else '')
+                return self.reply(200, {'ports': sandbox_ports.items(), **ports_flags()})
+            except terminal_public.PublicError as error:
+                return self.reply(error.status, error.payload())
+            except sb.SandboxError as error:
+                return self.reply(400, {'error': error.code, 'message': error.message})
+            except (OSError, subprocess.TimeoutExpired):
+                return self.reply(500, {'error': 'link_failed', 'message': 'The sandbox did not answer, so no link was opened.'})
 
         def post_settings(self, body):
             if set(body) != {'ports_tailscale'} or not isinstance(body['ports_tailscale'], bool):
@@ -723,13 +769,10 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
 
 
 def parse_size(value):
-    """Bytes from '2147483648', '2G', '512M' or '0'."""
-    import re
-    match = re.fullmatch(r'(\d+)\s*([KMG]i?B?)?', value.strip(), re.I)
-    if not match:
-        raise argparse.ArgumentTypeError('expected a size such as 2G or 512M')
-    unit = (match.group(2) or '').upper()[:1]
-    return int(match.group(1)) * {'': 1, 'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3}[unit]
+    try:
+        return sb.parse_size(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
 
 
 def hash_password_cli(argv):
@@ -774,6 +817,27 @@ def agent_flags(parser):
                         help='allow attaching to agents running in Herdr on this host (host access through the agent)')
     parser.add_argument('--herdr-bin', type=Path, default=Path(terminal_connect.default_herdr_bin()))
     parser.add_argument('--herdr-session', help='Herdr session name (required with --agent-connect)')
+
+
+def parse_tools(values):
+    """{name: path} from --sandbox-tool flags; ValueError for a bad one. A program that is missing later is left
+    out of new sandboxes with a log line, so an uninstalled tool never stops a sandbox."""
+    out = {}
+    for value in values:
+        name, _, path = value.partition('=')
+        path = os.path.expanduser(path)
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', name) or not os.path.isabs(path):
+            raise ValueError(f'--sandbox-tool takes NAME=/path/to/program, not {value!r}')
+        out[name] = path
+    return out
+
+
+def raise_file_limit(wanted=8192):
+    """Every proxied connection and preview port holds two descriptors; the usual soft limit (1024) is too low."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    target = wanted if hard == resource.RLIM_INFINITY else min(wanted, hard)
+    if soft != resource.RLIM_INFINITY and soft < target:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (target, hard))
 
 
 def build_agent_hubs(args):
@@ -839,9 +903,16 @@ def main(argv=None):
     parser.add_argument('--reap-interval', type=int, default=10, help=argparse.SUPPRESS)  # tests only
     parser.add_argument('--min-free-memory', type=parse_size, default=2 * 1024 ** 3,
                         help='refuse new sandboxes below this MemAvailable, e.g. 2G (default 2G; 0 disables)')
-    parser.add_argument('--memory', default='1g')
-    parser.add_argument('--cpus', default='1.0')
-    parser.add_argument('--pids', type=int, default=256)
+    parser.add_argument('--memory', default='2g', help='memory of one sandbox before it goes to disk (default 2g)')
+    parser.add_argument('--swap', default='2g', help='disk memory of one sandbox after that (default 2g)')
+    parser.add_argument('--cpus', default='2.0')
+    parser.add_argument('--pids', type=int, default=1024, help='processes and threads of one sandbox (default 1024; a browser needs hundreds)')
+    parser.add_argument('--sandbox-tool', action='append', default=[], metavar='NAME=PATH',
+                        help='a program of this host to offer in every sandbox, read-only, as NAME (repeatable). It must '
+                             'work through HTTP_PROXY/HTTPS_PROXY: a sandbox has no other way out')
+    parser.add_argument('--public-link', action='append', default=[], metavar='ID=PATH',
+                        help='allow public internet links to sandbox ports through this program: cloudflared=PATH '
+                             '(no account needed) or ngrok=PATH (uses this host\'s ngrok login). Needs --preview-ports')
     parser.add_argument('--backend', choices=('docker', 'local-test-only'), default='docker')
     parser.add_argument('--preview-ports', action='store_true',
                         help='forward ports that a sandbox listens on to host ports (127.0.0.1, plus Tailscale when '
@@ -877,6 +948,11 @@ def main(argv=None):
             parser.error(f'password hash file: {error}')
     try:
         report_agent, agent_connect = build_agent_hubs(args)
+        tools = parse_tools(args.sandbox_tool)
+        public_links = terminal_public.parse_flags(args.public_link)
+        if public_links and not args.preview_ports:
+            raise ValueError('--public-link needs --preview-ports')
+        sb.parse_size(args.memory), sb.parse_size(args.swap)
     except ValueError as error:
         parser.error(str(error))
     tailscale = host_ports = None
@@ -907,7 +983,8 @@ def main(argv=None):
     else:
         import terminal_proxy
         backend = sb.DockerBackend(image=args.image, state_dir=args.state_dir, proxy=terminal_proxy.FilteringProxy(),
-                                   prefix=args.container_prefix, memory=args.memory, cpus=args.cpus, pids=args.pids)
+                                   prefix=args.container_prefix, memory=args.memory, swap=args.swap, cpus=args.cpus,
+                                   pids=args.pids, tools=tools)
     try:
         server = make_service(args.root, port=args.port, allowed_origins=args.allowed_origin,
                               allowed_users=args.allow_tailnet_user, hash_record=hash_record, state_dir=args.state_dir,
@@ -916,11 +993,12 @@ def main(argv=None):
                               reap_interval=max(1, args.reap_interval), preview_ports=args.preview_ports,
                               ports_range=args.ports_range, tailscale_address=args.tailscale_address, tailscale=tailscale,
                               ports_same=args.ports_same, host_ports=host_ports,
-                              report_agent=report_agent, agent_connect=agent_connect)
+                              report_agent=report_agent, agent_connect=agent_connect, public_links=public_links)
     except ValueError as error:
         parser.error(str(error))
     import signal
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+    raise_file_limit()
     print(f'Terminal service on 127.0.0.1:{args.port}', flush=True)
     try:
         server.serve_forever()

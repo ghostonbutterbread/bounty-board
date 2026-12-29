@@ -11,6 +11,7 @@ import tarfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -323,6 +324,7 @@ class DockerExecTests(unittest.TestCase):
     class FakeBackend(sb.DockerBackend):
         def __init__(self):
             self.docker, self.prefix, self.calls = 'docker', 'bbterm-', []
+            self.memory, self.swap = '1g', '2g'
 
         def run(self, *args, timeout=60, check=True):
             self.calls.append(args)
@@ -341,7 +343,7 @@ class DockerExecTests(unittest.TestCase):
                                 *cli.CLAUDE_FIXED_ARGS, '--', cli.INITIAL_PROMPT])
         self.assertNotIn(FAKE_TOKEN, ' '.join(argv))
         executor.raise_memory(session)
-        self.assertEqual(backend.calls[-1], ('update', '--memory', '2g', '--memory-swap', '2g', 'bbterm-abc123def456'))
+        self.assertEqual(backend.calls[-1], ('update', '--memory', str(2 * 1024 ** 3), '--memory-swap', str(4 * 1024 ** 3), 'bbterm-abc123def456'))
         executor.signal_agent(session, __import__('signal').SIGTERM, 4242)
         call = backend.calls[-1]
         self.assertEqual(call[:4], ('exec', 'bbterm-abc123def456', '/bin/sh', '-c'))
@@ -554,6 +556,57 @@ class AgentServiceTests(unittest.TestCase):
         finally:
             client.close()
         self.assertEqual(self.session_state()['state'], 'none')
+
+    def test_a_start_without_a_prompt_reads_the_report_and_waits(self):
+        self.assertEqual(self.start(task={'kind': 'ready', 'text': 'x'})[1]['error'], 'bad_task')
+        self.assertEqual(self.start(task={'kind': 'ready'})[0], 200)
+        client = self.ws(fx.selector())
+        try:
+            client.wait_output('READY')
+            out = bytes(client.output).decode('utf-8', 'replace')
+        finally:
+            client.close()
+        self.assertIn('has not asked for anything yet', out)
+        self.assertIn('The main report is `example-com-sqli-D1.md`', out)
+        self.assertIn('End with one line saying you are ready', out)
+        self.assertNotIn('When you are done, give a short summary', out)
+
+    def test_the_end_of_a_finished_conversation(self):
+        sel, path = fx.selector(), '/terminal/api/agent/finished?' + urlencode(fx.selector())
+        self.assertEqual(self.request('GET', path), (200, {'messages': []}))
+        folder = self.hub.store.projects(sel, create=True) / '-report'
+        folder.mkdir(exist_ok=True)
+        (folder / 'a.jsonl').write_text(json.dumps({'type': 'assistant', 'timestamp': '2026-12-20T10:00:00Z',
+                                                    'message': {'content': [{'type': 'text', 'text': 'PoC fixed.'}]}}) + '\n')
+        try:
+            self.hub.store.save(sel, cli='claude', name='fixer')
+            status, last = self.request('GET', path)
+            self.assertEqual((status, last), (200, {'finished': 1797760800, 'cli': 'claude', 'name': 'fixer',
+                                                    'messages': [{'role': 'agent', 'text': 'PoC fixed.', 'cut': False}]}))
+            self.assertEqual(self.start()[0], 200)
+            self.assertEqual(self.request('GET', path)[1], {'messages': []}, 'it is running: its own tab shows it')
+            self.assertEqual(self.request('GET', path, tailnet=False)[0], 401)
+        finally:
+            self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+            self.hub.store.clear(sel)
+
+    def test_work_folder_is_kept_and_emptied_by_start_over_only_between_sandboxes(self):
+        sel, store = fx.selector(), self.hub.store
+        self.assertEqual(self.start(permissions='auto')[0], 200)
+        work = store.work(sel)
+        self.assertEqual((oct(work.stat().st_mode & 0o777), store.work_mode(sel)), ('0o700', 'auto'))
+        (work / 'tool' / 'ro').mkdir(parents=True)
+        (work / 'tool' / 'ro' / 'x').write_text('x')
+        os.chmod(work / 'tool' / 'ro', 0o500)
+        self.request('POST', '/terminal/api/agent/stop', {'selector': sel})
+        self.server.manager.reset(sel)
+        self.assertTrue((work / 'tool').exists(), 'a plain reset keeps it')
+        with mock.patch.object(self.backend, 'state', return_value='running'):   # the old sandbox would not go away
+            status, payload = self.request('POST', '/terminal/api/agent/forget', {'selector': sel, 'reset': True})
+        self.assertEqual((status, payload['error']), (500, 'sandbox_not_removed'))
+        self.assertTrue((work / 'tool').exists())
+        self.assertEqual(self.request('POST', '/terminal/api/agent/forget', {'selector': sel, 'reset': True})[0], 200)
+        self.assertEqual((list(work.iterdir()) if work.exists() else [], store.work_mode(sel)), ([], 'ask'))
 
     def test_exit_code_and_restart(self):
         self.assertEqual(self.start()[0], 200)

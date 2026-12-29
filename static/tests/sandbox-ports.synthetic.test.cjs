@@ -534,6 +534,53 @@ test('the address wins over secondary text: one port shows in full at 1440 px, b
   });
 });
 
+test('public link: opened and closed from the ports popover, asks again for the report folder, failures say why',{timeout:180000},async()=>{
+  await withFixture('tailnet,ports,public',async info=>{
+    const page=await info.newPage({permissions:CLIP});
+    await openReport(page,info.base);
+    await openDrawer(page);
+    setPorts(info,[info.sandbox_port]);
+    await more(page).waitFor({timeout:20000});
+    assert.equal(await chips(page).count(),1,'the address chip stays');
+    await headerIntact(page);
+    await more(page).click();
+    const pop=popover(page),state=pop.locator('[data-ports-public-state]');
+    assert.match(await pop.locator('[data-ports-public-note]').textContent(),/Anyone who has a public link can open that server/);
+    assert.deepEqual((await state.locator('button').allTextContents()).map(t=>t.trim()),['Cloudflare','ngrok']);
+    const asked=[];page.on('request',r=>{if(r.url().endsWith('/api/ports/public'))asked.push(JSON.parse(r.postData()));});
+    // A server in the report folder: asked again, Cancel opens nothing.
+    await page.route('**/api/ports/public',r=>r.fulfill({status:409,json:{error:'serves_report',message:'This server runs in /report, so the link can show the unpublished report and its evidence.'}}),{times:1});
+    await state.getByRole('button',{name:'Cloudflare'}).click();
+    await state.getByText('can show the unpublished report').waitFor();
+    await shot(page,'ports-public-ask.png');
+    await state.getByRole('button',{name:'Cancel'}).click();
+    // Open: the link shows as text to copy, the header button says one is open.
+    await state.getByRole('button',{name:'Cloudflare'}).click();
+    await pop.locator('[data-ports-public-state="open"]').waitFor({timeout:15000});
+    const link=pop.locator('[data-ports-public-state="open"] a');
+    assert.equal(await link.getAttribute('href'),'https://quiet-fox-in-snow.trycloudflare.com/');
+    assert.match(await more(page).getAttribute('class'),/\blive\b/);
+    await shot(page,'ports-public-open.png');
+    await link.click();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'https://quiet-fox-in-snow.trycloudflare.com/');
+    assert.deepEqual(asked.map(b=>[b.port,b.on,b.provider,b.serves_report]),[[info.sandbox_port,true,'cloudflared',undefined],[info.sandbox_port,true,'cloudflared',undefined]]);
+    await pop.getByRole('button',{name:'Turn off'}).click();
+    await pop.locator('[data-ports-public-state="off"]').waitFor({timeout:10000});
+    // A refusal is shown and can be tried again.
+    fs.writeFileSync(path.join(info.dir,'bin','mode'),'refuse');
+    await state.getByRole('button',{name:'ngrok'}).click();
+    await pop.locator('[data-ports-public-state="failed"]').waitFor({timeout:15000});
+    assert.match(await state.textContent(),/already has another ngrok session running \(ERR_NGROK_108\)/);
+    assert.equal(await state.getByRole('button',{name:'ngrok'}).isEnabled(),true);
+    // An address that is not the provider's is never a link.
+    await page.route('**/api/ports/public',r=>r.fulfill({json:{ports:[{port:info.sandbox_port,host_port:1,local_url:'http://127.0.0.1:1/',tailscale_url:null,state:'live',public:{provider:'ngrok',state:'open',url:'https://evil.example/?.ngrok.app',error:null}}],preview_ports:true}}),{times:1});
+    await state.getByRole('button',{name:'ngrok'}).click();
+    await page.waitForTimeout(400);
+    assert.equal(await pop.locator('.term-ports-public a').count(),0);
+    assert.deepEqual(page.errors,[]);
+  });
+});
+
 test('phone sheet: the chip fits and a tap opens it',{timeout:120000},async()=>{
   await withFixture('tailnet,ports',async info=>{
     const page=await info.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2});

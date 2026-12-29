@@ -5,7 +5,7 @@ ARG UID=1000
 ARG GID=1000
 RUN groupadd -g "${GID}" sandbox \
  && useradd -m -u "${UID}" -g "${GID}" -d /home/sandbox -s /bin/bash sandbox \
- && mkdir -p /report /run/bbterm
+ && mkdir -p /report /work /run/bbterm
 COPY bbterm-forward.py /usr/local/bin/bbterm-forward
 COPY bbterm-ports.py /usr/local/bin/bbterm-ports
 COPY bashrc /etc/bbterm.bashrc

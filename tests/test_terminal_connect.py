@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -62,7 +63,7 @@ class ConnectTests(unittest.TestCase):
                'TERM': 'xterm-256color', 'LANG': 'C.UTF-8'}
         cls.api = fake_herdr.serve_api(cls.state, cls.log, cls.base / 'herdr.sock')
         cls.hub = tc.ConnectHub(enabled=True, root=cls.root, herdr=tc.Herdr(FAKE_HERDR, 'test-session', env=env),
-                                max_sessions=2, grace=0.5, pty_env=env)
+                                max_sessions=2, grace=0.5, pty_env=env, claude_projects=cls.base / 'claude-projects')
         cls.server = ts.make_service(cls.root, port=0, allowed_origins=[ORIGIN], allowed_users=['ryu@example.test'],
                                      state_dir=cls.base / 'state', backend=sb.LocalBackend(cls.base / 'local'),
                                      reap_interval=0, min_free_memory=0, agent_connect=cls.hub)
@@ -386,6 +387,60 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(len([e for e in self.log_entries() if 'argv' in e]), before)
 
     # -- attach ---------------------------------------------------------------------
+    def test_the_finished_writer_can_be_read_and_continued(self):
+        session, cwd = '0f0e0d0c-1111-4222-8333-444455556666', self.base / 'agent home'
+        cwd.mkdir()
+        ledger = self.root / fx.FAMILY / fx.PROGRAM / fx.LANE / 'ledgers' / 'ledger.json'
+        original = ledger.read_text()
+        data = json.loads(original)
+        for finding in data['findings']:
+            if finding['fid'] == 'D1':
+                finding['agent_session'] = {'cli': 'claude', 'id': session, 'pane_id': 'w1:p1', 'herdr_session': 'test-session'}
+        folder = self.base / 'claude-projects' / re.sub(r'[^A-Za-z0-9]', '-', str(cwd))
+        folder.mkdir(parents=True)
+        transcript = folder / f'{session}.jsonl'
+
+        def finished():
+            conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=30)
+            conn.request('GET', '/terminal/api/agents/finished?' + urlencode(fx.selector()),
+                         headers={'Host': BOARD, 'Origin': ORIGIN, 'Tailscale-User-Login': 'ryu@example.test'})
+            response = conn.getresponse()
+            payload = json.loads(response.read())
+            conn.close()
+            return response.status, payload
+        resume = lambda **kw: self.post('/terminal/api/agents/resume', {'selector': fx.selector()}, **kw)
+        try:
+            self.assertEqual(finished(), (200, {'messages': []}), 'no writer recorded')
+            ledger.write_text(json.dumps(data))
+            self.assertEqual(finished(), (200, {'messages': []}), 'its conversation is not on this host')
+            self.assertEqual(resume()[1]['error'], 'no_conversation')
+            transcript.write_text(json.dumps({'type': 'assistant', 'cwd': str(cwd), 'timestamp': '2026-12-20T10:00:00Z',
+                                              'message': {'role': 'assistant', 'content': 'Report written.'}}) + '\n')
+            status, payload = finished()
+            self.assertEqual((status, payload['resume'], payload['cli'], payload['messages']),
+                             (200, True, 'claude', [{'role': 'agent', 'text': 'Report written.', 'cut': False}]))
+            self.assertEqual(resume(headers={'X-Forwarded-For': '203.0.113.9'})[0], 403, 'same address rule as spawning')
+            self.assertEqual(self.post('/terminal/api/agents/resume', {'selector': fx.selector(), 'id': 'x'})[0], 400)
+            status, payload = resume()
+            self.assertEqual((status, payload['agent']['session_ref']), (200, session), payload)
+            log = [json.loads(line)['argv'] for line in self.log.read_text().splitlines() if '"argv"' in line]
+            self.assertIn(['--session', 'test-session', 'workspace', 'create', '--cwd', str(cwd), '--label', payload['name'], '--no-focus'], log)
+            self.assertIn(['--session', 'test-session', 'agent', 'start', payload['name'], '--kind', 'claude', '--pane',
+                           payload['agent']['pane_id'], '--', '--resume', session], log)
+            self.assertFalse(any('prompt' in argv for argv in log), 'nothing is typed into it')
+            self.assertEqual(finished(), (200, {'messages': []}), 'running again: attach to it instead')
+            self.assertEqual(resume()[1]['error'], 'agent_running')
+            state = json.loads(self.state.read_text())
+            state.update(agents=[], start_error={'code': 'agent_start_failed', 'message': 'x'})
+            self.state.write_text(json.dumps(state))
+            self.assertEqual(resume()[1]['error'], 'spawn_failed')
+            self.assertIn('close', self.log.read_text().splitlines()[-1], 'the empty workspace is closed again')
+            shutil.rmtree(cwd)
+            self.assertEqual(finished()[1]['resume'], False)
+            self.assertEqual(resume()[1]['error'], 'folder_gone')
+        finally:
+            ledger.write_text(original)
+
     def test_attach_shared_by_viewers_then_ended_after_grace(self):
         first = self.ws('w1:p1', 'term_a1', 'uuid-a')
         second = None

@@ -47,9 +47,9 @@ def docker(*args, check=True):
     return result
 
 
-def our_containers():
-    out = docker('ps', '-a', '--filter', f'name=^{PREFIX}', '--format', '{{.Names}}').stdout.split()
-    return [n for n in out if n.startswith(PREFIX)]
+def our_containers(prefix=PREFIX):
+    out = docker('ps', '-a', '--filter', f'name=^{prefix}', '--format', '{{.Names}}').stdout.split()
+    return [n for n in out if n.startswith(prefix)]
 
 
 class Recorder(http.server.BaseHTTPRequestHandler):
@@ -169,7 +169,8 @@ class DockerSandboxTests(unittest.TestCase):
         self.assertEqual(host['Memory'], 256 * 1024 * 1024)
         self.assertEqual(host['NanoCpus'], 500_000_000)
         self.assertEqual(info['Config']['User'], f'{os.getuid()}:{os.getgid()}')
-        self.assertEqual(set(host['Tmpfs']), {'/tmp', '/home/sandbox'})
+        self.assertEqual(host['MemorySwap'], (256 + 2048) * 1024 * 1024)   # past its memory it goes to disk
+        self.assertEqual(set(host['Tmpfs']), {'/tmp', '/home/sandbox', '/work'})   # no report agent here, so /work is not kept
         mounts = {(m['Destination'], m['Source'], m['RW']) for m in info['Mounts']}
         self.assertEqual(mounts, {('/report', str(self.lane / 'reports/D1-sqli-login'), True),
                                   ('/run/bbterm', str(self.base / 'state/proxy' / self.session.id), False)})
@@ -182,6 +183,9 @@ class DockerSandboxTests(unittest.TestCase):
         self.assertRegex(status, r'Seccomp:\t2')
         self.assertNotEqual(self.exec('touch', '/etc/bbterm-x').returncode, 0)
         self.assertEqual(self.exec('touch', '/tmp/ok').returncode, 0)
+        for folder in ('/tmp', '/home/sandbox', '/work'):   # a program installed there runs (Docker's default is noexec)
+            made = self.exec('sh', '-c', f'printf "#!/bin/sh\\necho ran-here" > {folder}/tool && chmod +x {folder}/tool && {folder}/tool')
+            self.assertEqual((made.returncode, made.stdout.strip()), (0, 'ran-here'), (folder, made.stderr))
 
     def test_02_shell_starts_in_mounted_report_folder(self):
         self.session.write(b'pwd; python3 poc.py\n')

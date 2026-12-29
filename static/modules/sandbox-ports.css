@@ -38,6 +38,11 @@ span.term-ports-chip{cursor:default}
 .term-ports-link{flex:1 1 200px;min-width:0;font-family:var(--font-mono);font-size:var(--text-sm);color:var(--accent);overflow-wrap:anywhere}
 .term-ports-url.secondary .term-ports-link{color:var(--text-2)}
 .term-ports-where{flex:none;font-size:var(--text-xs);color:var(--text-3)}
+/* A port's public internet link. */
+.term-ports-public{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.term-ports-public .hint{flex:1 1 200px;margin:0;font-size:var(--text-sm)}
+.term-ports-public[data-tone="warn"] .hint{color:var(--warning)}
+.term-ports-more.live{color:var(--warning);background:var(--warning-soft)}
 .term-ports-copied{flex:none;font-size:var(--text-xs);font-weight:600;color:var(--success)}
 .term-ports-copied[data-tone="warn"]{color:var(--warning)}
 .term-ports-note{margin:var(--space-3) 0 0;font-size:var(--text-sm);color:var(--text-3)}

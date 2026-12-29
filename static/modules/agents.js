@@ -4,6 +4,8 @@
  * saved conversation ("Stopped": after a restart, Stop or an exit), from GET /api/agents/sandbox. Each row:
  * Ryu's name (editable), the report (link), status, model / reasoning / mode chips (a running agent restarts
  * with --continue, a stopped one resumes with them), and Open, Resume, Stop, Clean up.
+ * New agent: one form with the Sandbox slider of the report's Agent menu. On, it picks a report and starts
+ * the report agent in its sandbox; off, a Herdr agent in the lane's folder on Hoster.
  * Agents on Hoster: Herdr agents (GET /api/agents/active?all=1) with a Board name (POST /api/agents/label);
  * they are real sessions on Hoster, so this page never stops or removes them.
  *
@@ -24,7 +26,7 @@
 
   let ctx = null, base = null, timer = null, alive = false;
   const view = {config: null, status: null, sandbox: null, herdr: null, error: '', herdrError: '', editing: null, draft: '', busy: new Set(), choices: new Map(),
-    spawn: {open: false, laneKey: '', kind: 'claude', name: '', prompt: '', busy: false, error: ''}};
+    spawn: {open: false, laneKey: '', kind: 'claude', name: '', prompt: '', path: '', reports: null, reportsFor: '', reportsError: '', busy: false, error: ''}};
   const SPAWN_KINDS = ['claude', 'codex', 'omp', 'opencode'];
   const SPAWN_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
   const SPAWN_PROMPT_MAX = 8 * 1024;
@@ -101,7 +103,7 @@
     if (!base) { host.replaceChildren(h('div', {className: 'panel state', text: 'The sandbox terminal is not enabled on this Board, so there are no report agents.'})); return; }
     const focused = document.activeElement && host.contains(document.activeElement) ? document.activeElement : null;
     const keep = focused?.dataset?.agKeep || null, caret = focused && 'selectionStart' in focused ? [focused.selectionStart, focused.selectionEnd] : null;
-    host.replaceChildren(sandboxPanel(), herdrPanel());
+    host.replaceChildren(...[spawnPanel(), sandboxPanel(), herdrPanel()].filter(Boolean));
     if (keep) { const again = host.querySelector(`[data-ag-keep="${CSS.escape(keep)}"]`); if (again) { again.focus({preventScroll: true}); if (caret) try { again.setSelectionRange(...caret); } catch {} } }
   }
 
@@ -239,7 +241,7 @@
   function forget(item, id) {
     return act(id, async () => {
       const ok = await confirmDialog({title: 'Clean up this agent?', confirm: 'Clean up', id: 'ag-forget',
-        lines: ['It stops (if running) and its saved conversation is cleared; it cannot be resumed.', 'Files in the report folder stay.']});
+        lines: ['It stops (if running) and its saved conversation is cleared; it cannot be resumed.', 'Its /work folder (scratch files and installed tools) goes too, unless the sandbox is still up. Files in the report folder stay.']});
       if (!ok) return;
       try { await api('api/agent/forget', {selector: item.selector}); toast('Agent cleaned up.', 'success', 2500); }
       catch (error) { toast(`Not cleaned up: ${error.message}`, 'warning', 8000); }
@@ -260,37 +262,79 @@
     out.sort((a, b) => a.label.localeCompare(b.label));
     return out;
   }
+  // The reports of the picked lane, newest first (the Recent page's list), for a sandbox agent.
+  async function loadLaneReports(lane) {
+    const key = lane.key;
+    Object.assign(view.spawn, {reportsFor: key, reports: null, reportsError: ''});
+    try {
+      const params = new URLSearchParams({program: `${lane.lane.family}/${lane.lane.program}`, lane: lane.lane.lane, limit: '200'});
+      const response = await fetch(`/api/recent-reports?${params}`, {cache: 'no-store', signal: AbortSignal.timeout(20000)});
+      if (!response.ok) throw new Error(`Request failed (${response.status})`);
+      const body = await response.json();
+      if (view.spawn.reportsFor !== key) return;
+      view.spawn.reports = (body.items || []).filter(item => typeof item.path === 'string' && item.path.includes('/'))   // a sandbox needs a finding folder
+        .map(item => ({path: item.path, label: item.title ? `${item.title} (${item.path.split('/')[0]})` : item.path}));
+    } catch (error) { if (view.spawn.reportsFor === key) { view.spawn.reports = []; view.spawn.reportsError = `The reports of this lane could not be listed (${error.message}).`; } }
+    if (alive && view.spawn.open) paint();
+  }
+  const canSandbox = () => view.config?.enabled === true;
+  const canHoster = () => view.status?.agent_spawn === true;
+  const spawnSandboxed = () => canSandbox() && (!canHoster() || window.BoardReportAgent?.wantsSandbox?.() !== false);
+  function spawnPanel() {
+    if (!base || (!canSandbox() && !canHoster() && !(view.status?.agent_connect && view.status.agent_spawn === false))) return null;
+    const allowed = canSandbox() || canHoster();
+    return h('section', {className: 'panel panel-pad ag-panel'},
+      h('div', {className: 'blockhead'},
+        h('div', {}, h('h2', {text: 'New agent'}), h('p', {className: 'hint', text: 'In a report\'s sandbox, or straight on Hoster in a lane.'})),
+        allowed ? h('div', {className: 'ag-tools'}, h('button', {type: 'button', className: `button sm ${view.spawn.open ? 'subtle' : 'primary'}`, dataset: {agSpawnOpen: ''}, 'aria-expanded': String(view.spawn.open),
+          onclick: () => { view.spawn.open = !view.spawn.open; view.spawn.error = ''; paint(); if (view.spawn.open) document.querySelector('[data-ag-spawn-form] input, [data-ag-spawn-form] select')?.focus({preventScroll: true}); }},
+          icon(view.spawn.open ? 'times' : 'plus'), view.spawn.open ? ' Close' : ' Spawn agent')) : null),
+      view.status?.agent_connect && view.status.agent_spawn === false
+        ? h('p', {className: 'hint', dataset: {agSpawnOff: ''}, text: 'Spawning agents on Hoster is only allowed from localhost or Tailscale addresses.'}) : null,
+      allowed && view.spawn.open ? spawnForm() : null);
+  }
   function spawnForm() {
-    const lanes = spawnLanes();
+    const lanes = spawnLanes(), sandboxed = spawnSandboxed();
     if (!view.spawn.laneKey || !lanes.some(l => l.key === view.spawn.laneKey)) view.spawn.laneKey = lanes[0]?.key || '';
+    const lane = lanes.find(l => l.key === view.spawn.laneKey);
+    if (sandboxed && lane && view.spawn.reportsFor !== lane.key) loadLaneReports(lane);
+    const reports = view.spawn.reports || [];
+    if (!reports.some(r => r.path === view.spawn.path)) view.spawn.path = reports[0]?.path || '';
+    const slider = canSandbox() && canHoster() ? h('label', {className: 'ra-switch', dataset: {agSandbox: sandboxed ? 'on' : 'off'}},
+      h('input', {type: 'checkbox', role: 'switch', name: 'ag-sandbox', className: 'set-switch', checked: sandboxed, dataset: {agKeep: 'spawn-sandbox'},
+        onchange: event => { window.BoardReportAgent?.setWantsSandbox?.(event.target.checked); view.spawn.error = ''; paint(); }}),
+      h('span', {className: 'ra-switch-text'}, h('span', {className: 'ra-switch-name', text: 'Sandbox'}),
+        h('span', {className: 'hint', text: sandboxed ? 'Isolated, with browsers and tools. It has the report you pick.' : 'Straight on Hoster, in the lane\'s folder.'}))) : null;
     const laneSelect = h('select', {name: 'ag-spawn-lane', dataset: {agKeep: 'spawn-lane'}, disabled: !lanes.length,
-      onchange: event => { view.spawn.laneKey = event.target.value; view.spawn.error = ''; refresh(); }},
+      onchange: event => { view.spawn.laneKey = event.target.value; view.spawn.error = ''; paint(); }},
       lanes.map(l => h('option', {value: l.key, selected: l.key === view.spawn.laneKey}, l.label)));
+    const reportSelect = h('select', {name: 'ag-spawn-report', dataset: {agKeep: 'spawn-report'}, disabled: !reports.length,
+      onchange: event => { view.spawn.path = event.target.value; view.spawn.error = ''; refresh(); }},
+      reports.length ? reports.map(r => h('option', {value: r.path, selected: r.path === view.spawn.path}, r.label))
+        : h('option', {value: ''}, view.spawn.reports ? 'No reports in finding folders here' : 'Loading...'));
     const kindSelect = h('select', {name: 'ag-spawn-kind', dataset: {agKeep: 'spawn-kind'},
       onchange: event => { view.spawn.kind = event.target.value; view.spawn.error = ''; refresh(); }},
       SPAWN_KINDS.map(id => h('option', {value: id, selected: id === (view.spawn.kind || 'claude')}, KIND[id] || id)));
-    const nameInput = h('input', {type: 'text', name: 'ag-spawn-name', value: view.spawn.name, maxlength: '32', placeholder: 'Name (optional, auto)',
+    const nameInput = h('input', {type: 'text', name: 'ag-spawn-name', value: view.spawn.name, maxlength: '32', placeholder: 'Optional',
       spellcheck: 'false', autocomplete: 'off', dataset: {agKeep: 'spawn-name'}, 'aria-label': 'Agent name',
       oninput: event => { view.spawn.name = event.target.value; refresh(); }});
-    const promptArea = h('textarea', {name: 'ag-spawn-prompt', rows: 2, placeholder: 'First prompt (optional)', dataset: {agKeep: 'spawn-prompt'},
-      'aria-label': 'First prompt', oninput: event => { view.spawn.prompt = event.target.value; refresh(); }});
+    const promptArea = h('textarea', {name: 'ag-spawn-prompt', rows: 2, placeholder: 'Empty: it starts and waits for you', dataset: {agKeep: 'spawn-prompt'},
+      'aria-label': 'First prompt (optional)', oninput: event => { view.spawn.prompt = event.target.value; refresh(); }});
     promptArea.value = view.spawn.prompt;
     const hint = h('p', {className: 'hint', dataset: {agSpawnHint: ''}, role: 'status'});
     const spawnBtn = h('button', {type: 'button', className: 'button sm primary', dataset: {agSpawn: ''}, onclick: () => doSpawn()}, icon('play'), ' Spawn');
     const cancel = h('button', {type: 'button', className: 'button sm ghost', onclick: () => { view.spawn.open = false; view.spawn.error = ''; paint(); document.querySelector('[data-ag-spawn-open]')?.focus({preventScroll: true}); }}, 'Cancel');
-    const form = h('div', {className: 'ag-spawn', role: 'form', 'aria-label': 'Spawn a Herdr agent', dataset: {agSpawnForm: ''}},
-      h('div', {className: 'ag-spawn-head'},
-        h('strong', {className: 'ag-spawn-title', text: 'Spawn a Herdr agent'}),
-        h('span', {className: 'badge', text: 'No sandbox'})),
-      h('label', {className: 'ag-field'}, h('span', {className: 'ag-field-label', text: 'Lane'}), laneSelect),
-      h('label', {className: 'ag-field ag-field-small'}, h('span', {className: 'ag-field-label', text: 'Agent'}), kindSelect),
-      h('label', {className: 'ag-field ag-field-small'}, h('span', {className: 'ag-field-label', text: 'Name (optional)'}), nameInput),
-      h('label', {className: 'ag-field ag-field-wide'}, h('span', {className: 'ag-field-label', text: 'First prompt (optional)'}), promptArea),
+    const field = (label, control, size = '') => h('label', {className: `ag-field${size}`}, h('span', {className: 'ag-field-label', text: label}), control);
+    const form = h('div', {className: 'ag-spawn', role: 'form', 'aria-label': 'Spawn an agent', dataset: {agSpawnForm: ''}},
+      slider, field('Lane', laneSelect),
+      sandboxed ? field('Report', reportSelect) : [field('Agent', kindSelect, ' ag-field-small'), field('Name', nameInput, ' ag-field-small')],
+      field('First prompt (optional)', promptArea, ' ag-field-wide'),
       hint,
       h('div', {className: 'ag-spawn-actions'},
-        h('span', {className: 'hint', text: 'Runs in that lane on Hoster, no sandbox. Open a report in the lane to connect.'}), cancel, spawnBtn));
+        h('span', {className: 'hint', text: sandboxed ? 'Uses the default agent from Settings and opens the report.' : 'Open a report in the lane to connect.'}), cancel, spawnBtn));
     function problem() {
-      const name = view.spawn.name.trim();
+      const name = sandboxed ? '' : view.spawn.name.trim();
+      if (sandboxed && view.spawn.reportsError) return {bad: true, text: view.spawn.reportsError};
       if (name && !SPAWN_NAME_RE.test(name)) return {bad: true, text: 'A name is 1-32 lowercase letters, digits, dashes or underscores, starting with a letter.'};
       const prompt = view.spawn.prompt.replace(/\r\n?/g, '\n');
       if (prompt.trim()) {
@@ -303,13 +347,13 @@
       const p = problem();
       hint.textContent = view.spawn.error || p.text;
       hint.dataset.tone = view.spawn.error || p.bad ? 'warn' : '';
-      spawnBtn.disabled = view.spawn.busy || p.bad || !lanes.length;
+      spawnBtn.disabled = view.spawn.busy || p.bad || !lanes.length || (sandboxed && !view.spawn.path);
       spawnBtn.lastChild.textContent = view.spawn.busy ? ' Spawning' : ' Spawn';
     }
     async function doSpawn() {
       if (view.spawn.busy || problem().bad) return;
-      const lane = lanes.find(l => l.key === view.spawn.laneKey);
       if (!lane) { view.spawn.error = 'Pick a lane.'; refresh(); return; }
+      if (sandboxed) return startSandboxed(lane);
       view.spawn.busy = true; view.spawn.error = ''; refresh();
       const body = {lane: lane.lane, kind: SPAWN_KINDS.includes(view.spawn.kind) ? view.spawn.kind : 'claude'};
       const name = view.spawn.name.trim();
@@ -328,23 +372,28 @@
         refresh();
       }
     }
+    async function startSandboxed(lane) {
+      const prompt = view.spawn.prompt.replace(/\r\n?/g, '\n'), sel = {...lane.lane, path: view.spawn.path};
+      view.spawn.busy = true; view.spawn.error = ''; refresh();
+      try {
+        await api('api/agent/start', {selector: sel, task: prompt.trim() ? {kind: 'ask', text: prompt} : {kind: 'ready'}});
+        Object.assign(view.spawn, {open: false, busy: false, prompt: ''});
+        openReport(sel);
+      } catch (error) {
+        view.spawn.busy = false;
+        if (error.code === 'agent_running') { openReport(sel); return; }
+        view.spawn.error = error.message || 'The agent could not be started.';
+        refresh();
+      }
+    }
     refresh();
     return form;
   }
   function herdrPanel() {
-    const allowed = view.status?.agent_spawn === true;
-    const tools = h('div', {className: 'ag-tools'},
-      allowed ? h('button', {type: 'button', className: 'button sm subtle', dataset: {agSpawnOpen: ''}, 'aria-expanded': String(view.spawn.open),
-        onclick: () => { view.spawn.open = !view.spawn.open; view.spawn.error = ''; paint(); if (view.spawn.open) document.querySelector('[data-ag-spawn-form] select')?.focus({preventScroll: true}); }},
-        icon(view.spawn.open ? 'times' : 'plus'), view.spawn.open ? ' Close' : ' Spawn agent') : null);
     const head = h('div', {className: 'blockhead'},
       h('div', {}, h('h2', {text: 'Agents on Hoster'}),
-        h('p', {className: 'hint', text: 'Real Herdr sessions, outside any sandbox. Names are kept in the Board; the agents themselves are never stopped from here. Connect to one from a report\'s Agent button.'})),
-      tools);
+        h('p', {className: 'hint', text: 'Real Herdr sessions, outside any sandbox. Names are kept in the Board; the agents themselves are never stopped from here. Connect to one from a report\'s Agent button.'})));
     const parts = [head];
-    if (view.status?.agent_connect && view.status.agent_spawn === false)
-      parts.push(h('p', {className: 'hint', dataset: {agSpawnOff: ''}, text: 'Spawning agents is only allowed from localhost or Tailscale addresses.'}));
-    if (allowed && view.spawn.open) parts.push(spawnForm());
     let body;
     if (!view.status?.agent_connect) body = h('p', {className: 'hint', dataset: {agHerdrOff: ''}, text: 'Connecting to running agents is off on this Board (terminal service flag --agent-connect).'});
     else if (view.herdrError) body = h('p', {className: 'hint ra-error', text: view.herdrError});
