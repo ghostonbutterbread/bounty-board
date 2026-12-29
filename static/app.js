@@ -2327,7 +2327,7 @@
   function render() {
     let place=placeToKeep();
     const oldPath=app.querySelector('#saved-shared-path'), focus=oldPath && document.activeElement===oldPath ? {key:oldPath.dataset.recoveryKey,start:oldPath.selectionStart,end:oldPath.selectionEnd,direction:oldPath.selectionDirection} : null;
-    const active=document.activeElement, focusKey=active && app.contains(active) ? ['data-sort','data-sort-menu','data-rationale-toggle','data-need','data-grid-cell','data-breakdown','data-dash-work','data-class-group','data-section','data-fbar'].map(attr=>active.hasAttribute(attr)?[attr,active.getAttribute(attr),!!active.closest('.tabs')]:null).find(Boolean) : null;
+    const active=document.activeElement, focusKey=active && app.contains(active) ? ['data-sort','data-sort-menu','data-row-menu','data-rationale-toggle','data-need','data-grid-cell','data-breakdown','data-dash-work','data-class-group','data-section','data-fbar'].map(attr=>active.hasAttribute(attr)?[attr,active.getAttribute(attr),!!active.closest('.tabs')]:null).find(Boolean) : null;
     ++renderGeneration;
     if(editor){editor.toTextArea();editor=null;}
     hideTip();

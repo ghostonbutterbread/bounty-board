@@ -148,7 +148,10 @@ test('multi-select filters, chips, persisted sort and row actions', {timeout: 60
   assert.equal(await page.locator('tr[data-finding-id]').first().getAttribute('data-finding-id'), 'AC-104');
   // Row action menu is keyboard operable and opens the owned report.
   const kebab = page.getByRole('button', {name: 'Actions for Stored XSS in project description renders for invited members'});
-  await kebab.focus(); await page.keyboard.press('Enter');
+  await kebab.focus();
+  await page.evaluate(() => document.querySelector('[data-sort="severity"]').click()); // a repaint, as when data arrives
+  assert.equal(await kebab.evaluate(el => el === document.activeElement), true, 'a repaint keeps the focus on the row button');
+  await page.keyboard.press('Enter');
   const menu = page.getByRole('menu', {name: 'Actions for Stored XSS in project description renders for invited members'});
   await menu.waitFor();
   assert.equal(await menu.getByRole('menuitem').first().evaluate(el => el === document.activeElement), true);
