@@ -193,7 +193,7 @@
 
   async function fetchRecent(params, signal) {
     const before = loadedStamps();
-    const response = await fetch(`/api/recent-reports?${params}`, {cache: 'no-store', signal});
+    const response = await window.BoardAPI.read(`/api/recent-reports?${params}`, {cache: 'no-store', signal});
     if (!response.ok) { const error = new Error('recent reports failed'); error.status = response.status; throw error; }
     const body = await response.json();
     body.receivedAt = Date.now();

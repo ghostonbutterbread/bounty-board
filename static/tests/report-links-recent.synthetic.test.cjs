@@ -94,6 +94,28 @@ test('Reports section lists the lane reports as links; modified clicks open new 
   await waitReport(page, 'ac-2-invoice-idor.md');
 }));
 
+test('a connection that breaks for a moment is asked again: the page loads; one that stays broken says so', {timeout: 90000}, async () => withFixture(async ({page, context, url}) => {
+  let broken = 1; const asked = {};
+  for (const name of ['data', 'recent-reports', 'lane']) await context.route(new RegExp(`/api/${name}(\\?|$)`), route => {
+    asked[name] = (asked[name] || 0) + 1;
+    return asked[name] <= broken ? route.abort('connectionaborted') : route.continue();
+  });
+  const errors = page.locator('text=Could not load workspace data');
+  await page.goto(`${url}#/programs/${ACME}/web/reports/notes.md`);
+  await page.waitForFunction(() => document.querySelector('#report-select')?.value === 'notes.md', null, {timeout: 20000});
+  assert.equal(await errors.count(), 0);
+  assert.ok(asked.data >= 2, JSON.stringify(asked));
+  await page.goto(`${url}#/dashboard`);
+  await page.locator('[data-recent-row]').first().waitFor({timeout: 20000});
+  assert.ok(asked['recent-reports'] >= 2, JSON.stringify(asked));
+  // Still broken after the third attempt: the page says so instead of trying for ever.
+  broken = Infinity;
+  const other = await context.newPage(), before = asked.data;
+  await other.goto(`${url}#/dashboard`);
+  await other.getByText('Could not load workspace data').first().waitFor({timeout: 20000});
+  assert.equal(asked.data - before, 3);
+}));
+
 test('cold deep link opens its report through the lazily loaded lane, before and after the complete phase', {timeout: 90000}, async () => withFixture(async ({page, url}) => {
   const target = reportRoute('web_bounty/acme-cloud', 'web', 'confirmed/stored xss.md');
   const started = Date.now();

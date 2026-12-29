@@ -1,8 +1,23 @@
 /* The only transport integration seam. Writes require an explicit capability.
  * See API_NEEDS.md; the endpoint and contract are proposals, not assumptions. */
 window.BoardAPI = (() => {
+  // A read whose connection broke is asked again: a network change (Wi-Fi, VPN, Tailscale) drops every request
+  // under way, and one blip left "Could not load workspace data" until Refresh. Answers of any status count as
+  // answers. Nothing else is repeated: a write may have been carried out before its connection broke.
+  const AGAIN = [300, 1500]; // ms before the second and the third attempt
+  async function read(url, options = {}, started) {
+    if ((options.method || 'GET') !== 'GET') return fetch(url, options);
+    for (let attempt = 0; ; attempt++) {
+      try { return await (attempt === 0 && started || fetch(url, options)); }
+      catch (error) {
+        if (attempt >= AGAIN.length || error?.name === 'AbortError' || error?.name === 'TimeoutError' || options.signal?.aborted) throw error;
+        await new Promise(resolve => setTimeout(resolve, AGAIN[attempt]));
+        if (options.signal?.aborted) throw error;
+      }
+    }
+  }
   async function request(url, options, started) {
-    const response = await (started || fetch(url, options));
+    const response = await read(url, options, started);
     if (!response.ok) {
       const error = new Error(`Request failed (${response.status})`); error.status = response.status;
       try {error.code=(await response.json())?.error;} catch {}
@@ -91,5 +106,5 @@ window.BoardAPI = (() => {
     window.BoardFirstData = undefined;
     return started;
   }
-  return { load: async (phase, rootInstance) => normalize(await request(phase && phase!=='summary' ? `/api/data?${new URLSearchParams({phase,...(rootInstance ? {root_instance:rootInstance} : {})})}` : '/api/data', {cache:'no-store',headers:{'X-Bounty-Board-Details':'defer',...(phase==='summary' ? {'X-Bounty-Board-Phase':'summary'} : {})}}, firstData(phase))), lane, laneReports, lanePart, rootInstance, report, observation, collaboration, collaborationRead, capability, write };
+  return { read, load: async (phase, rootInstance) => normalize(await request(phase && phase!=='summary' ? `/api/data?${new URLSearchParams({phase,...(rootInstance ? {root_instance:rootInstance} : {})})}` : '/api/data', {cache:'no-store',headers:{'X-Bounty-Board-Details':'defer',...(phase==='summary' ? {'X-Bounty-Board-Phase':'summary'} : {})}}, firstData(phase))), lane, laneReports, lanePart, rootInstance, report, observation, collaboration, collaborationRead, capability, write };
 })();
