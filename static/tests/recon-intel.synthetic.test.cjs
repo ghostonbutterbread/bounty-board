@@ -131,6 +131,23 @@ test('recon intel view: sidebar link, overview sorting, program sections, hunt n
     assert.match(await page.locator('[data-ri-signals]').innerText(), /endpoints/);
     await shot('recon-program-light.png');
 
+    // Refresh with new hosts above: the row being read stays where it is.
+    const refreshed = async route => {
+      const response = await route.fetch(), body = await response.json(), first = body.hosts.rows.find(r => r.host === 'static.example.test');
+      for (let i = 0; i < 6; i++) body.hosts.rows.unshift({...first, host: `new${i}.example.test`, js_files: 900 + i});
+      await route.fulfill({response, json: body});
+    };
+    await page.setViewportSize({width: 1360, height: 420});
+    const top = () => page.locator('[data-ri-recent]').evaluate(el => Math.round(el.getBoundingClientRect().top));
+    await page.locator('[data-ri-recent]').evaluate(el => window.scrollTo(0, el.getBoundingClientRect().top + scrollY - 160));
+    const was = await top();
+    await page.route('**/api/recon/program?*refresh=1*', refreshed);
+    await page.locator('[data-ri-refresh]').evaluate(el => el.click());
+    await page.locator('tr[data-ri-host="new5.example.test"]').waitFor({timeout: 20000});
+    assert.ok(Math.abs(await top() - was) <= 2, `moved from ${was} to ${await top()}`);
+    await page.unroute('**/api/recon/program?*refresh=1*', refreshed);
+    await page.setViewportSize({width: 1360, height: 1000});
+
     // Deep link with filters survives a reload.
     await page.goto(origin + '/#/recon?p=web_bounty%2Facme-demo&lane=web&hq=static&hint=lfi');
     await page.reload();
