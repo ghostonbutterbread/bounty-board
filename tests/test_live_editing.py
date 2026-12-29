@@ -416,6 +416,29 @@ class LiveEngineTests(unittest.TestCase):
         self.assertNotEqual(retry['status'], 'conflict')
         self.assertEqual(self.report.read_text(), typed.replace('closing', 'CLOSING'))
 
+    def test_a_tab_never_clashes_with_its_own_save_when_the_answer_was_lost(self):
+        head = self.live.open(REL)['revision']
+        texts = [BASE.replace('middle', f'middle{more}') for more in (' o', ' on', ' one ', ' one')]
+        for text in texts[:3]:   # three answers lost in a row, each time more typing on the same line
+            self.assertEqual(self.live.save(REL, head, text, client='a')['status'], 'saved')
+        # Meanwhile an agent changed another line; the retry merges with it.
+        self.report.write_text(texts[2].replace('intro', 'agent intro'))
+        self.assertEqual(self.live.save(REL, head, texts[3], client='a')['status'], 'merged')
+        self.assertEqual(self.report.read_text(), texts[3].replace('intro', 'agent intro'))
+        # Another tab from the old base did not type on top of that text: still a real overlap.
+        self.assertEqual(self.live.save(REL, head, BASE.replace('middle', 'middle two'), client='b')['status'], 'conflict')
+        # Text recovered on reload names the closed tab it comes from.
+        recovered = self.live.save(REL, head, BASE.replace('middle', 'middle one more'), client='c', after='a')
+        self.assertEqual(recovered['status'], 'merged')
+        self.assertIn('middle one more', self.report.read_text())
+
+    def test_somebody_elses_change_to_the_same_line_is_still_a_conflict_after_a_lost_answer(self):
+        head = self.live.open(REL)['revision']
+        self.live.save(REL, head, BASE.replace('middle', 'middle mine'), client='a')
+        self.report.write_text(BASE.replace('middle', 'middle agent'))
+        self.assertEqual(self.live.save(REL, head, BASE.replace('middle', 'middle mine too'), client='a')['status'], 'conflict')
+        self.assertEqual(self.report.read_text(), BASE.replace('middle', 'middle agent'), 'nothing overwritten')
+
     def test_subscriber_is_told_about_a_change_seen_while_subscribing(self):
         self.live.open(REL)
         self.report.write_text(BASE.replace('intro', 'agent intro'))  # between the editor's fetch and its stream

@@ -142,7 +142,10 @@ test('overlapping edit shows markers; Keep mine saves the file',{timeout:60000},
   outsideWrite(env.report,ORIGINAL.replace('Middle line.','Middle line from agent.'));
   hold.release();
   await waitPill(a,'Conflict');
-  await a.getByText('Your edit overlaps a change saved elsewhere.').waitFor();
+  await a.getByText('One place in this report changed twice: here, and in the file.').waitFor();
+  // Both texts are in the popup, with what differs marked.
+  assert.deepEqual(await a.locator('.live-side-text').allTextContents(),['Middle line. Mine.\n=======','Middle line from agent.']);
+  assert.deepEqual(await a.locator('.live-side-text mark').allTextContents(),['. Mine.\n=======',' from agent.']);
   const marked=await value(a);
   assert.match(marked,/^<{15} your edit \(Bounty Board\)$/m);
   assert.match(marked,/^>{15} saved version \(Bounty Board\)$/m);
@@ -152,10 +155,36 @@ test('overlapping edit shows markers; Keep mine saves the file',{timeout:60000},
   assert.equal(await pill(a),'Conflict','autosave paused while markers remain');
   if(SHOTS)await a.screenshot({path:path.join(SHOTS,'live-editor-conflict.png'),fullPage:true});
   await a.getByRole('button',{name:'Keep mine'}).first().click();
+  await a.locator('#toasts .toast').filter({hasText:'Kept your text. Saving.'}).waitFor();
   await waitFile(env,text=>text.includes('Middle line. Mine.\n=======\n') && !text.includes('Middle line from agent.') && !text.includes('<<<<<<<'),'mine saved');
   await waitPill(a,'Saved');
   assert.equal(await value(a),fs.readFileSync(env.report,'utf8'));
   assert.equal(await localStorageBackups(a),0);
+});
+
+test('a save whose answer is lost never becomes a conflict with yourself, also after a reload',{timeout:90000},async t=>{
+  const env=await setup(t);
+  const context=await env.context(), a=await context.newPage();
+  await open(a,env.base);
+  let lose=1;
+  await context.route('**/api/live/save*',async route=>{if(lose-->0){await route.fetch();await route.abort();}else await route.continue();});
+  await typeAtLineEnd(a,'Middle line.',' One ');
+  await waitPill(a,'Offline');
+  await a.keyboard.press('Backspace');
+  await waitPill(a,'Saved');
+  assert.equal(await a.locator('.live-conflict').count(),0);
+  await waitFile(env,text=>text.includes('Middle line. One\n'),'the newer text is in the file');
+  // The tab goes away before it hears about its save; the next one brings the newer text.
+  lose=99;
+  await typeAtLineEnd(a,'Middle line. One',' Two');
+  await waitFile(env,text=>text.includes('Middle line. One Two\n'),'saved without an answer');
+  await a.keyboard.insertText(' Three');
+  a.on('dialog',d=>d.accept());
+  await a.waitForTimeout(200);
+  await a.goto('about:blank');lose=0;
+  await open(a,env.base);
+  await waitFile(env,text=>text.includes('Middle line. One Two Three\n'),'the text typed last is back');
+  assert.equal(await a.locator('.live-conflict').count(),0);
 });
 
 test('typing during an in-flight save is not lost',{timeout:60000},async t=>{
@@ -194,11 +223,16 @@ test('offline edits survive a closed tab and merge on reopen',{timeout:90000},as
   await b.goto(env.base);
   await b.getByRole('button',{name:'Open workspace'}).click();
   await b.getByRole('link',{name:'Reports',exact:true}).click();
-  await b.getByText(/Recovered unsaved text from this browser/).waitFor({timeout:20000});
+  await b.getByText('Text you typed on an earlier visit had not been saved. It is back in the report now.').waitFor({timeout:20000});
   const both=v=>v.includes('Closing line. Typed offline.') && v.includes('Intro line. Agent while offline.');
   await waitFile(env,both,'backup merged into file');
   await waitValue(b,both,'editor shows merged text');
   await waitFor(async()=>(await localStorageBackups(b))===0,'backup cleared');
+  // Its button does something: only the recovered text goes, the agent's line stays.
+  await b.getByRole('button',{name:'Take it out again'}).click();
+  await waitFile(env,v=>!v.includes('Typed offline.') && v.includes('Agent while offline.'),'recovered text taken out');
+  await waitValue(b,v=>!v.includes('Typed offline.'),'editor follows');
+  assert.equal(await b.getByRole('button',{name:'Keep it'}).count(),0);
 });
 
 test('generated navigation report is read-only',{timeout:60000},async t=>{
@@ -271,6 +305,10 @@ test('resolving a conflict while reading the Preview shows the resolved text',{t
   hold.release();
   await waitPill(a,'Conflict');
   await shown.filter({hasText:'(Bounty Board)'}).waitFor({timeout:5000});
+  // Show leaves the Preview: the marks are in the text under it.
+  await a.getByRole('button',{name:'Show in the report'}).click();
+  await a.locator('[data-live-mode="edit"][aria-pressed="true"]').waitFor();
+  await a.locator('[data-live-mode="preview"]').click();
   await a.getByRole('button',{name:'Keep saved'}).first().click();
   await waitFile(env,text=>text.includes('Middle line from agent.') && !text.includes('<<<<<<<') && !text.includes('Mine.'),'saved side kept');
   await waitPill(a,'Saved');

@@ -34,6 +34,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 MAX_BYTES = 5_000_000
@@ -52,6 +53,7 @@ PRUNE_SECONDS = 3600
 # Documents with no live editor are forgotten after this long.
 EVICT_SECONDS = 600
 SUBSCRIBER_QUEUE = 64
+LAST_SAVES = 512
 _CONFLICT_STAMP = re.compile(r'\.sync-conflict-(\d{8})-(\d{6})-([A-Z0-9]{7})')
 _DRAFT_KINDS = "('conflict_draft','sync_conflict')"
 _WRITE_KINDS = "('board','merged','restore')"
@@ -452,6 +454,8 @@ class LiveReports:
         self.idle_seconds = idle_seconds
         self.docs = {}
         self.docs_lock = threading.Lock()
+        # (report, tab) -> (base, sent) of that tab's last save, see save().
+        self.last_saves = OrderedDict()
         self.stopped = threading.Event()
         self.watcher = threading.Thread(target=self._watch, name='live-report-watcher', daemon=True)
         self.watcher.start()
@@ -657,11 +661,18 @@ class LiveReports:
         # once more; if it still holds what we wrote, nothing is announced.
         doc.identity = None
 
-    def save(self, relative, base, content, *, author='Board editor', client=None, kind='board'):
-        """Merge ``content`` (based on revision ``base``) into the report."""
+    def save(self, relative, base, content, *, author='Board editor', client=None, kind='board', after=None):
+        """Merge ``content`` (based on revision ``base``) into the report.
+
+        ``after`` names the closed tab whose unsaved text this is (recovered on reload).
+
+        A tab moves on from its base as soon as it hears that a save worked. So a second save from the same
+        base means the answer to the first was lost (a phone changing networks, a laptop going to sleep). Its
+        text was typed on top of what it sent the first time, and that is the base to merge from: with the old
+        base the tab's own earlier text looked like somebody else's change to the same line."""
         if not isinstance(content, str) or len(content.encode('utf-8')) > MAX_BYTES:
             raise ValueError('invalid content')
-        content = _normalize(content)
+        content, asked = _normalize(content), base
         if has_markers(content):
             raise UnresolvedConflict()
         doc = self._doc(relative)
@@ -674,6 +685,9 @@ class LiveReports:
                 raise NotEditable(doc.reason or 'not_editable')
             before = doc.head
             sent = self.history.put(content, relative, client or '')
+            earlier = self.last_saves.get((relative, client)) or self.last_saves.get((relative, after))
+            if kind == 'board' and base != doc.head and earlier and earlier[0] == base:
+                base = earlier[1]
             if base == doc.head:
                 target, conflicted = content, False
             else:
@@ -689,10 +703,15 @@ class LiveReports:
             if conflicted:
                 self.history.record(relative, sent, 'conflict_draft', author, client, text=content)
                 return {'status': 'conflict', 'revision': doc.head, 'content': target, 'sent_revision': sent}
+            if client:
+                self.last_saves[relative, client] = (asked, sent)
+                self.last_saves.move_to_end((relative, client))
+                while len(self.last_saves) > LAST_SAVES:
+                    self.last_saves.popitem(last=False)
             # It has moved on from its older private bases. Keep the base this
             # save started from: if the response is lost, the client retries
             # from it (with newer text). The next successful save releases it.
-            self.history.release_client(relative, client, (doc.head, sent, base))
+            self.history.release_client(relative, client, (doc.head, sent, asked))
             return {'status': 'saved' if doc.text == content else 'merged', 'revision': doc.head,
                     'content': doc.text, 'sent_revision': sent}
 

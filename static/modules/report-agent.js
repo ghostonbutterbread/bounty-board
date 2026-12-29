@@ -315,7 +315,8 @@
     if (!toggle) { removeButton(); return null; }
     let button = document.querySelector('[data-agent-toggle]');
     if (button && button.isConnected) return button;
-    const after = toggle.nextElementSibling?.matches('[data-term-reason]') ? toggle.nextElementSibling : toggle;
+    let after = toggle.nextElementSibling?.matches('[data-term-reason]') ? toggle.nextElementSibling : toggle;
+    if (after.nextElementSibling?.matches('[data-poc-download]')) after = after.nextElementSibling;   // Terminal, Download PoC, Agent
     button = h('button', {type: 'button', className: 'button subtle ra-toggle', dataset: {agentToggle: ''}, 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: onButton},
       icon('magic'), h('span', {className: 'ra-toggle-label', text: 'Agent'}),
       h('span', {className: 'ra-state', dataset: {agentState: ''}, hidden: true}, h('span', {className: 'ra-dot', 'aria-hidden': 'true'}), h('span', {className: 'ra-state-text'})),

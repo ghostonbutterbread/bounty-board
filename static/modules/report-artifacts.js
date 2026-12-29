@@ -73,7 +73,7 @@
     const key = JSON.stringify(selector);
     let panel = panels.get(key);
     if (!panel) {
-      panel = {key, selector, node: el('section', {class: 'artifacts', 'aria-label': 'Report artifacts', 'data-artifacts-key': key}), open: new Set(), fresh: new Map()};
+      panel = {key, selector, node: el('section', {class: 'artifacts', 'aria-label': 'Report artifacts', 'data-artifacts-key': key}), open: new Set(), fresh: new Map(), rows: new Map(), groups: new Map()};
       setupUploads(panel);
       setupDeletes(panel);
       panels.set(key, panel);
@@ -88,17 +88,23 @@
       load(panel);
     } else { panels.delete(key); panels.set(key, panel); }
     if (host.firstChild !== panel.node) host.replaceChildren(panel.node);
+    paintPoc(panel);
     schedule();
   }
 
   // A listing's identity: which files, and their size and modified time.
-  const signature = body => JSON.stringify([body.folder || '', (body.notes || []).slice().sort(), body.links || [],
+  const signature = body => JSON.stringify([body.folder || '', body.poc || [], (body.notes || []).slice().sort(), body.links || [],
     body.artifacts.map(a => [a.relative, a.size, a.modified, !!a.sensitive]).sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))]);
 
   async function load(panel, {quiet = false} = {}) {
     const generation = (panel.generation || 0) + 1;
     panel.generation = generation;
-    if (!quiet) { panel.status = 'loading'; panel.deleteNotes.replaceChildren(); draw(panel); }
+    // A list that is on screen stays there while it is read again.
+    const shown = panel.status === 'ready';
+    if (!quiet) {
+      panel.deleteNotes.replaceChildren();
+      if (shown) { panel.reloading = true; reloadButton(panel); } else { panel.status = 'loading'; draw(panel); }
+    }
     try {
       const response = await fetch(`/api/report-artifacts?${query(panel.selector)}`, {headers: {Accept: 'application/json'}, cache: 'no-store'});
       const body = await response.json().catch(() => null);
@@ -107,12 +113,16 @@
       // The final report was written while this page shows the packet's starter (app.js offers it).
       if (panel.node.isConnected) window.dispatchEvent(new CustomEvent('board:finished-report', {detail: {...panel.selector, finished: body.finished_report || ''}}));
       const next = signature(body);
-      if (quiet && panel.status === 'ready' && next === panel.signature) return;  // nothing changed
+      panel.reloading = false;
+      if (panel.status === 'ready' && next === panel.signature) {  // nothing changed
+        if (!quiet) { reloaded(panel, 'Up to date'); reloadButton(panel); }
+        return;
+      }
+      if (shown && !quiet) reloaded(panel, 'Updated');
       if (panel.status === 'ready' && panel.data) {
         const before = new Set(panel.data.artifacts.map(a => a.relative));
         const now = Date.now();
         for (const a of body.artifacts) if (!before.has(a.relative)) panel.fresh.set(a.relative, now);
-        // Redrawing also reloads open previews, so a changed file shows its new content.
       }
       panel.data = body;
       // Once any list shows uploads are on, keep guarding page-level file
@@ -122,7 +132,11 @@
       panel.status = 'ready';
     } catch {
       if (panel.generation !== generation) return;
-      if (quiet && panel.status === 'ready') return;  // keep the last good list through a blip
+      panel.reloading = false;
+      if (panel.status === 'ready') {  // keep the last good list
+        if (!quiet) { reloaded(panel, 'Reload failed'); reloadButton(panel); }
+        return;
+      }
       panel.status = 'error';
     }
     draw(panel);
@@ -148,20 +162,45 @@
   // The Board's in-place Refresh on an open report (app.js).
   window.addEventListener('board:refresh', refreshVisible);
 
-  function draw(panel) {
+  // Make ``parent`` hold exactly these children, touching only what differs: rows that stay are not
+  // taken out and put back, so their previews, videos and the focus stay as they are.
+  function settle(parent, children) {
+    const wanted = children.filter(Boolean), keep = new Set(wanted);
+    for (const child of [...parent.childNodes]) if (!keep.has(child)) child.remove();
+    wanted.forEach((child, i) => { if (parent.childNodes[i] !== child) parent.insertBefore(child, parent.childNodes[i] || null); });
+  }
+  // The page keeps its place when rows above the reader come, go or change height.
+  const draw = panel => { if (window.BoardPlace) window.BoardPlace.hold(() => paint(panel)); else paint(panel); paintPoc(panel); };
+
+  function reloadButton(panel) {
+    const busy = panel.status === 'loading' || !!panel.reloading;
+    panel.reloadButton ||= el('button', {type: 'button', class: 'button subtle', 'data-artifacts-refresh': true, 'aria-label': 'Reload artifact list',
+      onclick: () => { if (!panel.reloading) load(panel); }}, icon('fa-refresh'), el('span'));
+    panel.reloadButton.lastChild.textContent = panel.reloaded || ' Reload list';
+    panel.reloadButton.firstChild.classList.toggle('fa-spin', busy);
+    panel.reloadButton.setAttribute('aria-busy', String(busy));
+    return panel.reloadButton;
+  }
+  // Say on the button itself what the reload found: anything else would push the list around.
+  function reloaded(panel, text) {
+    clearTimeout(panel.reloadedTimer);
+    panel.reloaded = ` ${text}`;
+    panel.reloadedTimer = setTimeout(() => { panel.reloaded = ''; reloadButton(panel); }, 2500);
+  }
+
+  function paint(panel) {
     const {node, data, selector} = panel;
     const items = panel.status === 'ready' ? data.artifacts : [];
     const zippable = items.filter(a => !a.sensitive);
     const zipBytes = zippable.reduce((sum, a) => sum + (a.size || 0), 0);
     const tooBig = data && zipBytes > data.max_zip_bytes;
-    const head = el('div', {class: 'artifacts-head'},
-      el('h3', {id: 'artifacts-title'}, icon('fa-paperclip'), ` Artifacts${panel.status === 'ready' ? ` (${items.length})` : ''}`),
-      el('div', {class: 'artifacts-actions'},
-        el('button', {type: 'button', class: 'button subtle', 'data-artifacts-refresh': true, 'aria-label': 'Reload artifact list', onclick: () => load(panel)}, icon('fa-refresh'), ' Reload list'),
-        uploadButton(panel),
-        zippable.length && !tooBig
-          ? el('a', {class: 'button', href: `/api/report-artifacts.zip?${query(selector)}`, download: '', 'data-artifacts-zip': true}, icon('fa-download'), ' Download all')
-          : null));
+    // The heading row stays: the focus is on Reload list right after a click on it.
+    panel.head ||= el('div', {class: 'artifacts-head'}, el('h3', {id: 'artifacts-title'}, icon('fa-paperclip'), ''), el('div', {class: 'artifacts-actions'}));
+    panel.head.firstChild.lastChild.textContent = ` Artifacts${panel.status === 'ready' ? ` (${items.length})` : ''}`;
+    settle(panel.head.lastChild, [reloadButton(panel), uploadButton(panel), zippable.length && !tooBig
+      ? el('a', {class: 'button', href: `/api/report-artifacts.zip?${query(selector)}`, download: '', 'data-artifacts-zip': true}, icon('fa-download'), ' Download all')
+      : null]);
+    for (const relative of panel.rows.keys()) if (!items.some(a => a.relative === relative)) panel.rows.delete(relative);
     const body = [];
     if (panel.status === 'loading') body.push(el('div', {class: 'state', text: 'Loading artifacts…'}));
     else if (panel.status === 'error') body.push(el('div', {class: 'message warning', role: 'status', text: 'The artifact list failed to load for this report. Reload the list to retry.'}));
@@ -185,16 +224,57 @@
       for (const [category, label, glyph] of GROUPS) {
         const group = items.filter(a => (GROUPS.some(g => g[0] === a.category) ? a.category : 'other') === category);
         if (!group.length) continue;
-        body.push(el('div', {class: 'artifact-group', 'data-category': category},
-          el('h4', {text: `${label} (${group.length})`}),
-          el('ul', {class: 'artifact-list'}, ...group.map(item => row(panel, item, glyph)))));
+        let box = panel.groups.get(category);
+        if (!box) panel.groups.set(category, box = el('div', {class: 'artifact-group', 'data-category': category}, el('h4'), el('ul', {class: 'artifact-list'})));
+        box.firstChild.textContent = `${label} (${group.length})`;
+        settle(box.lastChild, group.map(item => keptRow(panel, item, glyph)));
+        body.push(box);
       }
     }
     node.setAttribute('aria-busy', panel.status === 'loading' ? 'true' : 'false');
     // The input and the upload rows are persistent nodes: re-rendering moves
     // them instead of recreating them, so progress survives Board renders.
     if (!body.includes(panel.uploadList)) body.push(panel.dropHint, panel.uploadList, panel.deleteNotes);
-    node.replaceChildren(head, panel.uploadInput, ...body);
+    settle(node, [panel.head, panel.uploadInput, ...body]);
+  }
+
+  // A row is made again only when its file or its state changed.
+  function keptRow(panel, item, glyph) {
+    const key = JSON.stringify([item, panel.data?.folder, panel.deleting.has(item.relative)]), old = panel.rows.get(item.relative);
+    if (old?.key === key) return old.node;
+    const node = row(panel, item, glyph);
+    // A changed file with its preview open: hold the height until the new content is in.
+    const was = old?.node.isConnected && panel.open.has(item.relative) ? old.node.querySelector('.artifact-preview')?.offsetHeight : 0;
+    if (was) {
+      const box = node.querySelector('.artifact-preview');
+      box.style.minHeight = `${was}px`;
+      setTimeout(() => { box.style.minHeight = ''; }, 1500);
+    }
+    panel.rows.set(item.relative, {key, node});
+    return node;
+  }
+
+  // -- Download PoC, next to Terminal ------------------------------------------------
+  // The server picks the files (report_artifacts.poc_files): one downloads as itself, more as a zip.
+  function paintPoc(panel) {
+    if (!panel.node.isConnected) return;
+    const live = document.getElementById('live-report-host'), terminal = document.querySelector('[data-term-toggle]');
+    const bar = live ? live.querySelector('.live-bar-actions') : terminal?.parentElement || panel.node.closest('section')?.querySelector('.report-bar');
+    let link = document.querySelector('[data-poc-download]');
+    if (!bar) { link?.remove(); return; }
+    link ||= el('a', {class: 'button subtle poc-download', 'data-poc-download': true}, icon('fa-download'), el('span', {text: 'Download PoC'}));
+    const after = terminal?.nextElementSibling?.matches('[data-term-reason]') ? terminal.nextElementSibling : terminal;
+    if (after) { if (after.nextElementSibling !== link) after.after(link); }
+    else if (link.parentElement !== bar) { if (live) bar.prepend(link); else bar.append(link); }
+    const files = (panel.data?.poc || []).map(relative => panel.data.artifacts.find(a => a.relative === relative)).filter(Boolean);
+    const ready = panel.data && files.length;
+    link.title = !panel.data ? (panel.status === 'error' ? 'The file list failed to load' : 'Looking for the PoC')
+      : !files.length ? 'No PoC file in this report\'s folder yet (such as poc.py, or a poc/ folder)'
+      : files.length === 1 ? `Download ${files[0].name} (${size(files[0].size)})`
+      : `Download ${files.length} files as a zip: ${files.slice(0, 6).map(f => f.name).join(', ')}${files.length > 6 ? ', and more' : ''}`;
+    link.setAttribute('aria-disabled', String(!ready));
+    if (ready) { link.href = `/api/report-poc?${query(panel.selector)}`; link.download = ''; }
+    else { link.removeAttribute('href'); link.removeAttribute('download'); }
   }
 
   // ------------------------------------------------------------- uploads
@@ -477,7 +557,7 @@
     if (!old) return;
     const hadFocus = old.contains(document.activeElement);
     const glyph = (GROUPS.find(g => g[0] === item.category) || GROUPS[GROUPS.length - 1])[2];
-    old.replaceWith(row(panel, item, glyph));
+    old.replaceWith(keptRow(panel, item, glyph));
     if (hadFocus) panel.node.focus({preventScroll: true});
   }
 
@@ -524,6 +604,7 @@
     node?.querySelectorAll('video,audio').forEach(media => media.pause());
     panel.open.delete(relative);
     panel.fresh.delete(relative);
+    panel.rows.delete(relative);
     if (!panel.data) return;
     panel.data = {...panel.data, artifacts: panel.data.artifacts.filter(a => a.relative !== relative)};
     panel.signature = signature(panel.data);

@@ -257,6 +257,40 @@ class DownloadTests(Fixture):
         self.assertNotIn('reports/F1/evidence/capture.har', archive.namelist())
         self.assertEqual(archive.read('reports/F1/poc/exploit.py'), (self.lane / 'reports/F1/poc/exploit.py').read_bytes())
 
+    def test_poc_download_takes_what_the_poc_needs_and_nothing_else(self):
+        folder, path = self.lane / 'reports/F2-poc', 'F2-poc/REPORT.md'
+        (folder / 'evidence').mkdir(parents=True)
+
+        def write(**files):
+            for name, text in files.items():
+                (folder / name.replace('__', '.')).write_text(text)
+        poc = lambda: [r.split('/', 2)[2] for r in self.listing(path)['poc']]
+        (folder / 'REPORT.md').write_text('# Synthetic\n')
+        self.assertEqual(poc(), [])
+        status, headers, body = self.get('/api/report-poc', path)
+        self.assertEqual((status, json.loads(body)['error']), (404, 'no_artifacts'))
+        (folder / 'evidence/poc-run.txt').write_text('a log')
+        (folder / 'evidence/capture.js').write_text('captured from the site')
+        write(poc__py='print(1)\n', poc__py__bak1='old', notes__txt='x', helper__py='x = 1\n', other__html='<p>')
+        self.assertEqual(poc(), ['poc.py'], 'no logs, backups or code it does not use')
+        status, headers, body = self.get('/api/report-poc', path)
+        self.assertEqual((status, body), (200, b'print(1)\n'))
+        self.assertTrue(headers['Content-Disposition'].startswith('attachment; filename="poc.py"'), 'the name the report uses')
+        # What it names or imports comes along, with its package list.
+        write(poc__py='import helper\nopen("attacker.html"); open("result.png", "wb"); open("cookies.zip")\n', attacker__html='<b>',
+              result__png='made by it', cookies__zip='kept back: may hold a login', requirements__txt='requests\n')
+        os.chmod(folder / 'poc.py', 0o755)
+        self.assertEqual(poc(), ['attacker.html', 'helper.py', 'poc.py', 'requirements.txt'])
+        status, headers, body = self.get('/api/report-poc', path)
+        self.assertTrue(headers['Content-Disposition'].startswith('attachment; filename="F2-poc-poc.zip"'), headers)
+        archive = zipfile.ZipFile(io.BytesIO(body))
+        self.assertEqual(archive.namelist(), [f'F2-poc-poc/{n}' for n in ('attacker.html', 'helper.py', 'poc.py', 'requirements.txt')])
+        self.assertEqual([oct(archive.getinfo(f'F2-poc-poc/{n}').external_attr >> 16) for n in ('poc.py', 'helper.py')], ['0o755', '0o644'])
+        # Same gates as every other download.
+        self.assertEqual(self.get('/api/report-poc', '../F1/REPORT.md')[0], 404)
+        self.assertEqual(self.get('/api/report-poc', path, artifact='reports/F1/REPORT.md')[0], 404)
+        self.assertEqual(self.get('/api/report-poc', path, headers={'Host': 'evil.example'})[0], 403)
+
     def test_zip_size_cap(self):
         original = ra.MAX_ZIP_BYTES
         ra.MAX_ZIP_BYTES = 1000

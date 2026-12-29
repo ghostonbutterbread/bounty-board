@@ -106,6 +106,54 @@ def content_disposition(kind, name):
     return f'{kind}; filename="{fallback}"; filename*=UTF-8\'\'{quote(name, safe="")}'
 
 
+# -- the report's PoC ------------------------------------------------------------
+POC_NAME = re.compile(r'(^|[^a-z])(pocs?|exploit|repro(duce|duction)?)([^a-z]|$)', re.I)
+POC_FOLDER = re.compile(r'(^|/)pocs?/', re.I)
+POC_SETUP = {'requirements.txt', 'package.json', 'package-lock.json'}
+POC_READ = 1_000_000
+
+
+def poc_files(lane_fd, found):
+    """The files someone needs to run this report's PoC, out of ``associate()``'s artifacts.
+
+    The files the finding records as ``poc``; else the code files named like one (``poc.py``,
+    ``d3_poc.js``) or kept in a ``poc/`` folder. With them comes what they use from their own folder:
+    files they name (``attacker.html``, a module they import) and their package list. Screenshots,
+    logs, results and backups (``poc.py.bak``) stay out."""
+    items = found['artifacts']
+    prefix = len(found['folder']) + 1 if found['folder'] else 0
+    chosen = [a for a in items if any(r['reason'] == 'finding_field' and r['detail'].startswith('poc of ') for r in a['reasons'])
+              and a['category'] not in ('image', 'video', 'audio')]
+    if not any(a['category'] == 'code' for a in chosen):
+        chosen += [a for a in items if a['category'] == 'code' and a not in chosen
+                   and (POC_NAME.search(a['name']) or POC_FOLDER.search(a['relative'][prefix:]))]
+    if not chosen:
+        return []
+    texts = {}
+    for item in chosen:
+        if item['category'] != 'code':
+            continue
+        try:
+            text = _read_small(lane_fd, item['relative'], POC_READ).decode('utf-8', 'replace')
+        except (ArtifactError, OSError):
+            continue   # listed a moment ago and gone, or huge: it only cannot name its helpers
+        folder = item['relative'].rpartition('/')[0]
+        texts[folder] = texts.get(folder, '') + text + '\n'
+
+    def used(item):
+        folder, _, name = item['relative'].rpartition('/')
+        if folder not in texts or item in chosen:
+            return False
+        if name in POC_SETUP:
+            return True
+        if item['category'] not in ('code', 'archive', 'document', 'other') or (item['sensitive'] and item['category'] != 'code'):
+            return False
+        text, module = texts[folder], name[:-3] if name.endswith('.py') else None
+        return bool(name in text and re.search(rf'(?<![\w.-]){re.escape(name)}(?![\w-])', text)
+                    or module and module in text and re.search(rf'^\s*(from|import)\s+{re.escape(module)}\b', text, re.M))
+    return sorted(chosen + [a for a in items if used(a)], key=lambda a: a['relative'])
+
+
 def file_version(info):
     """Opaque identity of one file version: inode and mtime in nanoseconds."""
     return f'{info.st_ino}-{info.st_mtime_ns}'
