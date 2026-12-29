@@ -158,8 +158,8 @@ test('findings, dashboard drill-down and search results are links that open new 
   await report.waitFor({timeout: 15000});
   assert.equal(await report.locator('a.search-link').getAttribute('href'), reportRoute('web_bounty/acme-cloud', 'web', 'ac-2-invoice-idor.md'));
   const finding = page.locator('.search-item', {hasText: 'AC-2'}).first();
-  assert.equal(await finding.locator('a.search-link').getAttribute('href'), `#/programs/${ACME}/web/findings/AC-2`);
-  assert.equal(await finding.locator('a.search-open-report').getAttribute('href'), reportRoute('web_bounty/acme-cloud', 'web', 'ac-2-invoice-idor.md'));
+  assert.equal(await finding.locator('a.search-other').getAttribute('href'), `#/programs/${ACME}/web/findings/AC-2`);
+  assert.equal(await finding.locator('a.search-link').getAttribute('href'), reportRoute('web_bounty/acme-cloud', 'web', 'ac-2-invoice-idor.md'));
   const fromSearch = await openedInNewTab(context, () => report.click({modifiers: ['Control']}), 'ac-2-invoice-idor.md');
   await fromSearch.close();
   assert.equal(await page.locator('.search-overlay').isVisible(), true, 'palette stays open after a new-tab click');

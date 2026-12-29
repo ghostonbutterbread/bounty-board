@@ -28,10 +28,12 @@ Fast search across programs, findings and reports, with direct navigation, and a
 
 ### Frontend (`static/modules/search.js`, `search.css`)
 - `#global-search-host` in the topbar holds a trigger button; Ctrl/Cmd+K opens the palette (capture phase, so it also works inside the editor).
-- Debounce 40 ms (90 ms for the search field of the report lists), abort of stale requests, answers kept 20 s while the palette is open (going back to a query shows it at once), retry while the index is building. Up/Down/Home+Ctrl/End+Ctrl/Enter/Shift+Enter (open a finding's report)/Esc. Single-control modal; Tab is held in the input.
+- Debounce 40 ms (90 ms for the search field of the report lists), abort of stale requests, answers kept 20 s while the palette is open (going back to a query shows it at once). Up/Down/Home+Ctrl/End+Ctrl/Enter/Shift+Enter (show a finding in its list)/Esc. Single-control modal; Tab is held in the input.
 - Results are built with DOM nodes and `textContent`; highlights are `<mark>` nodes from server ranges. Report text never reaches `innerHTML`.
 - Empty query shows recent searches (localStorage `bounty-board-recent-searches`, 8 max, clearable) and a jump-to-program list.
-- Finding result: navigates to the program/lane findings list, highlights the row (`tr.search-hit`, no focus move) and shows a notice with "Open report". Report result: opens Reports on it and offers "Show finding" for the owner.
+- **Enter always means what is typed.** Recent searches leave the list with the first letter. An Enter before the answer is there waits for it and then opens the best match; typing on, the arrows or Esc take it back.
+- **While the index is being built** the palette asks every 0.7 s (1.5 s after ten seconds) until it is done, the row picked with the arrows stays picked, and an early Enter opens the best match at the end, because a half-read index can miss it.
+- Finding result: opens the finding's report (or its evidence when there is no report yet) and offers "Show finding". **Show in findings** on the row, or Shift+Enter, goes to the findings list with the row highlighted; so does a finding with neither. Report result: opens Reports on it and offers "Show finding" for the owner.
 - Esc and selection restore focus to the prior element if it still exists, else `#main`. The module never moves focus in `afterRender`.
 
 ### app.js changes (small, commented)

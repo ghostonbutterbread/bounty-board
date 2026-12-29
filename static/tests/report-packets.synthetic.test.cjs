@@ -96,7 +96,7 @@ test('Recent, the Reports list, the picker and search hold one report per packet
   // Finding hit for D16 opens the SUBMISSION.md main, not the registered REPORT.md.
   await page.locator('#global-search-input').fill('IDOR on invoices');
   await page.locator('.search-results[data-results-for="IDOR on invoices"]').waitFor();
-  const open=page.locator('.search-item',{hasText:'D16'}).first().locator('a.search-open-report');
+  const open=page.locator('.search-item',{hasText:'D16'}).first().locator('a.search-link');
   assert.equal(await open.getAttribute('href'),route('reports','D16/SUBMISSION.md'));
 }));
 

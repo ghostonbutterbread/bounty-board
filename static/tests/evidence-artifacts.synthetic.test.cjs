@@ -86,8 +86,8 @@ test('evidence is absent from the Reports list, picker, Recent and search; the s
   await page.locator('#global-search-input').fill('Evidence only idor');
   await page.locator('.search-results[data-results-for="Evidence only idor"]').waitFor();
   const finding=page.locator('.search-item',{hasText:'F02'}).first();
-  const open=finding.locator('a.search-open-report');
-  assert.equal(await open.innerText(),'Open evidence');
+  const open=finding.locator('a.search-link');
+  assert.equal(await finding.locator('a.search-other').innerText(),'Show in findings');
   assert.equal(await open.getAttribute('href'),route('reports','F02-idor/EVIDENCE.md'));
   assert.match(await finding.innerText(),/evidence, no report yet/);
   await open.click();

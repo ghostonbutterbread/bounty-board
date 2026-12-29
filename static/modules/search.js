@@ -12,6 +12,9 @@
   let items = [], active = -1, opener = null, timer = 0, controller = null, sequence = 0, retries = 0, followTimer = 0;
   // Answers of the open palette by query, so going back to a search (Backspace) shows it at once.
   const ANSWER_MS = 20000, TYPING_MS = 40, answers = new Map();
+  // The query whose answer the list shows ('' for recent searches and programs, null for nothing yet), and an
+  // Enter pressed before the answer to what is typed was there: {q, other, tab}.
+  let showing = null, waiting = null, indexing = false;
   let field = null; // inline topbar field; focusing it with a pointer or typing opens the palette
 
   const el = (tag, className, text) => {
@@ -52,10 +55,15 @@
     field.append(icon('fa-search'), input, el('kbd', 'kbd search-kbd', 'Esc'));
     status = el('div', 'search-status hint'); status.setAttribute('role', 'status');
     list = el('div', 'search-results'); list.id = 'global-search-results'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Search results');
-    const foot = el('div', 'search-foot hint', 'Up and down to move, Enter to open, Ctrl or Cmd+Enter for a new tab, Shift+Enter to open a finding’s report, Esc to close.');
+    const foot = el('div', 'search-foot hint', 'Up and down to move, Enter to open, Ctrl or Cmd+Enter for a new tab, Shift+Enter to show a finding in its list, Esc to close.');
     dialog.append(field, status, list, foot); overlay.append(dialog); document.body.append(overlay);
     overlay.addEventListener('mousedown', event => { if (event.target === overlay) close(); });
-    input.addEventListener('input', () => { clearTimeout(timer); retries = 0; timer = setTimeout(run, TYPING_MS); if (!input.value.trim()) run(); });
+    input.addEventListener('input', () => {
+      clearTimeout(timer); retries = 0; waiting = null;
+      if (!input.value.trim()) { run(); return; }
+      if (!showing) searching(); // recent searches are not results for what is typed
+      timer = setTimeout(run, TYPING_MS);
+    });
     input.addEventListener('keydown', onKey);
     list.addEventListener('mousedown', event => { if (event.button === 0) event.preventDefault(); }); // keep focus in the input
     // Results are real links: middle-click, Ctrl/Cmd/Shift+click and the context
@@ -65,7 +73,7 @@
       if (event.target.closest('a') && (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return;
       event.preventDefault();
       const action = event.target.closest('[data-action]')?.dataset.action;
-      choose(Number(row.dataset.index), action === 'report');
+      choose(Number(row.dataset.index), action === 'other');
     });
     list.addEventListener('mousemove', event => { const row = event.target.closest('[data-index]'); if (row && Number(row.dataset.index) !== active) setActive(Number(row.dataset.index), false); });
     followup = el('div', 'search-followup message'); followup.hidden = true; followup.setAttribute('role', 'status'); document.body.append(followup);
@@ -75,7 +83,7 @@
     if (!overlay.hidden) { input.focus(); input.select(); return; }
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     hideFollowup();
-    overlay.hidden = false; input.value = seed; items = []; active = -1;
+    overlay.hidden = false; input.value = seed; searching();
     field?.setAttribute('aria-expanded', 'true');
     input.focus();
     if (seed) { input.setSelectionRange(seed.length, seed.length); run(); } else show();
@@ -83,7 +91,7 @@
   }
   function close(restore = true) {
     if (!overlay || overlay.hidden) return;
-    clearTimeout(timer); controller?.abort(); ++sequence; answers.clear();
+    clearTimeout(timer); controller?.abort(); ++sequence; answers.clear(); waiting = null;
     overlay.hidden = true;
     field?.setAttribute('aria-expanded', 'false');
     if (restore && opener?.isConnected) opener.focus({ preventScroll: true });
@@ -121,7 +129,7 @@
         if (entry.subtitle) body.append(el('div', 'search-sub hint', entry.subtitle));
         if (entry.snippet) { const snippet = el('div', 'search-snippet'); snippet.append(highlighted(entry.snippet, entry.snippetRanges)); body.append(snippet); }
         row.append(body);
-        if (entry.reportTarget) { const b = el('a', 'button subtle search-open-report', entry.reportLabel || 'Open report'); b.href = ctx.hrefFor ? ctx.hrefFor(entry.reportTarget) : '#'; b.tabIndex = -1; b.dataset.action = 'report'; row.append(b); }
+        if (entry.other) { const b = el('a', 'button subtle search-other', 'Show in findings'); b.href = ctx.hrefFor ? ctx.hrefFor(entry.other) : '#'; b.tabIndex = -1; b.dataset.action = 'other'; row.append(b); }
         group.append(row);
       }
       list.append(group);
@@ -129,10 +137,12 @@
     if (!items.length) list.append(el('div', 'state', emptyText || 'No results.'));
     setActive(items.length ? 0 : -1, false);
   }
+  function searching() {
+    showing = null; delete list.dataset.resultsFor;
+    status.textContent = 'Searching…'; render([], 'Searching…');
+  }
   function show() {
-    const q = input.value.trim();
-    delete list.dataset.resultsFor;
-    if (q) { status.textContent = 'Searching…'; return; }
+    showing = ''; delete list.dataset.resultsFor;
     const entries = [];
     const ps = ctx.programs();
     const jump = ps.slice(0, 8).map(p => ({ icon: 'fa-folder-o', title: String(p.name || p.id), subtitle: `${p.family || ''} · ${(p.lanes || []).length} lanes`, target: { program: String(p.id), section: 'findings' } }));
@@ -153,52 +163,67 @@
     if (!q) { ++sequence; show(); return; }
     const mine = ++sequence; controller = new AbortController();
     const known = answers.get(q);
-    if (known && Date.now() - known.at < ANSWER_MS) { present(known.data); return; }
+    if (known && Date.now() - known.at < ANSWER_MS) { present(known.data, q); return; }
     try {
       const data = await fetchSearch(q, controller.signal);
       if (mine !== sequence) return;
       if (data.index_state !== 'building') answers.set(q, {at: Date.now(), data});
-      present(data);
-      if (data.index_state === 'building' && retries++ < 15) timer = setTimeout(run, 700);
+      present(data, q);
+      // Reading a large data folder for the first time takes a while: keep asking until it is done.
+      if (data.index_state === 'building' && !overlay.hidden) timer = setTimeout(run, retries++ < 15 ? 700 : 1500);
     } catch (error) {
       if (mine !== sequence || error.name === 'AbortError') return;
       status.textContent = error.status === 503 ? 'Search is busy. Retrying.' : 'Search is unavailable.';
       if (error.status === 503 && retries++ < 5) timer = setTimeout(run, 800);
-      else render([], 'Search is unavailable.');
+      else { waiting = null; showing = null; render([], 'Search is unavailable.'); }
     }
   }
-  function present(data) {
+  function present(data, q) {
     const r = data.results || {};
     const place = x => `${x.program_name || x.program} / ${x.lane}`;
     const groups = [
       ['Programs', (r.programs || []).map(p => ({ icon: 'fa-folder-o', title: p.name, ranges: p.title_ranges, subtitle: `${p.family} · ${p.finding_count} findings · ${p.report_count} reports`, target: p.target }))],
-      ['Findings', (r.findings || []).map(f => ({ icon: 'fa-bug', title: f.title, ranges: f.title_ranges, severity: f.severity, subtitle: `${f.fid} · ${f.class || 'no class'} · ${f.status || 'no status'} · ${place(f)}${f.report ? (f.report.kind === 'evidence' ? ' · evidence, no report yet' : '') : ' · no linked report'}`, target: f.target, reportTarget: f.report?.target, reportLabel: f.report?.kind === 'evidence' ? 'Open evidence' : 'Open report', finding: f }))],
+      ['Findings', (r.findings || []).map(f => ({ icon: 'fa-bug', title: f.title, ranges: f.title_ranges, severity: f.severity, subtitle: `${f.fid} · ${f.class || 'no class'} · ${f.status || 'no status'} · ${place(f)}${f.report ? (f.report.kind === 'evidence' ? ' · evidence, no report yet' : '') : ' · no linked report'}`, // A finding opens its report; its row in the findings list is the other way in.
+        target: f.report?.target || f.target, other: f.report ? f.target : null, finding: f }))],
       ['Reports', (r.reports || []).map(x => ({ icon: 'fa-file-text-o', title: x.title, ranges: x.title_ranges, subtitle: `${x.path} · ${place(x)}${x.owner_fids?.length ? ` · finding ${x.owner_fids[0]}` : ''}`, snippet: x.snippet, snippetRanges: x.snippet_ranges, target: x.target, report: x }))],
     ];
-    const state = data.index_state;
+    const state = data.index_state; indexing = state === 'building';
     const total = Object.values(data.counts || {}).reduce((a, b) => a + b, 0);
     const bits = [`${total} match${total === 1 ? '' : 'es'}`];
     if (state === 'building') bits.push('index is still building');
     if (state === 'partial') bits.push('index is partial (some content is not searchable)');
     const rootNow = ctx.state.data?.root_instance;
     if (rootNow && data.root_instance && rootNow !== data.root_instance) bits.push('data root changed: refresh the board');
-    status.textContent = bits.join('. ') + '.';
+    // Asked again while indexing: the row picked with the arrows stays picked.
+    const same = entry => JSON.stringify([entry.target, entry.other, entry.icon]); // a finding and its report open the same page
+    const picked = showing === q && active > 0 && items[active] ? same(items[active]) : '';
     render(groups, state === 'building' ? 'Indexing…' : 'No results.');
-    list.dataset.resultsFor = data.query; // which query the list shows (tests, assistive tooling)
+    showing = q; list.dataset.resultsFor = data.query; // which query the list shows (tests, assistive tooling)
+    if (picked) { const again = items.findIndex(entry => same(entry) === picked); if (again > 0) setActive(again, false); }
+    if (waiting?.q === q) {
+      // The best match can still be missing from a half-read index, so an early Enter waits for the end of it.
+      if (state === 'building') bits.push(items.length ? 'The best match opens when it is done, Enter opens the selected one now' : 'The best match opens when it is done');
+      else { const {other, tab} = waiting; waiting = null; if (items.length) { status.textContent = ''; if (tab) openInNewTab(0, other); else { choose(0, other); return; } } }
+    }
+    status.textContent = bits.join('. ') + '.';
   }
 
   // ---- selection -------------------------------------------------------
-  function choose(index, openReport = false) {
+  // other: a finding's row in the findings list instead of its report.
+  function choose(index, other = false) {
     const entry = items[index]; if (!entry) return;
     if (entry.recent) { input.value = entry.recent; retries = 0; run(); return; }
-    if (openReport && !entry.reportTarget) return;
-    const target = openReport ? entry.reportTarget : entry.target;
+    other = other && !!entry.other; // a finding without a report opens in the list either way
+    const target = other ? entry.other : entry.target;
     remember(input.value);
     close(false);
     if (!ctx.navigate(target)) { announce('That item is no longer available. Refresh the board and search again.'); return; }
-    if (entry.finding && !openReport) {
-      announce(`Showing finding ${entry.finding.fid}.`, entry.reportTarget ? { label: entry.reportLabel || 'Open report', target: entry.reportTarget } : null, entry.reportTarget ? '' : 'No linked report.');
-    } else if (entry.report && !openReport && entry.report.owner_fids?.length) {
+    if (entry.finding) {
+      const evidence = entry.finding.report?.kind === 'evidence', fid = entry.finding.fid;
+      if (!entry.other) announce(`Showing finding ${fid}.`, null, 'No linked report.');
+      else if (other) announce(`Showing finding ${fid}.`, { label: evidence ? 'Open evidence' : 'Open report', target: entry.target });
+      else announce(evidence ? `Evidence for finding ${fid}, no report yet.` : `Report for finding ${fid}.`, { label: 'Show finding', target: entry.other });
+    } else if (entry.report?.owner_fids?.length) {
       const fid = entry.report.owner_fids[0];
       announce(`Report for finding ${fid}.`, { label: 'Show finding', target: { program: target.program, lane: target.lane, section: 'findings', finding: fid } });
     }
@@ -206,21 +231,29 @@
     keep?.focus?.({ preventScroll: true }); opener = null;
   }
   // Ctrl/Cmd+Enter: open the active result (Shift: its report) in a new tab; the palette stays open.
-  function openInNewTab(index, openReport) {
+  function openInNewTab(index, other) {
     const entry = items[index]; if (!entry || !ctx.hrefFor) return;
-    const target = openReport ? entry.reportTarget : entry.target; if (!target) return;
+    const target = other && entry.other || entry.target; if (!target) return;
     remember(input.value);
     window.open(ctx.hrefFor(target), '_blank', 'noopener');
   }
+  function onEnter(other, tab) {
+    const q = input.value.trim();
+    // No answer to what is typed yet: open the best match once it is here.
+    if (q && (showing !== q || indexing && !items.length)) { waiting = {q, other, tab}; clearTimeout(timer); status.textContent = 'Searching…'; run(); return; }
+    waiting = null;
+    if (tab) openInNewTab(active, other); else choose(active, other);
+  }
   function onKey(event) {
     const key = event.key;
+    if (/^(Arrow(Up|Down)|Home|End)$/.test(key)) waiting = null; // picking by hand now
     if (key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
     else if (key === 'ArrowDown') { event.preventDefault(); if (items.length) setActive((active + 1) % items.length); }
     else if (key === 'ArrowUp') { event.preventDefault(); if (items.length) setActive((active - 1 + items.length) % items.length); }
     else if (key === 'Home' && event.ctrlKey) { event.preventDefault(); if (items.length) setActive(0); }
     else if (key === 'End' && event.ctrlKey) { event.preventDefault(); if (items.length) setActive(items.length - 1); }
-    else if (key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey)) { event.preventDefault(); openInNewTab(active, event.shiftKey); }
-    else if (key === 'Enter' && !event.isComposing) { event.preventDefault(); choose(active, event.shiftKey); }
+    else if (key === 'Enter' && !event.isComposing && (event.ctrlKey || event.metaKey)) { event.preventDefault(); onEnter(event.shiftKey, true); }
+    else if (key === 'Enter' && !event.isComposing) { event.preventDefault(); if (!event.repeat) onEnter(event.shiftKey, false); }
     else if (key === 'Tab') event.preventDefault(); // the palette is a single-control modal
   }
 

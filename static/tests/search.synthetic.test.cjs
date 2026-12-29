@@ -51,7 +51,16 @@ test('palette keyboard flow: open, move, select a finding, open its report',{tim
     assert.equal(await page.locator('.search-item').nth(1).getAttribute('aria-selected'),'true');
     await page.keyboard.press('ArrowUp');
     assert.equal(await page.locator('#global-search-input').getAttribute('aria-activedescendant'),'global-search-option-0');
+    // Enter goes to the finding's report, not to the findings list.
     await page.keyboard.press('Enter');
+    await palette(page).waitFor({state:'hidden'});
+    await page.waitForFunction(()=>document.querySelector('#report-select')?.value==='confirmed/xss-profile.md');
+    assert.equal(await page.locator('[data-section="reports"]').getAttribute('aria-current'),'page');
+    assert.match(await page.locator('.search-followup').innerText(),/^Report for finding AC-1\./);
+    // Shift+Enter shows it in the findings list.
+    await openPalette(page,'xss');
+    assert.match(await page.locator('.search-item').first().locator('.search-other').getAttribute('href'),/\/findings\/AC-1$/);
+    await page.keyboard.press('Shift+Enter');
     await palette(page).waitFor({state:'hidden'});
     assert.equal(await page.locator('#breadcrumb').textContent(),'Programs');
     assert.equal(await page.locator('#program-select').inputValue(),'web_bounty/acme');
@@ -67,6 +76,8 @@ test('palette keyboard flow: open, move, select a finding, open its report',{tim
     assert.match(page.url(),/\/reports\//);
     await page.goBack();
     await page.waitForFunction(()=>document.querySelector('[data-section="findings"]')?.getAttribute('aria-current')==='page');
+    await page.goBack();
+    await page.waitForFunction(()=>document.querySelector('[data-section="reports"]')?.getAttribute('aria-current')==='page');
     await page.goBack();
     await page.waitForFunction(()=>document.querySelector('#breadcrumb')?.textContent==='Dashboard');
   });
@@ -135,7 +146,7 @@ test('palette is safe, restores focus on Esc, leaves an editor intact, keeps rec
     assert.match(await page.evaluate(()=>document.querySelector('.CodeMirror').CodeMirror.getValue()),/draft text/);
     // Recent search shown after use; program jump from an empty query.
     await openPalette(page,'redirect');
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('Shift+Enter');
     await page.waitForFunction(()=>document.querySelector('tr[data-finding-id="AC-3"]')?.classList.contains('highlight'));
     await openPalette(page);
     assert.ok((await page.locator('.search-group-title').allTextContents()).includes('Recent searches'));
@@ -149,6 +160,70 @@ test('palette is safe, restores focus on Esc, leaves an editor intact, keeps rec
     await openPalette(page);
     await page.locator('.search-item').filter({hasText:'initech'}).first().click();
     await page.waitForFunction(()=>document.querySelector('#program-select')?.value==='binaries/initech');
+  });
+});
+
+test('Enter before the answer opens what is typed, never the last search',{timeout:60000},async()=>{
+  await withBoard(async({page})=>{
+    await openPalette(page,'zebra');await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#report-select')?.value==='raw/unowned.md');
+    let answer;const gate=new Promise(r=>{answer=r;});
+    const hold=async route=>{await gate;await route.continue();};
+    await page.route('**/api/search?q=pro*',hold);
+    await openPalette(page);
+    assert.match(await page.locator('.search-item').first().textContent(),/^zebra/,'the last search is first in the empty palette');
+    await page.keyboard.type('profile');
+    assert.equal(await page.locator('.search-item').count(),0,'recent searches leave the list with the first letter');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('#global-search-input').inputValue(),'profile');
+    assert.equal(await page.locator('.search-status').textContent(),'Searching…');
+    answer();
+    await palette(page).waitFor({state:'hidden'});
+    await page.waitForFunction(()=>document.querySelector('#report-select')?.value==='confirmed/xss-profile.md');
+    // Typing on after an early Enter takes it back.
+    await page.unroute('**/api/search?q=pro*',hold);
+    let late;const second=new Promise(r=>{late=r;});
+    await page.route('**/api/search?q=zeb&*',async route=>{await second;await route.continue().catch(()=>{});});
+    await openPalette(page);
+    await page.keyboard.type('zeb');await page.keyboard.press('Enter');await page.keyboard.type('ra');late();
+    await page.locator('.search-results[data-results-for="zebra"]').waitFor();
+    await page.waitForTimeout(200);
+    assert.equal(await palette(page).isVisible(),true);
+  });
+});
+
+test('while the index is being built: Enter waits for the best match, the picked row stays, and it keeps asking',{timeout:60000},async()=>{
+  await withBoard(async({page})=>{
+    let state='empty',asked=0;
+    await page.route('**/api/search?q=xss*',async route=>{
+      const response=await route.fetch(),body=await response.json();asked++;
+      if(state!=='done')body.index_state='building';
+      if(state==='empty')body.results={programs:[],findings:[],reports:[]};
+      await route.fulfill({response,json:body});
+    });
+    await page.clock.install();
+    const again=async()=>{const n=asked;await page.clock.fastForward(1600);for(let i=0;i<100&&asked===n;i++)await new Promise(r=>setTimeout(r,20));assert.ok(asked>n,`asked again after ${n}`);};
+    await page.keyboard.press('Control+K');await palette(page).waitFor();
+    await page.keyboard.type('xss');await page.clock.fastForward(100);
+    await page.locator('.search-results').getByText('Indexing…').waitFor();
+    for(let i=0;i<18;i++)await again();   // it used to stop after 15
+    state='some';await again();
+    await page.locator('.search-item').nth(1).waitFor();
+    // A row picked with the arrows stays picked when the list is asked for again.
+    await page.keyboard.press('ArrowDown');
+    await again();await page.waitForTimeout(100);
+    assert.equal(await page.locator('.search-item').nth(1).getAttribute('aria-selected'),'true');
+    // Enter with nothing to open yet: it opens when the index is done.
+    state='empty';await again();
+    await page.locator('.search-results').getByText('Indexing…').waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.search-status').getByText('The best match opens when it is done').waitFor();
+    assert.equal(await page.locator('#global-search-input').inputValue(),'xss');
+    state='some';await again();await page.waitForTimeout(100);
+    assert.equal(await palette(page).isVisible(),true,'a half-read index does not decide');
+    state='done';await again();
+    await page.waitForFunction(()=>document.querySelector('#report-select')?.value==='confirmed/xss-profile.md');
   });
 });
 

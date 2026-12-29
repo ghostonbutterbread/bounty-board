@@ -164,7 +164,7 @@ test('Reload list keeps the page, open previews, a playing video and the focus w
     await page.waitForFunction(()=>document.querySelector('[data-artifact="reports/F1/poc/demo.mp4"] video')?.readyState>=1);
     await page.evaluate(()=>{document.querySelector('[data-artifact="reports/F1/evidence/notes.txt"] pre').scrollTop=300;window.__video=document.querySelector('[data-artifact="reports/F1/poc/demo.mp4"] video');window.__video.loop=true;window.__video.muted=true;return window.__video.play();});
     const place=artifact=>page.evaluate(a=>({row:Math.round(document.querySelector(`[data-artifact="${a}"]`).getBoundingClientRect().top),page:Math.round(scrollY),pre:document.querySelector('[data-artifact="reports/F1/evidence/notes.txt"] pre').scrollTop,playing:document.contains(window.__video)&&!window.__video.paused}),artifact);
-    const slow=async route=>{await new Promise(r=>setTimeout(r,400));await route.continue();};
+    const slow=async route=>{await new Promise(r=>setTimeout(r,400));await route.continue().catch(()=>{});};   // the 4 s poll can be under way when it is taken off
     // Reload with the button at the top of the window, and with a row further down in view.
     for(const [top,artifact] of [['[data-artifacts-refresh]','reports/F1/poc/demo.mp4'],['[data-artifact="reports/F1/evidence/notes.txt"]','reports/F1/evidence/notes.txt']]){
       await page.locator(top).first().evaluate(el=>scrollTo(0,el.getBoundingClientRect().top+scrollY-120));
