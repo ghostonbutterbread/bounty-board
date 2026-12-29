@@ -150,7 +150,7 @@ test('multi-select filters, chips, persisted sort and row actions', {timeout: 60
   const kebab = page.getByRole('button', {name: 'Actions for Stored XSS in project description renders for invited members'});
   await kebab.focus();
   await page.evaluate(() => document.querySelector('[data-sort="severity"]').click()); // a repaint, as when data arrives
-  assert.equal(await kebab.evaluate(el => el === document.activeElement), true, 'a repaint keeps the focus on the row button');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.rowMenu), 'AC-101', 'a repaint keeps the focus on the row button');
   await page.keyboard.press('Enter');
   const menu = page.getByRole('menu', {name: 'Actions for Stored XSS in project description renders for invited members'});
   await menu.waitFor();
