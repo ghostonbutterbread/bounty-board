@@ -512,6 +512,29 @@ test('clipboard: copy on select, Ctrl+C copies or interrupts, Ctrl+V pastes, uns
   });
 });
 
+test('Settings keeps the focus and a shortcut being recorded when the rest of the data arrives; Refresh draws it anew',{timeout:60000},async()=>{
+  await withFixture('tailnet',async({base,newPage})=>{
+    const page=await newPage();
+    let free;const gate=new Promise(resolve=>{free=resolve;});
+    await page.route(/phase=complete/,async route=>{await gate;await route.continue().catch(()=>{});});
+    await page.goto(`${base}/#/settings`);
+    const recorder=page.locator('[data-shortcut-recorder]');
+    await recorder.waitFor({timeout:15000});
+    await recorder.evaluate(el=>{window.__recorder=el;});
+    await recorder.click();
+    free();
+    await page.getByText('Reports loaded.').waitFor({timeout:15000});
+    assert.equal(await page.evaluate(()=>document.activeElement===window.__recorder),true,'the focus stays');
+    await page.keyboard.press('Alt+T');
+    await page.locator('[data-shortcut-msg]').filter({hasText:'Saved. Alt+T now opens and closes the terminal.'}).waitFor({timeout:5000});
+    await page.locator('#refresh').click();
+    await page.waitForFunction(()=>{const el=document.querySelector('[data-shortcut-recorder]');return el&&el!==window.__recorder;},null,{timeout:15000});
+    assert.equal((await recorder.textContent()).trim(),'Alt+T');
+    assert.equal(await page.locator('#settings-host').count(),1);
+    assert.deepEqual(page.errors,[]);
+  });
+});
+
 test('toggle shortcut: Ctrl+E everywhere, configurable, focus returns, slot and events API',{timeout:240000},async()=>{
   await withFixture('tailnet',async({base,newPage,lane})=>{
     const page=await newPage();

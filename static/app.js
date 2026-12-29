@@ -2343,7 +2343,10 @@
     document.querySelector('#breadcrumb').textContent=state.view==='dashboard'?'Dashboard':state.view==='recent'?'Recent reports':state.view==='submissions'?'Submissions':state.view==='next'?'Submit next':state.view==='recon'?'Recon intel':state.view==='primitives'?'Gadgets':state.view==='hunt'?'Hunt':state.view==='agents'?'Agents':state.view==='settings'?'Settings':'Programs';
     const trail=document.querySelector('#breadcrumb-trail'), crumbProgram=state.view==='program' && !state.loading ? currentProgram() : null;
     if(trail)trail.innerHTML=crumbProgram ? [programLabel(crumbProgram),state.lane,(sections.find(([k])=>k===state.section)||[])[1]].filter(Boolean).map(part=>`<span class="sep" aria-hidden="true">/</span> <span class="crumb-current">${esc(part)}</span>`).join(' ') : '';
-    if(state.loading) app.innerHTML=skeleton();
+    // Settings holds none of the Board's data: drawing it anew would only take the focus, and end a shortcut being recorded.
+    const settingsOpen=state.view==='settings' && !state.loading && !state.error && !!app.querySelector('#settings-host');
+    if(settingsOpen)app.querySelectorAll(':scope > .message').forEach(el=>el.remove()); // added again below
+    else if(state.loading) app.innerHTML=skeleton();
     else if(state.error) app.innerHTML=`<div class="panel empty error-state" role="alert">${icon('exclamation-circle')}<h2>Workspace unavailable</h2><p>${esc(state.error)}</p></div>`;
     else app.innerHTML=state.view==='dashboard'?dashboard():state.view==='recent'?recentView():state.view==='submissions'?submissionsView():state.view==='next'?nextView():state.view==='recon'?reconView():state.view==='primitives'?primitivesView():state.view==='hunt'?huntView():state.view==='agents'?agentsView():state.view==='settings'?settingsView():workspace();
     document.title=pageTitle();

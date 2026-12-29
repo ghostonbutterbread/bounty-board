@@ -36,8 +36,14 @@
     for (const fn of old) { try { fn(); } catch (error) { console.error('Settings cleanup failed:', error); } }
   }
 
+  // Which groups can be used: this may change with the Board's data.
+  const usable = () => Object.keys(GROUPS).filter(g => !GROUPS[g].enabled || GROUPS[g].enabled(ctx)).join(' ');
+  let shown = '', refresh = false;
+  window.addEventListener('board:refresh', () => { refresh = true; });   // the Refresh button: read everything again
+
   function paint() {
     cleanup();
+    shown = usable(); refresh = false;
     const byGroup = new Map(Object.keys(GROUPS).map(g => [g, []]));
     for (const section of sections.values()) {
       if (!byGroup.has(section.group)) byGroup.set(section.group, []);
@@ -87,7 +93,7 @@
     afterRender(context) {
       ctx = context;
       const next = document.getElementById('settings-host');
-      if (next === host) return;
+      if (next === host && !(host && (refresh || shown !== usable()))) return;
       cleanup();
       host = next;
       if (host) paint();
