@@ -1032,6 +1032,7 @@ test('agents page: rename, stop, saved conversation, resume, open, clean up; Her
     await page.locator('[data-term-tab-select="agent"]').filter({hasText:'SQLi helper'}).waitFor({timeout:15000}); // the name comes with the next status
     assert.equal(await page.locator('[data-term-tab-select="agent"]').textContent(),'Agent · SQLi helper');
     const text=await waitTab(page,'agent',/ARGV \["--continue", ?"--model", ?"claude-opus-5"/,'resumed with --continue');
+    assert.equal(await page.locator('[data-term-tab-select="agent"]').textContent(),'Agent · SQLi helper','connecting the terminal does not drop the name');
     assert.doesNotMatch(text,/"--", ?"Read/,'no new task message on resume');
     // Popover: stop, then the saved conversation offers Resume.
     await button.click();

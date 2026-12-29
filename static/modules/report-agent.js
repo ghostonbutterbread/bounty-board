@@ -309,6 +309,8 @@
   }
   function setSession(next) {
     next = next && typeof next === 'object' ? next : {state: 'none'};
+    // The terminal's hello and the start answers do not carry the name: it stays until a status says otherwise.
+    if (next.state !== 'none' && next.name === undefined && session.name) next = {...next, name: session.name};
     const sig = JSON.stringify([next.state, next.cli, next.model, next.permissions, next.effort, next.started, next.exit_code, next.viewers,
       next.name, next.stored]);
     if (sig === sessionSig) return;
