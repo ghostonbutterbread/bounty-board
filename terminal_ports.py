@@ -807,8 +807,10 @@ class SessionPorts:
                    'pending' if len(self.pending) >= MAX_PENDING else
                    'total' if hub.total_conns >= MAX_TOTAL_CONNS else None)
             if cap is not None:
-                client.close()
-                hub._refused(cap, peer)
+                try:
+                    hub._refused(cap, peer)  # counted before the client can see the refusal
+                finally:
+                    client.close()
                 return
             record = _Conn(self, client, via, peer)
             self.conns.add(record)
