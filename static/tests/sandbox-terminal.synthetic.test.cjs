@@ -174,7 +174,7 @@ test('drawer connects; play, Run and checks work; nothing reaches the Markdown o
     // Screenshots: drawer open with play/check controls.
     await sideBySide(page);
     await bar(page,1).locator('[data-term-run]').click();
-    await waitScreen(page,l=>l.some(x=>x.trim()==='poc.py'),'ls output');
+    await waitScreen(page,l=>l.some(x=>/^(ls poc\.py)?poc\.py$/.test(x.trim())),'ls output'); // on one line when typed before the fresh shell was ready
     await theme(page,'light');await page.waitForTimeout(300);await shot(page,'report-terminal-light.png');
     await theme(page,'dark');await page.waitForTimeout(300);await shot(page,'report-terminal-dark.png');
     assert.deepEqual([...page.errors,...other.errors],[]);

@@ -90,7 +90,8 @@ def attach(pane):
 
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, on_signal)
-    signal.signal(signal.SIGWINCH, lambda *_: print(f'SIZE {size()}', flush=True))
+    # os.write: a print here would crash the client when the signal comes during another print.
+    signal.signal(signal.SIGWINCH, lambda *_: os.write(1, f'SIZE {size()}\n'.encode()))
     log({'pid': os.getpid(), 'attached': pane})
     if pane in data.get('fullscreen', {}):  # like the real attach client; LOG path per pane
         for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGWINCH):
