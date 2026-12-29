@@ -85,6 +85,12 @@ test('Recent and Submissions: polls, new rows above, marks, pills and Refresh le
   await stays(page,RECENT,900,async()=>{const done=answered(page,'/api/report-na');await inThirdRow(page,RECENT,'[data-na-toggle]');await done;},'N/A mark');
   await stays(page,RECENT,900,()=>saveSeverity(page,RECENT,'[data-recent-pick="sev"]'),'severity pill');
   await stays(page,RECENT,900,()=>refresh(page),'Refresh');
+  // The list's own button, with a new report above.
+  const listed=await stays(page,RECENT,900,async()=>{
+    const name=addReport();
+    for(let i=0;i<20 && !await page.locator(`tr[data-path="${name}"]`).count();i++){const done=answered(page,'/api/recent-reports');await page.locator('[data-recent-refresh]').click();await done;await page.waitForTimeout(250);}   // the server indexes new files in the background
+  },'Refresh list');
+  assert.ok(listed.now.top>listed.was.top+20,'the list scrolled by the height of the new row');
   // At the very top the reader sees new reports arrive.
   await scrollTo(page,RECENT,0);const name=addReport();await pollFor(page,name);await page.waitForTimeout(300);
   const first=await look(page,RECENT);assert.deepEqual([first.id,first.top],[name,0]);

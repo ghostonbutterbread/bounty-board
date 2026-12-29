@@ -402,7 +402,8 @@
     }
     async function load({quiet = false} = {}) {
       clearTimeout(L.timer);
-      const mine = ++L.seq, keep = L.keep; // false: the filter, sort or page was changed (fresh)
+      const mine = ++L.seq, keep = L.keep || L.stay; // false: the filter, sort or page was changed (fresh)
+      L.stay = false;
       L.controller?.abort(); L.controller = new AbortController();
       L.loading = true; L.source = ctx.state.data;
       if (!quiet) paintStatus();
@@ -423,8 +424,8 @@
         if (mine === L.seq) { L.loading = false; whenStill(quiet, () => { if (mine === L.seq) paint(keep); }); }
       }
     }
-    // A filter, sort or page change, or Refresh list: kept rows leave.
-    function fresh() { L.keep = false; L.retry = 0; load(); }
+    // A filter, sort or page change, or Refresh list: kept rows leave. Refresh list also stays at the same spot.
+    function fresh({stay = false} = {}) { L.keep = false; L.stay = stay; L.retry = 0; load(); }
     function changed() { L.interacted = true; L.offset = 0; savePrefs(); writeUrl(); paintControls(); fresh(); }
     const filtered = () => !!(L.programs.length || L.platforms.length || L.lanes.length || L.subs.length || L.sevs.length || L.dups.length || L.classes.length || L.paths.length || L.q || L.window !== cfg.defaultWindow);
 
@@ -604,7 +605,7 @@
       if (t.dataset.recentSort) return setOrder(orderOf(BS().click(stepsOf(L.order), t.dataset.recentSort, columns)));
       if (t.hasAttribute('data-recent-sort-reset')) { setOrder(defaultOrder); inHost(`#${P}-order`)?.focus(); return; }
       if (t.hasAttribute('data-recent-show-na')) { L.hideNa = false; changed(); inHost('[data-facet-open="opts"]')?.focus(); return; }
-      if (t.hasAttribute('data-recent-refresh')) fresh();
+      if (t.hasAttribute('data-recent-refresh')) fresh({stay: true});
       else if (t.hasAttribute('data-recent-clear')) clearFilters(null);
       else if (t.dataset.facetRemove != null) removeChip(t);
       else if (t.dataset.recentPage) {

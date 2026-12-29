@@ -295,7 +295,7 @@
     } finally {
       if (mine === view.seq) {
         view.loading = false;
-        if (quiet) window.BoardPlace.refresh(paint); else paint();
+        if (quiet) window.BoardPlace.refresh(paint); else if (refresh) window.BoardPlace.hold(paint); else paint();
         const partial = s.p ? view.program?.partial : view.overview?.partial;
         if (partial && view.polls++ < 400) view.timer = setTimeout(() => { view.timer = 0; load({quiet: true}); }, 1500);
         else { view.polls = 0; view.timer = 0; }
