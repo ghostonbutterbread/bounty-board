@@ -30,7 +30,7 @@ class Slow:
     def read(self, n):
         time.sleep(0.03)
         return self.f.read(n)
-au.store = lambda uploads, fd, name, length, rfile: original(uploads, fd, name, length, Slow(rfile) if name.startswith('slow-') else rfile)
+au.store = lambda uploads, fd, name, length, rfile, **more: original(uploads, fd, name, length, Slow(rfile) if name.startswith('slow-') else rfile, **more)
 options = {'live_edit_dir': target / 'live-state'} if mode.endswith('live') else {}
 server = app.make_server(target / 'root', port=0, artifact_uploads=not mode.startswith('off'), **options)
 if server.artifact_uploads:
@@ -150,7 +150,8 @@ test('upload button, picker upload with rename, drag and drop, progress, cancel,
     await cancelRow.locator('.artifact-upload-bar').waitFor();
     await page.getByRole('button',{name:'Cancel upload of slow-cancel.bin'}).click();
     await cancelRow.getByText('Cancelled').waitFor();
-    await page.waitForTimeout(1500);
+    // The fixture's slow reader first works through what had already arrived.
+    for(const end=Date.now()+15000;staged(lane).length && Date.now()<end;)await page.waitForTimeout(100);
     assert.ok(!fs.existsSync(path.join(lane,'reports/F1/slow-cancel.bin')));
     assert.deepEqual(staged(lane),[]);
 

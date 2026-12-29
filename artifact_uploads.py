@@ -24,6 +24,7 @@ import errno
 import os
 import re
 import secrets
+import select
 import socket
 import stat
 import threading
@@ -223,8 +224,24 @@ def _place(uploads, dir_fd, staged, name):
     raise UploadError(409, 'name_unavailable')
 
 
-def store(uploads, dir_fd, name, length, rfile):
-    """Stream ``length`` bytes from ``rfile`` into the folder. Returns the final name."""
+def _hung_up(connection):
+    """True when the client has closed its end (a cancelled upload), without taking anything it sent."""
+    try:
+        waiting = select.poll()
+        waiting.register(connection, select.POLLIN)
+        if not waiting.poll(0):
+            return False  # open and quiet: waiting for the answer (a recv would wait for the socket's timeout)
+        return connection.recv(1, socket.MSG_PEEK) == b''
+    except OSError:
+        return True
+
+
+def store(uploads, dir_fd, name, length, rfile, cancelled=None):
+    """Stream ``length`` bytes from ``rfile`` into the folder. Returns the final name.
+
+    ``cancelled()`` is asked once the whole body is here: a client that hung up
+    before the answer was told the upload is cancelled, so nothing is kept.
+    """
     staged = f'.syncthing.board-{secrets.token_hex(6)}.tmp'
     fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666, dir_fd=dir_fd)
     try:
@@ -244,6 +261,8 @@ def store(uploads, dir_fd, name, length, rfile):
             os.fsync(fd)
         finally:
             os.close(fd)
+        if cancelled is not None and cancelled():
+            raise UploadError(400, 'incomplete_body')
         final = _place(uploads, dir_fd, staged, name)
         os.fsync(dir_fd)
         return final
@@ -381,7 +400,8 @@ def handle_upload(handler, uploads, root, root_snapshot, families):
             return refuse(507, {'error': 'insufficient_storage'})
         handler.connection.settimeout(uploads.read_timeout)
         try:
-            final = store(uploads, dir_fd, name, length, handler.rfile)
+            final = store(uploads, dir_fd, name, length, handler.rfile,
+                          cancelled=lambda: _hung_up(handler.connection))
             body_read = True
         except UploadError as error:
             body_read = error.code != 'incomplete_body'

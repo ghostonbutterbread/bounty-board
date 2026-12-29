@@ -430,6 +430,33 @@ class StoreTests(Fixture):
         self.assertEqual(tree(self.root), before)
         self.assertEqual(self.staged(), [])
 
+    def test_cancelled_after_the_last_byte_leaves_nothing(self):
+        # Everything had arrived, but the person cancelled before the answer: no file under a "Cancelled" row.
+        before = tree(self.root)
+        entered, release, real = threading.Event(), threading.Event(), au.store
+
+        def held(uploads, dir_fd, name, length, rfile, **more):
+            entered.set()
+            self.assertTrue(release.wait(10))
+            return real(uploads, dir_fd, name, length, rfile, **more)
+
+        with mock.patch.object(au, 'store', held):
+            sock = socket.create_connection(('127.0.0.1', self.port), timeout=10)
+            target = '/api/report-artifact-upload?' + urlencode({**SELECT, 'path': F1, 'name': 'cancelled.bin'})
+            sock.sendall((f'POST {target} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nOrigin: {self.origin}\r\n'
+                          'X-Requested-With: Bounty-Board\r\nContent-Type: application/octet-stream\r\n'
+                          'Content-Length: 1000\r\n\r\n').encode() + b'x' * 1000)
+            self.assertTrue(entered.wait(10))
+            sock.close()
+            release.set()
+            slots = self.server.artifact_uploads.slots
+            deadline = time.monotonic() + 10
+            while slots._value < slots._initial_value and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(slots._value, slots._initial_value, 'the upload ended')
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(self.staged(), [])
+
     def test_stalled_body_times_out_and_leaves_nothing(self):
         self.server.artifact_uploads.read_timeout = 0.5
         before = tree(self.root)
