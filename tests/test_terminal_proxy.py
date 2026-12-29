@@ -4,6 +4,8 @@ import ipaddress
 import os
 import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -127,6 +129,80 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Canary:
+    """A listener on 127.0.0.1 the proxy (in this process) must never reach.
+
+    Its port may have been another program's a moment ago, whose clients still call it (a browser of a test
+    running next to this one). Only a connection held by another process is let go: one of this process, and one
+    whose owner cannot be told, counts.
+    """
+    def __init__(self):
+        self.server = socket.create_server(('127.0.0.1', 0))
+        self.port = self.server.getsockname()[1]
+        self.caught = []
+        self.strays = 0
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _loop(self):
+        while True:
+            try:
+                conn, peer = self.server.accept()
+            except OSError:
+                return
+            with conn:
+                owner = self.owner(peer[1])
+                if owner == 'other':
+                    self.strays += 1
+                else:
+                    self.caught.append((owner, peer))
+
+    def owner(self, port):
+        """'self', 'other' or 'unknown': who holds the client end, 127.0.0.1:port."""
+        ends = (f'0100007F:{port:04X}', f'0100007F:{self.port:04X}')
+        try:
+            with open('/proc/net/tcp', encoding='ascii') as table:
+                inode = next((row[9] for row in map(str.split, table) if (row[1], row[2]) == ends), '0')
+            if inode == '0':
+                return 'unknown'
+            mine = set()
+            for fd in os.listdir('/proc/self/fd'):
+                try:
+                    mine.add(os.readlink(f'/proc/self/fd/{fd}'))
+                except OSError:
+                    pass  # closed meanwhile
+            return 'self' if f'socket:[{inode}]' in mine else 'other'
+        except OSError:
+            return 'unknown'
+
+    def close(self):
+        # Whatever is still in the queue is looked at first: a last connection of our own marks its end.
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as last:
+            mark = last.getsockname()
+            deadline = time.monotonic() + 5
+            while not any(peer == mark for _, peer in self.caught) and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.server.shutdown(socket.SHUT_RDWR)
+        self.server.close()
+        self.thread.join(5)
+        if not any(peer == mark for _, peer in self.caught):
+            return [('the canary itself did not work', mark)]
+        return [entry for entry in self.caught if entry[1] != mark]
+
+
+class CanaryTests(unittest.TestCase):
+    def test_own_connection_counts_and_another_process_does_not(self):
+        canary = Canary()
+        other = subprocess.run([sys.executable, '-c', 'import socket, sys; s = socket.create_connection(("127.0.0.1", '
+                                'int(sys.argv[1])), timeout=5); s.recv(1)', str(canary.port)], timeout=20)
+        self.assertEqual(other.returncode, 0)
+        with socket.create_connection(('127.0.0.1', canary.port), timeout=5) as mine:
+            mine.recv(1)
+            peer = mine.getsockname()
+        self.assertEqual(canary.close(), [('self', peer)])
+        self.assertEqual(canary.strays, 1)
+
+
 class ProxyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -138,10 +214,8 @@ class ProxyTests(unittest.TestCase):
         cls.echo_port = cls.echo.getsockname()[1]
         cls.echo_conns = []
         threading.Thread(target=cls._echo_loop, daemon=True).start()
-        # Canary on 127.0.0.1: must never receive a connection.
-        cls.canary = socket.create_server(('127.0.0.1', 0))
-        cls.canary.setblocking(False)
-        cls.canary_port = cls.canary.getsockname()[1]
+        cls.canary = Canary()
+        cls.canary_port = cls.canary.port
 
     @classmethod
     def _echo_loop(cls):
@@ -167,13 +241,9 @@ class ProxyTests(unittest.TestCase):
         cls.http.shutdown()
         cls.http.server_close()
         cls.echo.close()
-        try:
-            cls.canary.accept()
-            raise AssertionError('127.0.0.1 canary received a connection')
-        except BlockingIOError:
-            pass
-        finally:
-            cls.canary.close()
+        caught = cls.canary.close()
+        if caught:
+            raise AssertionError(f'127.0.0.1 canary received a connection: {caught}')
 
     def setUp(self):
         base = os.environ.get('TMPDIR') or None
