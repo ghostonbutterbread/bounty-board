@@ -46,7 +46,7 @@ Sensitive: extensions `.har .env .hdr .body .raw .pcap(ng) .saz .pem .key .p12 .
 
 1. The files the finding records in its `poc` field; else code files named like a PoC (`poc.py`, `exploit.js`, ...) or in a `poc/` folder.
 2. With them, from the same folder: files the PoC's text names (code, archives, documents, other), modules it imports, and `requirements.txt`, `package.json`, `package-lock.json`.
-3. Never screenshots, recordings, logs, backups or sensitive files.
+3. Never screenshots or recordings. Logs, results, backups and sensitive files only when the finding itself records them as its PoC.
 
 On 234 real reports (2026-12-28, counts only): 62 have one, 51 of them a single file; the other 172 packets hold no PoC file. 0.07 ms each on average.
 
