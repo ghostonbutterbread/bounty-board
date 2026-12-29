@@ -187,6 +187,12 @@
         target: f.report?.target || f.target, other: f.report ? f.target : null, finding: f }))],
       ['Reports', (r.reports || []).map(x => ({ icon: 'fa-file-text-o', title: x.title, ranges: x.title_ranges, subtitle: `${x.path} · ${place(x)}${x.owner_fids?.length ? ` · finding ${x.owner_fids[0]}` : ''}`, snippet: x.snippet, snippetRanges: x.snippet_ranges, target: x.target, report: x }))],
     ];
+    // Enter opens the first row. A program leads only when it is what was typed: its name in full, or the start
+    // of a name that no title below has as a word ("xss" is a kind of finding before it is part of "xsslab").
+    const typed = String(data.query || q).trim().toLowerCase();
+    const named = (r.programs || []).some(p => p.name.toLowerCase() === typed);
+    const asWord = text => ` ${String(text || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `.includes(` ${typed.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `);
+    if (!named && [...(r.findings || []), ...(r.reports || [])].some(x => asWord(x.title))) groups.push(groups.shift());
     const state = data.index_state; indexing = state === 'building';
     const total = Object.values(data.counts || {}).reduce((a, b) => a + b, 0);
     const bits = [`${total} match${total === 1 ? '' : 'es'}`];

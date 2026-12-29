@@ -32,6 +32,7 @@ Fast search across programs, findings and reports, with direct navigation, and a
 - Results are built with DOM nodes and `textContent`; highlights are `<mark>` nodes from server ranges. Report text never reaches `innerHTML`.
 - Empty query shows recent searches (localStorage `bounty-board-recent-searches`, 8 max, clearable) and a jump-to-program list.
 - **Enter always means what is typed.** Recent searches leave the list with the first letter. An Enter before the answer is there waits for it and then opens the best match; typing on, the arrows or Esc take it back.
+- **Enter opens a report where there is one.** Programs lead the list only when the typed text is a program's full name, or the start of one that no finding or report title has as a word; otherwise they come last ("xss" used to open a program called "xsslab").
 - **While the index is being built** the palette asks every 0.7 s (1.5 s after ten seconds) until it is done, the row picked with the arrows stays picked, and an early Enter opens the best match at the end, because a half-read index can miss it.
 - Finding result: opens the finding's report (or its evidence when there is no report yet) and offers "Show finding". **Show in findings** on the row, or Shift+Enter, goes to the findings list with the row highlighted; so does a finding with neither. Report result: opens Reports on it and offers "Show finding" for the owner.
 - Esc and selection restore focus to the prior element if it still exists, else `#main`. The module never moves focus in `afterRender`.

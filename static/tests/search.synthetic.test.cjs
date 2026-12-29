@@ -163,6 +163,31 @@ test('palette is safe, restores focus on Esc, leaves an editor intact, keeps rec
   });
 });
 
+test('Enter opens a report, not a program that only starts with the typed word',{timeout:60000},async()=>{
+  await withBoard(async({page})=>{
+    let name='profilelab';
+    await page.route('**/api/search?q=prof*',async route=>{
+      const response=await route.fetch(), data=await response.json();
+      data.results.programs=[{kind:'program',id:'web_bounty/globex',name,family:'web_bounty',lanes:['web'],finding_count:0,report_count:0,score:80,title_ranges:[],target:{program:'web_bounty/globex',section:'findings'}}];
+      await route.fulfill({response,json:data});
+    });
+    const groups=()=>page.locator('.search-group-title').allTextContents();
+    await openPalette(page,'profile');
+    assert.deepEqual(await groups(),['Findings','Reports','Programs']);
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#report-select')?.value==='confirmed/xss-profile.md');
+    // The start of the name that no title has as a word, and the full name, still lead to the program.
+    await openPalette(page,'prof');
+    assert.equal((await groups())[0],'Programs');
+    await page.keyboard.press('Escape');
+    name='profile';
+    await openPalette(page,'profile');
+    assert.equal((await groups())[0],'Programs');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#program-select')?.value==='web_bounty/globex');
+  });
+});
+
 test('Enter before the answer opens what is typed, never the last search',{timeout:60000},async()=>{
   await withBoard(async({page})=>{
     await openPalette(page,'zebra');await page.keyboard.press('Enter');
