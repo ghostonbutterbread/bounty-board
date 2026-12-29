@@ -163,6 +163,8 @@
       const again = index >= 0 ? pane.querySelectorAll('[data-line]')[index] : null;
       if (again) pane.scrollTop += again.getBoundingClientRect().top - pane.getBoundingClientRect().top - offset;
       else pane.scrollTop = top;
+      // For a page render before the bars are back (restoreScroll): the pixels are off by their height then.
+      s.panePlaces[paneKind(pane)] = again ? {index, offset, until: performance.now() + 2000} : null;
       // A shorter text clamps the scroll; that is not the person scrolling.
       if (pane === sidePane(s)) s.ignorePane = {top: pane.scrollTop, until: performance.now() + 200};
     };
@@ -173,6 +175,7 @@
 
   // -- report view ------------------------------------------------------------
   const previewOn = s => !!(s.mde.isPreviewActive() || s.mde.toolbarElements?.preview?.classList.contains('active'));
+  const paneKind = pane => pane.classList.contains('editor-preview-side') ? 'side' : 'full';
   const sideOn = s => s.cm.getWrapperElement().classList.contains('CodeMirror-sided');
   const sidePane = s => { const pane = s.cm?.getWrapperElement().nextElementSibling; return pane?.classList.contains('editor-preview-side') ? pane : null; };
   const fullPane = s => { const pane = s.cm?.getWrapperElement().lastElementChild; return pane?.classList.contains('editor-preview-full') ? pane : null; };
@@ -279,6 +282,7 @@
     const pane = sidePane(s);
     if (s.closed || !pane || !sideOn(s) || !pane.clientHeight) return;
     const info = s.cm.getScrollInfo(), end = {e: info.height, p: pane.scrollHeight}, points = anchors(s, pane);
+    s.panePlaces.side = null; // it goes somewhere else now
     if (source === 'editor') {
       const max = info.height - info.clientHeight;
       setPaneTop(s, pane, info.top <= 0 ? 0 : info.top >= max - 1 ? pane.scrollHeight : mapScroll(points, 'e', 'p', info.top, end));
@@ -312,6 +316,8 @@
     if (!skip && (s.panePointer || performance.now() - s.paneInput < 1000)) queueSync(s, 'preview');
   }
   function onPaneInput(s, event) {
+    const pane = event.target.closest?.('.editor-preview-side, .editor-preview-full');
+    if (pane) s.panePlaces[paneKind(pane)] = null;
     if (!event.target.closest?.('.editor-preview-side')) return;
     if (event.type === 'pointerdown') s.panePointer = true;
     s.paneInput = performance.now();
@@ -350,8 +356,14 @@
       s.ignoreEditor = {top: s.cm.doc.scrollTop, until: performance.now() + 200};
     }
     const side = sidePane(s), full = fullPane(s);
-    if (side && Math.abs(side.scrollTop - s.paneTops.side) > 1) setPaneTop(s, side, s.paneTops.side);
-    if (full && Math.abs(full.scrollTop - s.paneTops.full) > 1) full.scrollTop = s.paneTops.full;
+    // Just redrawn: back to the same block, whether or not the terminal's bars above it are there again.
+    const topOf = (pane, kind) => {
+      const place = s.panePlaces[kind], block = place && performance.now() < place.until ? pane.querySelectorAll('[data-line]')[place.index] : null;
+      return block ? pane.scrollTop + block.getBoundingClientRect().top - pane.getBoundingClientRect().top - place.offset : s.paneTops[kind];
+    };
+    const sideTop = side && topOf(side, 'side'), fullTop = full && topOf(full, 'full');
+    if (side && Math.abs(side.scrollTop - sideTop) > 1) setPaneTop(s, side, sideTop);
+    if (full && Math.abs(full.scrollTop - fullTop) > 1) full.scrollTop = fullTop;
   }
 
   // Bar and toolbar heights size the Split and Preview panes (live-editor.css);
@@ -702,7 +714,7 @@
       blocked: false, error: null, copies: [], review: null, resolvingCopy: null, after: null, lastStatus: null, recovered: false,
       recovering: false, pendingRemote: false, epoch: 0, retryDelay: 0, streamDelay: 0, timer: null, es: null,
       parked: false, closed: false, hadFocus: false, history: {open: false, events: [], more: false, view: null},
-      orphans: [], storageError: false, paneTops: {side: 0, full: 0}, paneInput: 0, panePointer: false, observers: [], seen: 0, heartbeat: 0, opened: false,
+      orphans: [], storageError: false, paneTops: {side: 0, full: 0}, panePlaces: {side: null, full: null}, paneInput: 0, panePointer: false, observers: [], seen: 0, heartbeat: 0, opened: false,
     };
     s.backupKey = backupPrefix(s) + CLIENT;
     el.addEventListener('click', event => onClick(s, event));

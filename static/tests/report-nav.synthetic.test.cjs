@@ -276,8 +276,6 @@ test('Refresh on an open report keeps the page: view, scroll, drawer and session
     await page.getByText('Refreshed. The page was kept as it was.').waitFor({timeout:20000});
     await page.locator('[data-report-row]').filter({hasText:'example-com-new-D12.md'}).waitFor();
     await page.locator('#live-report-host .editor-preview-side').filter({hasText:'Appended by an agent before Refresh.'}).waitFor();
-    // The terminal's block bars come back a frame after the preview is redrawn; until then its scrollTop differs.
-    await page.waitForFunction(top=>Math.abs(document.querySelector('#live-report-host .editor-preview-side').scrollTop-top)<=40,before.preview,{timeout:5000}).catch(()=>{});
     const after=await page.evaluate(()=>{const cm=document.querySelector('#live-report-host .CodeMirror').CodeMirror;
       return {same:document.querySelector('[data-live-session]')===window.__session,term:window.BoardTerminal.term===window.__term,drawer:!document.querySelector('#term-drawer').hidden,
         view:document.querySelector('[data-live-session]').dataset.view,y:scrollY,editor:cm.getScrollInfo().top,preview:document.querySelector('#live-report-host .editor-preview-side').scrollTop};});
@@ -429,6 +427,38 @@ test('outside writes show in Edit, Split and Preview, focused or not; a silently
       await page.getByText('Updated with changes saved elsewhere').waitFor();
       assert.deepEqual(page.errors,[]);
     } finally {proxy.close();}
+  });
+});
+
+test('a page render right after the preview is redrawn keeps the same block in view',{timeout:120000},async()=>{
+  await withAgentFixture('tailnet',async({base,file,page:open})=>{
+    const page=await open();
+    await openReport(page,base);
+    await mode(page,'split').click();
+    await page.locator('#live-report-host .editor-preview-side.editor-preview-active-side [data-term-controls]').first().waitFor();
+    await cmEval(page,(cm,line)=>cm.scrollTo(null,cm.heightAtLine(line,'local')),lineOf(file,'token25 '));
+    await page.waitForTimeout(400);
+    const seen=await page.evaluate(async()=>{
+      const pane=()=>document.querySelector('#live-report-host .editor-preview-side'), bars=()=>pane().querySelectorAll('[data-term-controls]').length;
+      const session=[...window.BoardLiveEditor.sessions.values()][0], cm=session.cm, all=[];
+      let ctx;window.registerBoardModule({name:'probe',afterRender(c){ctx=c;}});ctx.render();
+      const frame=()=>new Promise(r=>requestAnimationFrame(r));
+      await frame();await frame();
+      const firstVisible=()=>{const box=pane().getBoundingClientRect(), blocks=[...pane().querySelectorAll('[data-line]')], at=blocks.findIndex(el=>el.getBoundingClientRect().bottom>box.top+1);return {at,y:Math.round(blocks[at].getBoundingClientRect().top-box.top)};};
+      all.push({bars:bars(),...firstVisible()});
+      cm.replaceRange('\nOne more line.\n',{line:cm.lastLine()});
+      const short=pane().scrollTop, without=bars(); // the bars are gone until the next frame
+      while(!bars())await frame();
+      session.paneTops.side=short; // the scroll event for the bars' return has not come yet
+      ctx.render();
+      all.push({bars:bars(),...firstVisible()});
+      return {all,without};
+    });
+    assert.ok(seen.all[0].bars>0&&seen.without===0,JSON.stringify(seen));
+    assert.equal(seen.all[1].bars,seen.all[0].bars);
+    assert.equal(seen.all[1].at,seen.all[0].at,JSON.stringify(seen));
+    assert.ok(Math.abs(seen.all[1].y-seen.all[0].y)<=2,JSON.stringify(seen));
+    assert.deepEqual(page.errors,[]);
   });
 });
 
