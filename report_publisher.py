@@ -11,11 +11,8 @@ import os
 import stat
 from pathlib import Path
 
-# The directory cache is invalidated by inode or directory metadata changes.
-# A scan counts every immediate entry, including crash remnants and symlinks.
 DEFAULT_MAX_OPERATIONS = 1000
 DEFAULT_MIN_FREE_BYTES = 1024 ** 3
-_capacity_counts = {}
 
 
 def _directory_version(st):
@@ -23,17 +20,17 @@ def _directory_version(st):
 
 
 def _operation_count(fd):
-    before = os.fstat(fd)
-    version = _directory_version(before)
-    cached = _capacity_counts.get((before.st_dev, before.st_ino))
-    if cached is not None and cached[0] == version:
-        return cached[1]
+    """Every immediate entry, crash remnants and symlinks included, counted anew each time.
+
+    Not cached by the directory's times: they come from a coarse clock, so an
+    entry another process has just added often leaves them unchanged. A count of
+    1000 entries takes about a millisecond.
+    """
+    version = _directory_version(os.fstat(fd))
     with os.scandir(fd) as entries:
         count = sum(1 for _ in entries)
-    after = os.fstat(fd)
-    if _directory_version(after) != version:
+    if _directory_version(os.fstat(fd)) != version:
         raise OSError('publication directory changed during capacity scan')
-    _capacity_counts[(before.st_dev, before.st_ino)] = (version, count)
     return count
 
 
@@ -213,8 +210,6 @@ def publish(root, relative, store_root, key, request_id, observed, draft, hook=N
         except FileExistsError:
             return inspect(root, relative, op)
         os.fsync(afd)
-        current = os.fstat(afd)
-        _capacity_counts[(current.st_dev, current.st_ino)] = (_directory_version(current), count + 1)
         ofd = os.open(opid, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=afd)
     finally:
         os.close(afd)

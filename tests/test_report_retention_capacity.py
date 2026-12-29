@@ -44,7 +44,7 @@ def _competing_publish(root, private, index, gate, output):
 
 
 class RetentionCapacityTests(unittest.TestCase):
-    def test_cached_count_invalidates_after_other_process_publication(self):
+    def test_count_includes_an_operation_another_process_has_just_added(self):
         ctx = multiprocessing.get_context('spawn')
         for run in range(3):
             with self.subTest(run=run), tempfile.TemporaryDirectory() as tmp:
@@ -110,21 +110,19 @@ class RetentionCapacityTests(unittest.TestCase):
             self.assertEqual(source.read_text(), 'original\n')
             self.assertEqual(list(outside.iterdir()), [])
 
-    def test_crash_remnant_counts_and_sequential_saves_reuse_count(self):
+    def test_crash_remnant_counts_with_sequential_saves(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'source'; root.mkdir()
             private = Path(tmp) / 'private'; private.mkdir(mode=0o700)
             area = private / 'publication'; area.mkdir(mode=0o700)
             (area / 'crashed').mkdir()
             source = root / 'report.md'; source.write_text('original\n')
-            with mock.patch.object(report_publisher.os, 'scandir', wraps=os.scandir) as scans:
-                one = report_publisher.publish(root, 'report.md', private, 'key', 'one', 'original\n', 'first\n', max_operations=3, min_free_bytes=0)
-                two = report_publisher.publish(root, 'report.md', private, 'key', 'two', 'first\n', 'second\n', max_operations=3, min_free_bytes=0)
-                three = report_publisher.publish(root, 'report.md', private, 'key', 'three', 'second\n', 'third\n', max_operations=3, min_free_bytes=0)
-                self.assertEqual([one['state'], two['state'], three['state']], ['published', 'published', 'capacity'])
-                self.assertEqual(scans.call_count, 1)
-                self.assertTrue((area / 'crashed').is_dir())
-                self.assertEqual(source.read_text(), 'second\n')
+            one = report_publisher.publish(root, 'report.md', private, 'key', 'one', 'original\n', 'first\n', max_operations=3, min_free_bytes=0)
+            two = report_publisher.publish(root, 'report.md', private, 'key', 'two', 'first\n', 'second\n', max_operations=3, min_free_bytes=0)
+            three = report_publisher.publish(root, 'report.md', private, 'key', 'three', 'second\n', 'third\n', max_operations=3, min_free_bytes=0)
+            self.assertEqual([one['state'], two['state'], three['state']], ['published', 'published', 'capacity'])
+            self.assertTrue((area / 'crashed').is_dir())
+            self.assertEqual(source.read_text(), 'second\n')
 
     def test_full_capacity_preserves_changed_retained_inode(self):
         with tempfile.TemporaryDirectory() as tmp:
