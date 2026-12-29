@@ -7,6 +7,13 @@ const os = require('node:os');
 const {spawn} = require('node:child_process');
 const {chromium} = require('playwright');
 
+// Requests a test still holds back when it ends are not a failure.
+async function closeBrowser(browser){
+  if(!browser)return;
+  for(const page of browser.contexts().flatMap(c=>c.pages()))await page.unrouteAll({behavior:'ignoreErrors'});
+  await browser.close();
+}
+
 test('report index warning survives later lane apply and clears after refresh', {timeout:30000}, async()=>{
   assert.notEqual(process.getuid(),0,'permission regression requires nonroot');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'br-'));
@@ -54,7 +61,7 @@ test('report index warning survives later lane apply and clears after refresh', 
     assert.equal(await page.locator('.summary-line > div').filter({hasText:'Reports'}).locator('strong').innerText(),'1');
   } finally {
     if(release)release();fs.writeFileSync(path.join(root,'release'),'released');
-    if(browser)await browser.close();child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));
+    await closeBrowser(browser);child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));
     try{fs.chmodSync(hidden,0o700);}catch{}fs.rmSync(root,{recursive:true,force:true});
   }
 });
@@ -108,7 +115,7 @@ test('lane-first warnings retain their owners until complete snapshot replaces t
     assert.equal(await page.locator('.summary-line > div').filter({hasText:'Reports'}).locator('strong').innerText(),'1');
   } finally {
     if(releaseFull)releaseFull();fs.writeFileSync(path.join(root,'release'),'released');
-    if(browser)await browser.close();child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));
+    await closeBrowser(browser);child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));
     try{fs.chmodSync(hidden,0o700);}catch{}fs.rmSync(root,{recursive:true,force:true});
   }
 });
@@ -136,7 +143,7 @@ test('deferred selected lane rejects a root swap before apply', {timeout:30000},
     assert.equal(await page.getByText('alpha finding',{exact:true}).count(),0);
   } finally {
     if(release)release();fs.writeFileSync(path.join(root,'release'),'released');
-    if(browser)await browser.close();child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
+    await closeBrowser(browser);child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
   }
 });
 
@@ -174,7 +181,7 @@ test('deferred selected apply from an earlier A cannot apply after A-B-A', {time
     await page.getByText('alpha finding',{exact:true}).waitFor({timeout:5000});
   } finally {
     if(releaseFirst)releaseFirst();if(releaseSecond)releaseSecond();fs.writeFileSync(path.join(root,'release'),'released');
-    if(browser)await browser.close();child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
+    await closeBrowser(browser);child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
   }
 });
 
@@ -199,7 +206,7 @@ test('selected report body received before root swap is never rendered', {timeou
     assert.equal(await page.locator('.CodeMirror').count(),0);
   } finally {
     if(release)release();fs.writeFileSync(path.join(root,'release'),'released');
-    if(browser)await browser.close();child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
+    await closeBrowser(browser);child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
   }
 });
 
@@ -224,6 +231,6 @@ test('selected report index received before root swap is never rendered', {timeo
     assert.equal(await page.locator('#report-select, .CodeMirror').count(),0);
   } finally {
     if(release)release();fs.writeFileSync(path.join(root,'release'),'released');
-    if(browser)await browser.close();child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
+    await closeBrowser(browser);child.kill('SIGTERM');await new Promise(resolve=>child.exitCode!==null||child.signalCode!==null?resolve():child.once('exit',resolve));fs.rmSync(root,{recursive:true,force:true});
   }
 });

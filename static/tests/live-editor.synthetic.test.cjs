@@ -107,6 +107,8 @@ test('outside write appears in an idle editor with a notice',{timeout:60000},asy
   const a=await (await env.context()).newPage();
   await open(a,env.base);
   await a.evaluate(()=>{const cm=document.querySelector('#live-report-host .CodeMirror').CodeMirror;cm.focus();cm.setCursor({line:6,ch:3});});
+  // Changes made while the report is still opening are simply part of it, without a notice.
+  await a.waitForFunction(()=>{const s=[...window.BoardLiveEditor.sessions.values()][0];return s?.opened&&!s.refreshing;},null,{timeout:15000});
   outsideWrite(env.report,ORIGINAL.replace('Intro line.','Intro from an agent.'));
   await waitValue(a,v=>v.includes('Intro from an agent.'),'outside change applied');
   await a.getByText('Updated outside the Board').waitFor();

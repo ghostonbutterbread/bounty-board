@@ -729,6 +729,7 @@ test('a finished agent clears in Herdr when it is opened or used, never from an 
     const id=await page.evaluate(()=>window.BoardTerminal.activeTab());
     await waitTab(page,id,/ATTACHED w1:p4/,'attached');
     await becomes('idle','opening it clears it');
+    for(let i=0;i<80&&read().focused_pane_id!=='w1:p2';i++)await page.waitForTimeout(50); // the step after clearing it
     assert.equal(read().focused_pane_id,'w1:p2','Herdr went back to where it was');
     // It finishes again with the mouse resting in the open view and the page moving under it: nobody is there.
     const box=await page.locator(`[data-term-tab-screen="${id}"]`).boundingBox(), x=box.x+box.width/2, y=box.y+box.height/2;
@@ -1028,6 +1029,7 @@ test('agents page: rename, stop, saved conversation, resume, open, clean up; Her
     // Open: the report, on its Agent tab, named.
     await page.locator('[data-ag-sandbox] [data-ag-open]').first().click();
     await page.waitForFunction(()=>window.BoardTerminal.activeTab()==='agent',null,{timeout:20000});
+    await page.locator('[data-term-tab-select="agent"]').filter({hasText:'SQLi helper'}).waitFor({timeout:15000}); // the name comes with the next status
     assert.equal(await page.locator('[data-term-tab-select="agent"]').textContent(),'Agent · SQLi helper');
     const text=await waitTab(page,'agent',/ARGV \["--continue", ?"--model", ?"claude-opus-5"/,'resumed with --continue');
     assert.doesNotMatch(text,/"--", ?"Read/,'no new task message on resume');
