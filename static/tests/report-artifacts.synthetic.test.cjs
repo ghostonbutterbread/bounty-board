@@ -141,8 +141,88 @@ test('live report view mounts the artifacts panel and handles unavailable report
     assert.equal(await page.locator('#live-report-host').count(),1);
     assert.match(await page.locator('#report-artifacts-host h3').textContent(),/Artifacts \(11\)/);
     await page.route('**/api/report-artifacts?*',route=>route.fulfill({status:404,contentType:'application/json',body:'{"error":"artifact_not_found_or_unavailable"}'}));
+    // A failed reload says so on the button and keeps the list that was there.
     await page.locator('[data-artifacts-refresh]').click();
+    await page.locator('[data-artifacts-refresh]').getByText('Reload failed').waitFor();
+    assert.match(await page.locator('#report-artifacts-host h3').textContent(),/Artifacts \(11\)/);
+    // Without a list to keep, the panel says it.
+    await page.locator('#report-select').selectOption('findings/confirmed/F2 - HIGH - sample.md');
     await page.getByText('The artifact list failed to load for this report. Reload the list to retry.').waitFor();
+    assert.equal(await page.locator('[data-poc-download]').getAttribute('aria-disabled'),'true');
+    assert.deepEqual(errors,[]);
+  });
+});
+
+test('Reload list keeps the page, open previews, a playing video and the focus where they are',{timeout:60000},async()=>{
+  await withBoard('live',async({page,base,lane,errors})=>{
+    await page.setViewportSize({width:1000,height:560});
+    await openReport(page,base,'F1/REPORT.md');
+    const host=page.locator('#report-artifacts-host'), button=host.locator('[data-artifacts-refresh]');
+    await host.locator('[data-artifact-preview="reports/F1/evidence/notes.txt"]').click();
+    await host.getByText(/Showing the first 64 KB of/).waitFor();
+    await host.locator('[data-artifact-preview="reports/F1/poc/demo.mp4"]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-artifact="reports/F1/poc/demo.mp4"] video')?.readyState>=1);
+    await page.evaluate(()=>{document.querySelector('[data-artifact="reports/F1/evidence/notes.txt"] pre').scrollTop=300;window.__video=document.querySelector('[data-artifact="reports/F1/poc/demo.mp4"] video');window.__video.loop=true;window.__video.muted=true;return window.__video.play();});
+    const place=artifact=>page.evaluate(a=>({row:Math.round(document.querySelector(`[data-artifact="${a}"]`).getBoundingClientRect().top),page:Math.round(scrollY),pre:document.querySelector('[data-artifact="reports/F1/evidence/notes.txt"] pre').scrollTop,playing:document.contains(window.__video)&&!window.__video.paused}),artifact);
+    const slow=async route=>{await new Promise(r=>setTimeout(r,400));await route.continue();};
+    // Reload with the button at the top of the window, and with a row further down in view.
+    for(const [top,artifact] of [['[data-artifacts-refresh]','reports/F1/poc/demo.mp4'],['[data-artifact="reports/F1/evidence/notes.txt"]','reports/F1/evidence/notes.txt']]){
+      await page.locator(top).first().evaluate(el=>scrollTo(0,el.getBoundingClientRect().top+scrollY-120));
+      const before=await place(artifact);
+      assert.ok(before.page>0,'scrolled');
+      await page.route('**/api/report-artifacts?*',slow);
+      await button.evaluate(el=>{el.focus({preventScroll:true});el.click();});
+      await page.waitForTimeout(150);
+      assert.equal(await button.getAttribute('aria-busy'),'true');
+      assert.deepEqual(await place(artifact),before,'nothing moves while it reads');
+      await button.getByText('Up to date').waitFor();
+      assert.deepEqual(await place(artifact),before,'nor when nothing changed');
+      assert.ok(await button.evaluate(el=>document.activeElement===el),'focus stays');
+      await page.unroute('**/api/report-artifacts?*',slow);
+    }
+    // New files above the reader: the row being read stays where it is, and is not rebuilt.
+    const before=await place('reports/F1/evidence/notes.txt');
+    for(const name of ['a1.py','a2.py','a3.py'])fs.writeFileSync(path.join(lane,'reports/F1/poc',name),'print(1)\n');
+    await button.evaluate(el=>el.click());
+    await host.locator('[data-artifact="reports/F1/poc/a3.py"]').waitFor();
+    const after=await place('reports/F1/evidence/notes.txt');
+    assert.ok(Math.abs(after.row-before.row)<=1,`row moved from ${before.row} to ${after.row}`);
+    assert.deepEqual([after.pre,after.playing],[before.pre,true]);
+    // The file being read changed: its preview shows the new text and the row stays.
+    fs.writeFileSync(path.join(lane,'reports/F1/evidence/notes.txt'),'new notes\n');
+    await button.evaluate(el=>el.click());
+    await page.waitForFunction(()=>document.querySelector('[data-artifact="reports/F1/evidence/notes.txt"] pre')?.textContent==='new notes\n');
+    assert.ok(Math.abs((await place('reports/F1/evidence/notes.txt')).row-before.row)<=1);
+    assert.deepEqual(errors,[]);
+  });
+});
+
+test('Download PoC: one file as itself, more as a zip, and a reason when there is none',{timeout:60000},async()=>{
+  await withBoard('live',async({page,base,lane,errors})=>{
+    await openReport(page,base,'F1/REPORT.md');
+    const button=page.locator('.live-bar-actions [data-poc-download]');
+    await page.locator('[data-poc-download][aria-disabled="false"]').waitFor();
+    assert.equal(await page.locator('[data-poc-download]').count(),1);
+    assert.match(await button.getAttribute('title'),/^Download F1-replay\.js \(/,'the file the finding records');
+    const download=async()=>(await Promise.all([page.waitForEvent('download'),button.click()]))[0];
+    let got=await download();
+    assert.equal(got.suggestedFilename(),'F1-replay.js');
+    assert.deepEqual(fs.readFileSync(await got.path()),fs.readFileSync(path.join(lane,'evidence/F1-replay.js')));
+    if(shots)await page.locator('.live-bar').screenshot({path:path.join(shots,'download-poc.png')});
+    // Without a recorded one: the files in poc/, without the recording next to them.
+    const ledger=path.join(lane,'ledgers/ledger.json'), data=JSON.parse(fs.readFileSync(ledger,'utf8'));
+    for(const finding of data.findings)delete finding.poc;
+    fs.writeFileSync(ledger,JSON.stringify(data));
+    await page.waitForFunction(()=>/2 files as a zip: exploit\.py, payload\.js/.test(document.querySelector('[data-poc-download]').title),null,{timeout:12000});
+    got=await download();
+    assert.equal(got.suggestedFilename(),'F1-poc.zip');
+    const names=require('node:child_process').execFileSync('python3',['-c','import sys,zipfile;print(" ".join(zipfile.ZipFile(sys.argv[1]).namelist()))',await got.path()],{encoding:'utf8'}).trim();
+    assert.equal(names,'F1-poc/exploit.py F1-poc/payload.js');
+    // None at all.
+    await page.locator('#report-select').selectOption('findings/confirmed/F2 - HIGH - sample.md');
+    await page.waitForFunction(()=>/^No PoC file in this report/.test(document.querySelector('[data-poc-download]').title));
+    assert.equal(await button.getAttribute('aria-disabled'),'true');
+    assert.equal(await button.getAttribute('href'),null);
     assert.deepEqual(errors,[]);
   });
 });

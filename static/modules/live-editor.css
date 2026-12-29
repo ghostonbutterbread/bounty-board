@@ -49,6 +49,11 @@
 .live-editor .message .button{margin:6px 6px 0 0}
 .live-editor .message textarea{display:block;width:100%;margin:6px 0}
 .live-conflict-list{margin:6px 0;padding-left:20px}
+.live-conflict-list li+li{margin-top:var(--space-3)}
+.live-side{margin:6px 0}
+.live-side-text{max-height:9em;overflow:auto;margin:0;padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text);font:var(--text-sm)/1.5 var(--font-mono,monospace);white-space:pre-wrap;overflow-wrap:anywhere}
+.live-side-text mark{background:var(--warning-soft);color:inherit;box-shadow:0 0 0 1px var(--warning)}
+.live-side .hint{margin-left:8px}
 .live-editor .CodeMirror .live-conflict-marker{background:var(--warning-soft)}
 .live-editor .CodeMirror .live-conflict-mine{background:var(--accent-soft)}
 .live-editor .CodeMirror .live-conflict-saved,.live-editor .CodeMirror .live-conflict-base{background:var(--surface-3)}

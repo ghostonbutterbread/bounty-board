@@ -29,11 +29,15 @@ import stat
 from pathlib import PurePosixPath
 from urllib.parse import unquote, quote
 
+from report_evidence import is_evidence, recorded_paths
+from report_packets import packet_folder, plan
+
 FOLDER_MARKERS = {'report.md', 'evidence.md'}
 FIELD_NAMES = ('poc', 'evidence', 'artifacts', 'attachments', 'evidence_files', 'files')
 MAX_DEPTH = 4
 MAX_SCANNED = 2000
 MAX_LISTED = 500
+MAX_LINKS = 20
 MAX_ZIP_BYTES = 512 * 1024 * 1024
 CHUNK = 64 * 1024
 
@@ -100,6 +104,54 @@ def content_disposition(kind, name):
     """RFC 6266/5987 header with an ASCII fallback and a UTF-8 filename*."""
     fallback = re.sub(r'[^A-Za-z0-9._-]', '_', name)[:150].strip('.') or 'artifact'
     return f'{kind}; filename="{fallback}"; filename*=UTF-8\'\'{quote(name, safe="")}'
+
+
+# -- the report's PoC ------------------------------------------------------------
+POC_NAME = re.compile(r'(^|[^a-z])(pocs?|exploit|repro(duce|duction)?)([^a-z]|$)', re.I)
+POC_FOLDER = re.compile(r'(^|/)pocs?/', re.I)
+POC_SETUP = {'requirements.txt', 'package.json', 'package-lock.json'}
+POC_READ = 1_000_000
+
+
+def poc_files(lane_fd, found):
+    """The files someone needs to run this report's PoC, out of ``associate()``'s artifacts.
+
+    The files the finding records as ``poc``; else the code files named like one (``poc.py``,
+    ``d3_poc.js``) or kept in a ``poc/`` folder. With them comes what they use from their own folder:
+    files they name (``attacker.html``, a module they import) and their package list. Screenshots,
+    logs, results and backups (``poc.py.bak``) stay out."""
+    items = found['artifacts']
+    prefix = len(found['folder']) + 1 if found['folder'] else 0
+    chosen = [a for a in items if any(r['reason'] == 'finding_field' and r['detail'].startswith('poc of ') for r in a['reasons'])
+              and a['category'] not in ('image', 'video', 'audio')]
+    if not any(a['category'] == 'code' for a in chosen):
+        chosen += [a for a in items if a['category'] == 'code' and a not in chosen
+                   and (POC_NAME.search(a['name']) or POC_FOLDER.search(a['relative'][prefix:]))]
+    if not chosen:
+        return []
+    texts = {}
+    for item in chosen:
+        if item['category'] != 'code':
+            continue
+        try:
+            text = _read_small(lane_fd, item['relative'], POC_READ).decode('utf-8', 'replace')
+        except (ArtifactError, OSError):
+            continue   # listed a moment ago and gone, or huge: it only cannot name its helpers
+        folder = item['relative'].rpartition('/')[0]
+        texts[folder] = texts.get(folder, '') + text + '\n'
+
+    def used(item):
+        folder, _, name = item['relative'].rpartition('/')
+        if folder not in texts or item in chosen:
+            return False
+        if name in POC_SETUP:
+            return True
+        if item['category'] not in ('code', 'archive', 'document', 'other') or (item['sensitive'] and item['category'] != 'code'):
+            return False
+        text, module = texts[folder], name[:-3] if name.endswith('.py') else None
+        return bool(name in text and re.search(rf'(?<![\w.-]){re.escape(name)}(?![\w-])', text)
+                    or module and module in text and re.search(rf'^\s*(from|import)\s+{re.escape(module)}\b', text, re.M))
+    return sorted(chosen + [a for a in items if used(a)], key=lambda a: a['relative'])
 
 
 def file_version(info):
@@ -242,8 +294,11 @@ def markdown_targets(text):
     return seen[:200]
 
 
-def _walk(lane_fd, folder, skip, out, budget):
-    """Collect regular files under a lane-relative folder via descriptors."""
+def _walk(lane_fd, folder, skip, out, budget, links=None):
+    """Collect regular files under a lane-relative folder via descriptors.
+
+    Links are never listed or followed; their paths go in ``links`` when given,
+    so the panel can say what it leaves out."""
     def visit(fd, prefix, depth):
         try:
             entries = sorted(os.scandir(fd), key=lambda e: e.name)
@@ -274,6 +329,9 @@ def _walk(lane_fd, folder, skip, out, budget):
             elif stat.S_ISREG(info.st_mode) and relative not in skip:
                 budget[0] -= 1
                 out.append(relative)
+            elif stat.S_ISLNK(info.st_mode) and links is not None:
+                budget[0] -= 1
+                links.append(relative)
     try:
         fd = _open_dir(lane_fd, folder.split('/'))
     except OSError:
@@ -284,8 +342,44 @@ def _walk(lane_fd, folder, skip, out, budget):
         os.close(fd)
 
 
+def finished_report(lane_fd, family, program, lane, report_path, findings):
+    """The packet's own report when ``report_path`` is another file of that packet, else None.
+
+    A page left open on STARTER.md learns from this that the final report was
+    written. Same rule as the report lists (report_packets.plan); a fallback main
+    (a starter or loose notes) is not a finished report."""
+    folder = packet_folder(report_path)
+    if folder is None:
+        return None
+    try:
+        fd = _open_dir(lane_fd, ['reports', folder])
+    except OSError:
+        return None
+    # plan() and recorded_paths() only read the lane's last three path parts.
+    lane_path = f'/{family}/{program}/{lane}'
+    recorded = recorded_paths(findings, lane_path)
+    files = []
+    try:
+        for name in os.listdir(fd):
+            if not name.lower().endswith('.md') or is_evidence(f'{folder}/{name}', *recorded):
+                continue
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                continue  # renamed or removed since the listing
+            if stat.S_ISREG(info.st_mode):
+                files.append((f'{folder}/{name}', info.st_mtime))
+    finally:
+        os.close(fd)
+    for main, packet in plan(files, findings, lane_path).mains.items():
+        if main != report_path and packet['tier'] != 'fallback':
+            return main
+    return None
+
+
 def associate(lane_fd, family, program, lane, report_path):
-    """Return (artifacts, notes) for ``reports/<report_path>`` in the lane."""
+    """Return the report's artifacts, notes, skipped links and finished report
+    for ``reports/<report_path>`` in the lane."""
     report_rel = 'reports/' + '/'.join(_clean_parts(report_path))
     if PurePosixPath(report_rel).suffix.lower() != '.md':
         raise ArtifactError('invalid report')
@@ -355,9 +449,10 @@ def associate(lane_fd, family, program, lane, report_path):
     elif folder is None:
         notes.append('flat_reports_root')
     budget = [MAX_SCANNED]
+    links = []
     if folder:
         found = []
-        _walk(lane_fd, folder, {report_rel}, found, budget)
+        _walk(lane_fd, folder, {report_rel}, found, budget, links)
         for relative in found:
             add(relative, 'report_folder', why)
 
@@ -421,7 +516,9 @@ def associate(lane_fd, family, program, lane, report_path):
         })
     if len(reasons) > MAX_LISTED or budget[0] <= 0:
         notes.append('truncated')
-    return {'report': report_rel, 'folder': folder, 'artifacts': artifacts, 'notes': notes}
+    return {'report': report_rel, 'folder': folder, 'artifacts': artifacts, 'notes': notes,
+            'links': [relative[len(folder) + 1:] for relative in links[:MAX_LINKS]],
+            'finished_report': finished_report(lane_fd, family, program, lane, report_path, findings)}
 
 
 def _list_names(lane_fd, folder):

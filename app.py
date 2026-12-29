@@ -1640,12 +1640,15 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 base = payload.get('base')
                 if not isinstance(base, str) or not sha.fullmatch(base):
                     raise ValueError('invalid base')
-                allowed = {'save': {'base', 'content', 'client', 'author'}, 'restore': {'base', 'revision', 'client', 'author'},
+                after = payload.get('after')   # the closed tab whose text this one recovered
+                if after is not None and (not isinstance(after, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,64}', after)):
+                    raise ValueError('invalid client')
+                allowed = {'save': {'base', 'content', 'client', 'author', 'after'}, 'restore': {'base', 'revision', 'client', 'author'},
                            'sync-conflict': {'base', 'content', 'action', 'client', 'author'}}[view]
                 if set(payload) - allowed:
                     raise ValueError('unexpected fields')
                 if view == 'save':
-                    return self.reply(200, live.save(relative, base, payload.get('content'), author=author, client=client))
+                    return self.reply(200, live.save(relative, base, payload.get('content'), author=author, client=client, after=after))
                 if view == 'restore':
                     revision = payload.get('revision')
                     if not isinstance(revision, str) or not sha.fullmatch(revision):
@@ -1744,10 +1747,18 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                     from artifact_uploads import upload_state, mark_deletable
                     mark_deletable(self.server.artifact_uploads, found)
                     return self.reply(200, {**found, 'max_zip_bytes': ra.MAX_ZIP_BYTES,
+                                            'poc': [a['relative'] for a in ra.poc_files(lane_fd, found)],
                                             'upload': upload_state(self.server.artifact_uploads, found)})
                 if view == 'zip':
-                    return self.artifact_zip(ra, lane_fd, found, path)
-                item = next((a for a in found['artifacts'] if a['relative'] == params['artifact'][0]), None)
+                    items = [a for a in found['artifacts'] if not a['sensitive']]
+                    return self.artifact_zip(ra, lane_fd, items, path, 'artifacts')
+                if view == 'poc':   # one file as itself (the report's own commands name it), more as a zip
+                    items = ra.poc_files(lane_fd, found)
+                    if len(items) != 1:
+                        return self.artifact_zip(ra, lane_fd, items, path, 'poc', short=True)
+                    item = items[0]
+                else:
+                    item = next((a for a in found['artifacts'] if a['relative'] == params['artifact'][0]), None)
                 if item is None:
                     raise ra.ArtifactError('not associated')
                 ext = Path(item['name']).suffix.lower()
@@ -1820,17 +1831,19 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
 
-        def artifact_zip(self, ra, lane_fd, found, path):
+        def artifact_zip(self, ra, lane_fd, items, path, kind, short=False):
+            """Stream the files as one zip. ``short``: in a folder named like the zip, from the folder they share."""
             import time
             import zipfile
-            items = [a for a in found['artifacts'] if not a['sensitive']]
             if not items:
                 return self.reply(404, {'error': 'no_artifacts'})
             if sum(a['size'] for a in items) > ra.MAX_ZIP_BYTES:
                 return self.reply(413, {'error': 'archive_too_large', 'max_zip_bytes': ra.MAX_ZIP_BYTES})
             stem = Path(path).parent.name if '/' in path else Path(path).stem
             self.send_response(200)
-            self.artifact_headers('application/zip', ra.content_disposition('attachment', f'{stem or "report"}-artifacts.zip'))
+            name = f'{stem or "report"}-{kind}'
+            shared = os.path.commonpath([os.path.dirname(a['relative']) for a in items])
+            self.artifact_headers('application/zip', ra.content_disposition('attachment', f'{name}.zip'))
             self.end_headers()
             self.artifact_started = self.close_connection = True
             budget = ra.MAX_ZIP_BYTES
@@ -1842,8 +1855,10 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                         continue
                     with os.fdopen(fd, 'rb') as stream:
                         size = min(info.st_size, budget)
-                        entry = zipfile.ZipInfo(item['relative'], date_time=max(time.localtime(info.st_mtime)[:6], (1980, 1, 1, 0, 0, 0)))
+                        inside = f"{name}/{os.path.relpath(item['relative'], shared)}" if short else item['relative']
+                        entry = zipfile.ZipInfo(inside, date_time=max(time.localtime(info.st_mtime)[:6], (1980, 1, 1, 0, 0, 0)))
                         entry.compress_type = zipfile.ZIP_DEFLATED if item['category'] in ('code', 'data') else zipfile.ZIP_STORED
+                        entry.external_attr = (0o755 if info.st_mode & 0o100 else 0o644) << 16
                         entry.file_size = size
                         with archive.open(entry, 'w', force_zip64=size > 0x7fffffff) as target:
                             remaining = size
@@ -1975,8 +1990,8 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
                 except (OSError, ValueError, UnicodeError):
                     return self.reply(503, {'error': 'preferences_unavailable'})
                 return self.reply(200, {'preferences': preferences, 'revisions': revisions})
-            if url.path in ('/api/report-artifacts', '/api/report-artifact', '/api/report-artifact-media', '/api/report-artifacts.zip'):
-                return self.report_artifacts({'/api/report-artifacts': 'list', '/api/report-artifact': 'file',
+            if url.path in ('/api/report-artifacts', '/api/report-artifact', '/api/report-artifact-media', '/api/report-artifacts.zip', '/api/report-poc'):
+                return self.report_artifacts({'/api/report-artifacts': 'list', '/api/report-artifact': 'file', '/api/report-poc': 'poc',
                                               '/api/report-artifact-media': 'media', '/api/report-artifacts.zip': 'zip'}[url.path])
             if url.path.startswith('/api/live/'):
                 if live is None:

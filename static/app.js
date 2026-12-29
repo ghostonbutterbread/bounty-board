@@ -679,7 +679,7 @@
   const swapsInPlace=()=>!!(state.data?.details_deferred && !state.loading && !hasUnsaved());
   refreshButton.addEventListener('click',event=>{if(!event.shiftKey && (liveReportOpen() || swapsInPlace()))softRefresh();else load();});
   let softRefreshing=false;
-  async function softRefresh() {
+  async function softRefresh({quiet=false}={}) {
     if(state.metadataPending || pendingReportRefresh || softRefreshing || state.loading)return;
     const snapshot=state.data, generation=loadGeneration;
     softRefreshing=true;refreshButton.setAttribute('aria-busy','true');refreshButton.querySelector('.fa')?.classList.add('fa-spin');
@@ -696,7 +696,7 @@
         if(generation!==loadGeneration || state.data!==snapshot)return;
         keepParts(snapshot,data);openedObservations.clear();state.metadataErrors=[];
         state.data=data;normalizeSelection();phaseMessage('');render();
-        toast('Refreshed. The page was kept as it was.','success',{timeout:2500});
+        if(!quiet)toast('Refreshed. The page was kept as it was.','success',{timeout:2500});
       };
       if(safeToApply())apply();else phaseMessage(DEFER_REPORTS,apply);
     } catch (error) {
@@ -1733,6 +1733,35 @@
     const empty=app.querySelector('#report-filter-empty');if(empty && rowsEl.length)empty.hidden=shown>0;
     const count=app.querySelector('#report-filter-count');if(count)count.textContent=q?`${shown} of ${rowsEl.length}`:'';
   }
+  // A report written after the Board's data loaded (an agent finishing it) isn't in the lane's
+  // list yet, though Recent and the finished-report notice already link to it. Reread the data
+  // once for a linked report before calling it missing.
+  let reread=null;
+  function rereading(id) {
+    const key=JSON.stringify([state.program,state.lane,id]);
+    if(reread?.key!==key){
+      const mine=reread={key,done:false};
+      setTimeout(()=>softRefresh({quiet:true}).finally(()=>{mine.done=true;if(reread===mine && app.querySelector('[data-report-reread]'))render();}),0);
+    }
+    return !reread.done;
+  }
+  // The packet's final report arrived while this page shows its starter (or the report it
+  // replaces). Offered, not opened: the reader may be typing, or using the terminal.
+  let finished=null;
+  const finishedNotice=report=>{
+    const program=currentProgram();
+    const here=finished && report?.path===finished.path && program?.family===finished.family && program?.name===finished.program && state.lane===finished.lane;
+    const main=here && (!isPacketFile(report) || /(^|\/)starter\.md$/i.test(report.path)) ? finished.finished : '';
+    return `<div id="finished-report-host" data-finished-for="${esc(report?.path ?? '')}">${main ? `<div class="message finished-report" role="status"><span>The final report is written: <strong>${esc(main.split('/').pop())}</strong></span> <button type="button" class="button sm primary" data-open-finished="${esc(main)}">Open final report</button></div>` : ''}</div>`;
+  };
+  window.addEventListener('board:finished-report',event=>{
+    const next=event.detail;
+    if(finished && ['family','program','lane','path','finished'].every(k=>finished[k]===next[k]))return;
+    finished=next;
+    const host=app.querySelector('#finished-report-host'), report=reportById(state.report);
+    if(host && report?.path===next.path && host.dataset.finishedFor===next.path)host.outerHTML=finishedNotice(report);
+  });
+  app.addEventListener('click',event=>{const button=event.target.closest('[data-open-finished]');if(button)navigate({report:button.dataset.openFinished});});
   // Non-live report view: the heading row is a sticky bar (style.css), so the
   // Terminal and Agent buttons that modules put after the heading stay reachable
   // while scrolling a long report. The live editor has its own bar.
@@ -1744,7 +1773,9 @@
     // A report opened from a link or route that is not in this lane gets a
     // clear message (with the lane's list) instead of another report.
     const listed=listedReports(all);
-    if(state.report && state.report===state.linkedReport && !all.some(r=>String(r.id)===state.report))return `<section class="panel panel-pad"><h2>Reports</h2><div class="message warning" role="alert" data-report-missing>Report not found in this lane: <code>${esc(state.report)}</code>. It may have been moved, renamed or deleted, or the link is out of date. Choose a report below.</div>${reportBrowser(listed)}</section>`;
+    const missing=state.report && state.report===state.linkedReport && !all.some(r=>String(r.id)===state.report);
+    if(missing && rereading(state.report))return '<section class="panel panel-pad"><h2>Reports</h2><div class="state" role="status" data-report-reread>Looking for this report…</div></section>';
+    if(missing)return `<section class="panel panel-pad"><h2>Reports</h2><div class="message warning" role="alert" data-report-missing>Report not found in this lane: <code>${esc(state.report)}</code>. It may have been moved, renamed or deleted, or the link is out of date. Choose a report below.</div>${reportBrowser(listed)}</section>`;
     state.linkedReport='';
     // A packet file is opened only by its own route; the default is a listed report.
     // Without one asked for, the top of the list opens.
@@ -1761,7 +1792,7 @@
     const select=`<select id="report-select" class="report-picker">${listed.filter(r=>r.id!=null).map(r=>opt(r.id,r.path || r.title || r.id,String(r.id)===selected)).join('')}</select>`;
     // The report comes first. Its lane's list, packet files, linked items and artifacts share
     // one column beside it when the panel is wide (style.css), else follow it.
-    const head=(sticky=false)=>`${sticky ? '<div class="report-bar" data-sticky-bar><h2>Reports</h2></div>' : '<h2 class="sr-only">Reports</h2>'}<div class="report-pick"><label class="sr-only" for="report-select">Report</label>${select}<p class="hint record-value report-detail truncate" tabindex="0">${esc(detail)}</p></div>`;
+    const head=(sticky=false)=>`${sticky ? '<div class="report-bar" data-sticky-bar><h2>Reports</h2></div>' : '<h2 class="sr-only">Reports</h2>'}${finishedNotice(report)}<div class="report-pick"><label class="sr-only" for="report-select">Report</label>${select}<p class="hint record-value report-detail truncate" tabindex="0">${esc(detail)}</p></div>`;
     const page=(main,side='',sticky=false)=>`<section class="panel panel-pad report-panel"><div class="report-cols"><div class="report-main">${head(sticky)}${main}</div><div class="report-rail">${reportBrowser(listed)}${packetSwitcher(report,all)}<div id="report-linked-host"></div>${side}</div></div></section>`;
     if(state.data?.capabilities?.live_edit){
       // The live editor module owns this host; it persists across renders.
@@ -2496,7 +2527,7 @@
       ++laneGeneration;state.lane=next.lane;state.report='';state.filters=emptyFilters();
     }
     if(next.section && sections.some(([k])=>k===next.section))state.section=next.section;
-    if(next.report!==undefined){state.report=next.report;state.linkedReport=next.report;}
+    if(next.report!==undefined){state.report=next.report;state.linkedReport=next.report;reread=null;}
     state.highlight=next.highlight ?? '';state.scrollToHighlight=!!next.highlight;
     state.routeNotice=missingProgram ? `The linked program "${next.program}" was not found. Showing another program instead.` : '';
     if(state.view==='program' && next.program!==undefined && !options.fromHistory)markProgramUsed();

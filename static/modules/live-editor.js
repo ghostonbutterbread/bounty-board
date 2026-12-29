@@ -88,7 +88,7 @@
 
   function writeBackup(s) {
     try {
-      localStorage.setItem(s.backupKey, JSON.stringify({v: 1, base: s.base, text: s.cm.getValue(), client: CLIENT, updated: Date.now(), copy: s.resolvingCopy || null}));
+      localStorage.setItem(s.backupKey, JSON.stringify({v: 1, base: s.base, text: s.cm.getValue(), client: CLIENT, updated: Date.now(), copy: s.resolvingCopy || null, ...(s.after ? {after: s.after} : {})}));
       s.storageError = false;
     } catch { s.storageError = true; }
   }
@@ -387,11 +387,33 @@
     return [mine, theirs];
   }
 
-  function keepSide(s, block, side) {
-    const cm = s.cm;
+  function sideLines(s, block, side) {
     const lines = [];
     const [from, to] = side === 0 ? [block.start + 1, (block.split ?? block.mid) - 1] : [block.mid + 1, block.end - 1];
-    for (let i = from; i <= to; i++) lines.push(cm.getLine(i));
+    for (let i = from; i <= to; i++) lines.push(s.cm.getLine(i));
+    return lines;
+  }
+
+  // Both texts of one overlap, short enough to compare, with the part that differs marked.
+  const AROUND = 90, SIDE_MAX = 700;
+  function sidesHtml(s, block) {
+    const texts = [0, 1].map(side => sideLines(s, block, side).join('\n')), [a, b] = texts;
+    const max = Math.min(a.length, b.length);
+    let start = 0, end = 0;
+    while (start < max && a[start] === b[start]) start++;
+    while (end < max - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    return texts.map(text => {
+      if (!text) return '<em>These lines are removed</em>';
+      const middle = text.slice(start, text.length - end), before = text.slice(Math.max(0, start - AROUND), start), after = text.slice(text.length - end, text.length - end + AROUND);
+      // Spaces are all that differs: they need to be seen.
+      const shown = middle.length > SIDE_MAX ? `${middle.slice(0, SIDE_MAX)}…` : middle.trim() ? middle : middle.replace(/ /g, '·').replace(/\n/g, '↵\n');
+      return `${start > AROUND ? '…' : ''}${esc(before)}${shown ? `<mark>${esc(shown)}</mark>` : ''}${esc(after)}${end > AROUND ? '…' : ''}`;
+    });
+  }
+
+  function keepSide(s, block, side) {
+    const cm = s.cm;
+    const lines = sideLines(s, block, side);
     const last = block.end === cm.lastLine();
     const text = lines.map(line => line + '\n').join('');
     cm.replaceRange(last ? text.replace(/\n$/, '') : text, {line: block.start, ch: 0}, last ? {line: block.end, ch: cm.getLine(block.end).length} : {line: block.end + 1, ch: 0}, '+resolve');
@@ -401,6 +423,9 @@
     const blocks = conflictBlocks(s.cm);
     s.cm.operation(() => { for (const block of blocks.reverse()) keepSide(s, block, side); });
   }
+  const SIDES = {mine: 'Typed here', saved: 'In the file now', 'current file': 'In the report', 'Syncthing copy': 'In the Syncthing copy'};
+  const KEPT = {mine: 'your text', saved: 'the saved text', 'current file': 'the text of the report', 'Syncthing copy': 'the text of the Syncthing copy'};
+  function say(s, text) { if (ctx?.ui?.toast) ctx.ui.toast(text, 'success', {timeout: 4000}); else flash(s, text); }
 
   function highlight(s, blocks) {
     const cm = s.cm;
@@ -457,7 +482,8 @@
     paint(s);
     let result;
     try {
-      const body = {base, content: text, client: CLIENT, author: AUTHOR};
+      // after: the closed tab this text comes from. Its last save may have worked without it hearing so.
+      const body = {base, content: text, client: CLIENT, author: AUTHOR, ...(s.after && !copy ? {after: s.after} : {})};
       result = copy ? await call('sync-conflict', s.sel, {name: copy}, {...body, action: 'apply'}) : await call('save', s.sel, {}, body);
     } catch (error) {
       s.inflight = null;
@@ -482,6 +508,7 @@
       }
     } else {
       if (copy) s.resolvingCopy = null;
+      s.after = null;
       s.epoch++;
       if (unchanged) {
         applyText(s, result.content);
@@ -490,7 +517,7 @@
         s.lastStatus = result.status;
         clearBackup(s);
         if (result.status === 'merged') flash(s, 'Merged with changes saved elsewhere.');
-        if (s.recovering) { s.recovering = false; s.recovered = true; }
+        if (s.recovering || (s.recovered && !s.recoveredAs)) { s.recovering = false; s.recovered = true; s.recoveredAs = result.revision; }
       } else {
         // The server stored what was sent; newer typing is saved on top of it.
         s.base = result.sent_revision;
@@ -667,7 +694,7 @@
     const s = {
       sel, key: keyOf(sel), root: rootTag(), el, mde: null, cm: null, base: null, editable: false, reason: null,
       ready: false, dirty: false, inflight: null, conflict: false, blocks: [], marks: [], offline: false, missing: false,
-      blocked: false, error: null, copies: [], review: null, resolvingCopy: null, lastStatus: null, recovered: false,
+      blocked: false, error: null, copies: [], review: null, resolvingCopy: null, after: null, lastStatus: null, recovered: false,
       recovering: false, pendingRemote: false, epoch: 0, retryDelay: 0, streamDelay: 0, timer: null, es: null,
       parked: false, closed: false, hadFocus: false, history: {open: false, events: [], more: false, view: null},
       orphans: [], storageError: false, paneTops: {side: 0, full: 0}, paneInput: 0, panePointer: false, observers: [], seen: 0, heartbeat: 0, opened: false,
@@ -765,10 +792,12 @@
       if (!s.editable) { s.orphans.push({key, text: backup.text}); continue; }
       if (s.dirty || s.inflight !== null) { await settle(s); if (s.dirty) return; }
       try { if (localStorage.getItem(key) !== still) continue; } catch { continue; }
+      s.beforeRecovery ||= s.base;
       applyText(s, backup.text);
       s.base = backup.base;
       s.dirty = true;
       s.resolvingCopy = backup.copy || null;
+      s.after = backup.after || backup.client || null;
       writeBackup(s);
       try { localStorage.removeItem(key); } catch {}
       if (hasMarkers(backup.text)) { s.recovered = true; enterConflict(s); return; }
@@ -873,7 +902,7 @@
       }
     }
     const banners = [];
-    if (s.recovered) banners.push(`<div class="message" role="status">Recovered unsaved text from this browser and merged it with the saved report. <button type="button" class="button" data-live-dismiss="recovered">Dismiss</button></div>`);
+    if (s.recovered && !s.conflict) banners.push(`<div class="message" role="status">Text you typed on an earlier visit had not been saved. It is back in the report now. ${s.beforeRecovery && s.recoveredAs ? '<button type="button" class="button sm" data-live-undo-recovery>Take it out again</button> ' : ''}<button type="button" class="button sm subtle" data-live-dismiss="recovered">Keep it</button></div>`);
     if (!s.editable && s.ready) banners.push(`<div class="message" role="status">${s.reason === 'generated_navigation' ? 'Generated navigation is read-only.' : 'This report is read-only.'}</div>`);
     for (const orphan of s.orphans) banners.push(`<div class="message warning" role="alert">Unsaved text from an earlier visit is kept in this browser, but this report is read-only. Copy it before discarding.<textarea readonly rows="4" aria-label="Unsaved text">${esc(orphan.text)}</textarea><button type="button" class="button" data-live-drop-orphan="${esc(orphan.key)}">Discard kept text</button></div>`);
     if (s.offline) banners.push('<div class="message warning" role="status">Offline, kept in this browser, retrying.</div>');
@@ -882,11 +911,12 @@
     if (s.storageError) banners.push('<div class="message warning" role="alert">Browser storage is unavailable. Keep this tab open until the status shows Saved.</div>');
     if (s.conflict) {
       const items = s.blocks.map((block, index) => {
-        const [mine, theirs] = sideNames(block);
-        return `<li>Line ${block.start + 1}: <button type="button" class="button" data-live-keep="${index}" data-side="0">Keep ${esc(mine)}</button> <button type="button" class="button" data-live-keep="${index}" data-side="1">Keep ${esc(theirs)}</button> <button type="button" class="button subtle" data-live-goto="${index}">Show</button></li>`;
+        const names = sideNames(block), texts = sidesHtml(s, block);
+        const side = i => `<div class="live-side"><pre class="live-side-text" tabindex="0" aria-label="${esc(SIDES[names[i]] || names[i])}">${texts[i]}</pre><button type="button" class="button sm" data-live-keep="${index}" data-side="${i}">Keep ${esc(names[i])}</button><span class="hint">${esc(SIDES[names[i]] || '')}</span></div>`;
+        return `<li>${side(0)}${side(1)}<button type="button" class="button sm subtle" data-live-goto="${index}">Show in the report</button></li>`;
       }).join('');
       const [mine, theirs] = s.blocks[0] ? sideNames(s.blocks[0]) : ['mine', 'saved'];
-      banners.push(`<div class="message warning live-conflict" role="alert"><strong>Your edit overlaps a change saved elsewhere.</strong> Choose what to keep for each marked block, or edit the text by hand. Autosave is paused until no markers remain.${items ? `<ol class="live-conflict-list">${items}</ol>` : '<p>Remove the remaining marker lines to continue.</p>'}${s.blocks.length ? `<button type="button" class="button" data-live-keep-all="0">Keep all ${esc(mine)}</button> <button type="button" class="button" data-live-keep-all="1">Keep all ${esc(theirs)}</button>` : ''}</div>`);
+      banners.push(`<div class="message warning live-conflict" role="alert"><strong>${s.blocks.length === 1 ? 'One place' : `${s.blocks.length || 'Some'} places`} in this report changed twice: here, and in the file.</strong> Pick the text to keep. Saving waits until then; both versions stay in History.${items ? `<ol class="live-conflict-list">${items}</ol>` : '<p>Remove the remaining marker lines to continue.</p>'}${s.blocks.length > 1 ? `<button type="button" class="button" data-live-keep-all="0">Keep all ${esc(mine)}</button> <button type="button" class="button" data-live-keep-all="1">Keep all ${esc(theirs)}</button>` : ''}</div>`);
     }
     for (const copy of s.copies) {
       const reviewing = s.review?.name === copy.name;
@@ -969,14 +999,33 @@
       } catch (error) { flash(s, error.offline ? 'Offline. Restore again when connected.' : 'Restore failed.'); }
       paint(s); return;
     }
-    if (data.liveKeep !== undefined) { const block = s.blocks[Number(data.liveKeep)]; if (block) keepSide(s, block, Number(data.side)); return; }
-    if (data.liveKeepAll !== undefined) { keepAll(s, Number(data.liveKeepAll)); return; }
+    if (data.liveKeep !== undefined || data.liveKeepAll !== undefined) {
+      const all = data.liveKeepAll !== undefined, side = Number(all ? data.liveKeepAll : data.side), block = s.blocks[all ? 0 : Number(data.liveKeep)];
+      if (!block) return;
+      const name = KEPT[sideNames(block)[side]] || 'that text';
+      if (all) keepAll(s, side); else keepSide(s, block, side);
+      const left = s.blocks.length;
+      say(s, left ? `Kept ${name}. ${left} more to choose.` : `Kept ${name}. Saving.`);
+      return;
+    }
     if (data.liveGoto !== undefined) {
       const block = s.blocks[Number(data.liveGoto)];
+      // The Preview covers the text the marks are in.
+      if (block && currentView(s) === 'preview') setView(s, 'edit', {keep: false});
       if (block) { s.cm.focus(); s.cm.setCursor({line: block.start, ch: 0}); s.cm.scrollIntoView({line: block.start, ch: 0}, 80); }
       return;
     }
     if (data.liveDismiss === 'recovered') { s.recovered = false; paint(s); return; }
+    if ('liveUndoRecovery' in data) {
+      if (!(await settle(s))) { flash(s, 'Finish the pending save first.'); return; }
+      const before = s.cm.getValue();
+      button.disabled = true;
+      try {
+        const result = await call('restore', s.sel, {}, {base: s.recoveredAs, revision: s.beforeRecovery, client: CLIENT, author: AUTHOR});
+        if (applyResult(s, result, before)) { s.recovered = false; say(s, 'Taken out again. It stays in History.'); }
+      } catch (error) { button.disabled = false; flash(s, error.offline ? 'Offline. Try again when connected.' : 'Could not take it out. Use History.'); }
+      paint(s); return;
+    }
     if ('liveRetry' in data) { s.blocked = false; s.error = null; schedule(s, 0); paint(s); return; }
     if (data.liveDropOrphan) { try { localStorage.removeItem(data.liveDropOrphan); } catch {} s.orphans = s.orphans.filter(o => o.key !== data.liveDropOrphan); paint(s); return; }
     const name = button.closest('[data-live-copy]')?.dataset.liveCopy;
