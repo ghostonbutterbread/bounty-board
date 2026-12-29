@@ -67,7 +67,9 @@ COPY bashrc /etc/bbterm.bashrc
 COPY chromium.sh /usr/local/bin/chromium
 COPY watch-browser.sh /usr/local/bin/watch-browser
 COPY ssh_config /etc/ssh/ssh_config.d/bbterm.conf
-RUN chmod 0644 /etc/ssh/ssh_config.d/bbterm.conf /etc/bbterm.bashrc \
+# "httpx" is the recon tool (--sandbox-tool); the Python library's command of that name goes, the library stays.
+RUN rm -f /usr/bin/httpx \
+ && chmod 0644 /etc/ssh/ssh_config.d/bbterm.conf /etc/bbterm.bashrc \
  && chmod 0755 /usr/local/bin/bbterm-forward /usr/local/bin/bbterm-ports /usr/local/bin/chromium /usr/local/bin/watch-browser \
  && echo '[ -f /etc/bbterm.bashrc ] && . /etc/bbterm.bashrc' >> /etc/bash.bashrc \
  && echo '[ -f /etc/bbterm.bashrc ] && . /etc/bbterm.bashrc' >> /etc/profile
