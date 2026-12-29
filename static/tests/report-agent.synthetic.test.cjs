@@ -447,7 +447,9 @@ test('Agent button: disabled only when neither the agent nor connect can be used
     const page=await newPage();
     await openReport(page,base,{live:false});
     await page.waitForFunction(()=>document.querySelector('[data-agent-toggle]')&&!document.querySelector('[data-agent-toggle]').disabled,null,{timeout:20000});
-    assert.equal(await page.evaluate(()=>{const t=document.querySelector('[data-term-toggle]');const r=t.nextElementSibling;return !document.getElementById('live-report-host')&&r.matches('[data-term-reason]')&&r.nextElementSibling.matches('[data-poc-download]')&&r.nextElementSibling.nextElementSibling.matches('[data-agent-toggle]');}),true,'non-live view: Terminal, Download PoC, Agent');
+    // Download PoC comes with the report's file list, a moment after the other two.
+    await page.waitForFunction(()=>{const t=document.querySelector('[data-term-toggle]');const r=t?.nextElementSibling;return !document.getElementById('live-report-host')&&r?.matches('[data-term-reason]')&&r.nextElementSibling?.matches('[data-poc-download]')&&!!r.nextElementSibling.nextElementSibling?.matches('[data-agent-toggle]');},null,{timeout:10000})
+      .catch(async()=>assert.fail(`non-live view: Terminal, Download PoC, Agent; is: ${await page.evaluate(()=>[...document.querySelector('[data-term-toggle]').parentElement.children].map(e=>Object.keys(e.dataset)[0]||e.tagName).join(' ')).catch(String)}`));
     assert.deepEqual(page.errors,[]);
   });
   await withFixture('noconnect',async({base,newPage})=>{

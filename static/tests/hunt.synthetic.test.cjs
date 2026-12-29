@@ -32,6 +32,11 @@ async function newPage(browser, origin) {
 const chips = page => page.locator('.hunt-chip a').allInnerTexts();
 const saved = (writes, key) => writes.map(w => JSON.parse(w.body)).filter(b => b.set && Object.hasOwn(b.set, key)).map(b => b.set[key]).at(-1);
 const savedSet = writes => JSON.parse(saved(writes, 'bounty-board-hunt-set') ?? 'null');
+// The page changes at once; its save goes out after the one before it was answered.
+const savesSet = async (writes, expected) => {
+  for (const end = Date.now() + 8000; Date.now() < end && JSON.stringify(savedSet(writes)) !== JSON.stringify(expected);) await new Promise(r => setTimeout(r, 30));
+  assert.deepEqual(savedSet(writes), expected);
+};
 // [program, state] for each chip, in order.
 const chipStates = page => page.locator('.hunt-chip').evaluateAll(cs => cs.map(c => [c.dataset.program, c.dataset.state]));
 const waitChips = (page, want) => page.waitForFunction(w => JSON.stringify([...document.querySelectorAll('.hunt-chip')].map(c => c.dataset.program)) === JSON.stringify(w), want, {timeout: 20000});
@@ -73,20 +78,20 @@ test('hunt view: set from agents, window, pins, matrix, class panel, URL attempt
     await page.locator('.popover input[role="combobox"]').fill('globex-demo');
     await page.keyboard.press('Enter');
     await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo']);
-    assert.deepEqual(savedSet(writes), ['web_bounty/globex-demo']);
+    await savesSet(writes, ['web_bounty/globex-demo']);
     await page.selectOption('.hunt-window', '14');
     await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo', 'web_bounty/initech-demo']);
     await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"] .hunt-chip-pin').click();
-    assert.deepEqual(savedSet(writes), ['web_bounty/globex-demo', 'web_bounty/initech-demo']);
+    await savesSet(writes, ['web_bounty/globex-demo', 'web_bounty/initech-demo']);
     assert.equal(await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"] .hunt-chip-pin').getAttribute('aria-pressed'), 'true');
     await page.selectOption('.hunt-window', 'off');
     await waitChips(page, ['web_bounty/globex-demo', 'web_bounty/initech-demo']);
     await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"]').dragTo(page.locator('.hunt-chip[data-program="web_bounty/globex-demo"]'));
     await waitChips(page, ['web_bounty/initech-demo', 'web_bounty/globex-demo']);
-    assert.deepEqual(savedSet(writes), ['web_bounty/initech-demo', 'web_bounty/globex-demo']);
+    await savesSet(writes, ['web_bounty/initech-demo', 'web_bounty/globex-demo']);
     await page.locator('.hunt-chip[data-program="web_bounty/initech-demo"] .hunt-chip-pin').click();
     await waitChips(page, ['web_bounty/globex-demo']);
-    assert.deepEqual(savedSet(writes), ['web_bounty/globex-demo']);
+    await savesSet(writes, ['web_bounty/globex-demo']);
     await page.selectOption('.hunt-window', '3');
     await waitChips(page, ['web_bounty/acme-demo', 'web_bounty/globex-demo']);
     assert.deepEqual(await chipStates(page), [['web_bounty/acme-demo', 'working'], ['web_bounty/globex-demo', 'recent']]);

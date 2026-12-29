@@ -293,7 +293,12 @@ test('a connected Herdr agent and a provider login follow the same rule; a tap o
       await page.evaluate(()=>{const b=document.querySelector('[data-agent-toggle]');window.scrollBy(0,b.getBoundingClientRect().top-80);});
       await page.locator('[data-agent-toggle]').click();
       await page.locator('[data-agent-popover] .ra-row[data-agent-pane="w1:p2"]').click({timeout:15000});
-      return (await until(async()=>{const t=await tab(page);return t&&/ATTACHED w1:p2/.test(t.text)&&t;},'attached')).size;
+      const {size}=await until(async()=>{const t=await tab(page);return t&&/ATTACHED w1:p2/.test(t.text)&&t;},'attached');
+      // The agent may have attached by itself before that click: let the click's own request for the size through,
+      // or the next device's, some 30 ms later, can overtake it.
+      await until(()=>page.evaluate(()=>!!document.activeElement?.closest('[data-term-tab-screen]')),'the terminal has the focus');
+      await settle(500);
+      return size;
     };
     // The fake prints its size when it starts and whenever it changes.
     const desktop=await device(BIG);
