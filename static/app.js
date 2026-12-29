@@ -1453,9 +1453,9 @@
   }
   function openRowMenu(trigger) {
     const id=trigger.dataset.rowMenu, row=(rows('findings')||[]).find(r=>String(r.id??'')===id);if(!row)return;
-    const report=reportFor(currentLane(),row), items=[], title=String(row.title||row.id||'finding');
+    const report=reportIdFor(currentLane(),row), items=[], title=String(row.title||row.id||'finding'); // as the row's own link: known before the reports are loaded
     if(row.id!=null)items.push({label:'Copy finding ID',icon:'clipboard',onSelect:async()=>{try{await navigator.clipboard.writeText(String(row.id));toast('Finding ID copied.','success');}catch{toast('Copy is unavailable in this browser.','warning');}}});
-    if(report)items.push({label:'Open report',icon:'file-text-o',onSelect:()=>navigate({section:'reports',report:String(report.id)})});
+    if(report)items.push({label:'Open report',icon:'file-text-o',onSelect:()=>navigate({section:'reports',report:String(report)})});
     const only=(key,label,value)=>{if(value!=null && value!=='')items.push({label:`Show only ${label} ${value}`,icon:'filter',onSelect:()=>{state.filters={...emptyFilters(),query:'',[key]:[String(value)]};render();}});};
     // Ledger actions (and any other module provider) sit between the
     // navigation items and the filter shortcuts.

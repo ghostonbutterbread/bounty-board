@@ -170,6 +170,18 @@ test('multi-select filters, chips, persisted sort and row actions', {timeout: 60
   assert.equal(await page.evaluate(() => typeof window.BoardUI?.toast), 'function');
 }));
 
+test('a row menu opened before the reports are loaded offers the report too', {timeout: 60000}, async () => showcase(async ({page, url}) => {
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  await page.route(/\/api\/(data\?phase=complete|lane-reports)/, async route => { await gate; await route.continue().catch(() => {}); });
+  try {
+    await page.goto(`${url}#/programs/${encodeURIComponent('web_bounty/acme-cloud')}/web/findings`);
+    await page.getByRole('button', {name: 'Actions for Stored XSS in project description renders for invited members'}).click();
+    await page.getByRole('menuitem', {name: 'Open report'}).waitFor({timeout: 8000});
+    await page.getByRole('menuitem', {name: 'Open report'}).click();
+  } finally { release(); }
+  await page.waitForFunction(() => document.querySelector('#report-select')?.value === 'ac-101-stored-xss.md', null, {timeout: 15000});
+}));
+
 test('theme menu is keyboard operable and persists', {timeout: 60000}, async () => showcase(async ({page, url}) => {
   await ready(page, url);
   const button = page.getByRole('button', {name: 'Theme', exact: true});
