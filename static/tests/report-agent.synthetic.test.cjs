@@ -374,8 +374,9 @@ test('Agent button: disabled only when neither the agent nor connect can be used
     const page=await newPage();
     await openReport(page,base,{report:'active.md'});
     await page.locator('[data-term-toggle]').waitFor();
-    // Next to the Terminal button.
-    assert.equal(await page.evaluate(()=>{const t=document.querySelector('[data-term-toggle]');return t.nextElementSibling.matches('[data-term-reason]')&&t.nextElementSibling.nextElementSibling.matches('[data-agent-toggle]');}),true);
+    // Next to the Terminal button, after Download PoC.
+    await page.locator('[data-poc-download]').waitFor();
+    assert.equal(await page.evaluate(()=>{const t=document.querySelector('[data-term-toggle]');return t.nextElementSibling.matches('[data-term-reason]')&&t.nextElementSibling.nextElementSibling.matches('[data-poc-download]')&&t.nextElementSibling.nextElementSibling.nextElementSibling.matches('[data-agent-toggle]');}),true);
     await page.waitForFunction(()=>document.querySelector('[data-agent-toggle]')?.disabled&&/finding folder/.test(document.querySelector('[data-agent-toggle]').title));
     const r=await reasonOf(page);
     assert.equal(r.disabled,true);
@@ -446,7 +447,7 @@ test('Agent button: disabled only when neither the agent nor connect can be used
     const page=await newPage();
     await openReport(page,base,{live:false});
     await page.waitForFunction(()=>document.querySelector('[data-agent-toggle]')&&!document.querySelector('[data-agent-toggle]').disabled,null,{timeout:20000});
-    assert.equal(await page.evaluate(()=>{const t=document.querySelector('[data-term-toggle]');const r=t.nextElementSibling;return !document.getElementById('live-report-host')&&r.matches('[data-term-reason]')&&r.nextElementSibling.matches('[data-agent-toggle]');}),true,'non-live view: next to the Terminal button');
+    assert.equal(await page.evaluate(()=>{const t=document.querySelector('[data-term-toggle]');const r=t.nextElementSibling;return !document.getElementById('live-report-host')&&r.matches('[data-term-reason]')&&r.nextElementSibling.matches('[data-poc-download]')&&r.nextElementSibling.nextElementSibling.matches('[data-agent-toggle]');}),true,'non-live view: Terminal, Download PoC, Agent');
     assert.deepEqual(page.errors,[]);
   });
   await withFixture('noconnect',async({base,newPage})=>{
