@@ -101,6 +101,11 @@ async function cellOf(page,needle,offset=0){
   },[needle,offset]);
 }
 
+// A new tab starts on about:blank: wait for its address (the caller asserts it).
+async function arrived(tab,url){
+  for(const end=Date.now()+15000;tab.url()!==url && Date.now()<end;)await new Promise(r=>setTimeout(r,50));
+}
+
 test('address chips follow the sandbox; Tailscale switch round-trips through the server',{timeout:300000},async()=>{
   await withFixture('tailnet,ports',async info=>{
     const {base,newPage,sandbox_port:sandboxPort}=info;
@@ -196,13 +201,14 @@ test('address chips follow the sandbox; Tailscale switch round-trips through the
     for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(250);await shot(page,`ports-chip-one-${t}.png`);}
     {
       const [opened]=await Promise.all([page.context().waitForEvent('page'),chips(page).first().click({modifiers:['Control']})]);
-      await opened.waitForLoadState('domcontentloaded').catch(()=>{});
+      await arrived(opened,tsUrl);
       assert.equal(opened.url(),tsUrl,'Ctrl+click opens');
       assert.equal(await opened.evaluate(()=>window.opener),null,'noopener');
       await opened.close();
     }
     {
       const [opened]=await Promise.all([page.context().waitForEvent('page'),chips(page).first().click({button:'middle'})]);
+      await arrived(opened,tsUrl);
       assert.equal(opened.url(),tsUrl,'middle click opens natively');
       await opened.close();
     }
@@ -234,7 +240,7 @@ test('address chips follow the sandbox; Tailscale switch round-trips through the
     assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),target,'a click copies the Tailscale URL');
     for(const key of ['Control','Meta']){
       const [opened]=await Promise.all([page.context().waitForEvent('page'),(async()=>{await page.keyboard.down(key);await page.mouse.click(at.x,at.y);await page.keyboard.up(key);})()]);
-      await opened.waitForLoadState('domcontentloaded').catch(()=>{});
+      await arrived(opened,target);
       assert.equal(opened.url(),target,`${key}+click opens the Tailscale URL with the path`);
       assert.equal(await opened.evaluate(()=>window.opener),null,'noopener');
       await opened.close();
@@ -301,7 +307,7 @@ test('address chips follow the sandbox; Tailscale switch round-trips through the
     for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(250);await shot(page,`ports-popover-three-${t}.png`);}
     {
       const [opened]=await Promise.all([page.context().waitForEvent('page'),popover(page).locator('[data-ports-url]').first().click({modifiers:['Control']})]);
-      await opened.waitForLoadState('domcontentloaded').catch(()=>{});
+      await arrived(opened,tsUrl);
       assert.equal(opened.url(),tsUrl);
       await opened.close();
     }

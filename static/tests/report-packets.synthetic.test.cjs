@@ -153,7 +153,7 @@ test('Packet files switcher: real links, current marker, collapsed groups; old p
   await page.goto(base+'/'+route('reports','D16/SUBMISSION.md'));
   const link=page.locator('[data-packet-switcher] a.packet-link',{hasText:'REPORT.md'});
   const [tab]=await Promise.all([context.waitForEvent('page'),link.click({modifiers:['Control']})]);
-  await tab.waitForLoadState();
+  await tab.waitForURL(/REPORT\.md/,{timeout:15000}); // a new tab starts on about:blank
   assert.equal(reportOf(tab.url()),'D16/REPORT.md');
   await tab.locator('[data-packet-note]').waitFor();
   await tab.close();

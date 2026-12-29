@@ -74,15 +74,15 @@ test('changing programs while another selection is held keeps the newer selectio
     await page.goto(`http://127.0.0.1:${port}`);
     await page.getByRole('button',{name:'Open workspace'}).click();
     await page.getByText('alpha finding',{exact:true}).waitFor({timeout:5000});
-    await page.getByLabel('Program').selectOption('web_bounty/zeta');
+    await page.locator('#program-select').selectOption('web_bounty/zeta');
     const deadline=Date.now()+5000;
     while(!fs.existsSync(path.join(root,'entered-2'))){if(Date.now()>deadline)throw Error('zeta selection barrier not reached');await new Promise(r=>setTimeout(r,10));}
-    await page.getByLabel('Program').selectOption('web_bounty/alpha');
-    assert.equal(await page.getByLabel('Program').inputValue(),'web_bounty/alpha');
+    await page.locator('#program-select').selectOption('web_bounty/alpha');
+    assert.equal(await page.locator('#program-select').inputValue(),'web_bounty/alpha');
     const response=page.waitForResponse(r=>r.url().includes('/api/lane?') && r.url().includes('program=zeta'),{timeout:5000});
     fs.writeFileSync(path.join(root,'release'),'released');
     await response;
-    assert.equal(await page.getByLabel('Program').inputValue(),'web_bounty/alpha');
+    assert.equal(await page.locator('#program-select').inputValue(),'web_bounty/alpha');
     assert.equal(await page.getByText('zeta finding',{exact:true}).count(),0);
     assert.equal(await page.getByText('alpha finding',{exact:true}).count(),1);
   } finally {

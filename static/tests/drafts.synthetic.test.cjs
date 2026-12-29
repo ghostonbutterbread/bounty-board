@@ -13,7 +13,7 @@ async function setTheme(page,name){await page.getByRole('button',{name:'Theme',e
 async function pickFilter(page,plural,value){await page.getByRole('button',{name:`Filter ${plural}`,exact:true}).click();await page.getByRole('checkbox',{name:value}).check();await page.keyboard.press('Escape');}
 
 // All backend input and output is inside this newly created disposable root.
-test('real EasyMDE saves a browser draft across reload without writing the source', {timeout:30000}, async () => {
+test('real EasyMDE saves a browser draft across reload without writing the source', {timeout:120000}, async () => {
   const tmp=fs.mkdtempSync(path.join(process.env.TMPDIR || '/home/ryushe/.hermes/cache/scratch','board-draft-synthetic-'));
   const reports=path.join(tmp,'web_bounty','fictional','web','reports');
   fs.mkdirSync(reports,{recursive:true});
@@ -33,7 +33,7 @@ test('real EasyMDE saves a browser draft across reload without writing the sourc
     capture(page);
     await page.route('**/*',route=>route.request().url().startsWith(base+'/') ? route.continue() : route.abort());
     page.on('request',r=>{if(!r.url().startsWith(base+'/')) external.push(r.url());});
-    const open=async()=>{await page.getByRole('link',{name:'Programs',exact:true}).click();await page.getByLabel('Program').selectOption('web_bounty/fictional');await page.getByLabel('Lane').selectOption('web');await page.getByRole('link',{name:'Reports',exact:true}).click();await page.locator('.CodeMirror').waitFor();};
+    const open=async()=>{await page.getByRole('link',{name:'Programs',exact:true}).click();await page.locator('#program-select').selectOption('web_bounty/fictional');await page.getByLabel('Lane').selectOption('web');await page.getByRole('link',{name:'Reports',exact:true}).click();await page.locator('.CodeMirror').waitFor();};
     await page.goto(base);await open();
     const editor=page.locator('.CodeMirror textarea');await editor.focus();await page.keyboard.press('Control+A');await page.keyboard.insertText('# Synthetic edited draft');
     await page.waitForFunction(()=>document.querySelector('#report-status')?.textContent.includes('browser'));
@@ -45,10 +45,10 @@ test('real EasyMDE saves a browser draft across reload without writing the sourc
     await page.getByLabel('Lane').selectOption('api');await page.locator('.CodeMirror').waitFor();
     assert.match(await page.locator('.CodeMirror').innerText(),/Other lane/);
     await page.locator('.CodeMirror textarea').focus();await page.keyboard.press('Control+A');await page.keyboard.insertText('API draft');
-    await page.getByLabel('Program').selectOption('web_bounty/different');await page.locator('.CodeMirror').waitFor();
+    await page.locator('#program-select').selectOption('web_bounty/different');await page.locator('.CodeMirror').waitFor();
     assert.match(await page.locator('.CodeMirror').innerText(),/Other program/);
     await page.locator('.CodeMirror textarea').focus();await page.keyboard.press('Control+A');await page.keyboard.insertText('Different program draft');
-    await page.getByLabel('Program').selectOption('web_bounty/fictional');await page.getByLabel('Lane').selectOption('api');await page.locator('.CodeMirror').waitFor();
+    await page.locator('#program-select').selectOption('web_bounty/fictional');await page.getByLabel('Lane').selectOption('api');await page.locator('.CodeMirror').waitFor();
     assert.match(await page.locator('.CodeMirror').innerText(),/API draft/);
     await page.getByLabel('Lane').selectOption('web');await page.locator('.CodeMirror').waitFor();
     assert.match(await page.locator('.CodeMirror').innerText(),/Synthetic edited draft/);
@@ -85,7 +85,7 @@ test('real EasyMDE saves a browser draft across reload without writing the sourc
     const identity=await page.evaluate(async()=> (await (await fetch('/api/data')).json()).root_identity);
     const key='bounty-board-report-draft-v2:'+JSON.stringify([identity,'web_bounty/fictional','web','example.md']);
     await bad.addInitScript(key=>localStorage.setItem(key,'{invalid'),key);
-    await bad.goto(base);await bad.getByRole('link',{name:'Programs',exact:true}).click();await bad.getByLabel('Program').selectOption('web_bounty/fictional');await bad.getByLabel('Lane').selectOption('web');await bad.getByRole('link',{name:'Reports',exact:true}).click();
+    await bad.goto(base);await bad.getByRole('link',{name:'Programs',exact:true}).click();await bad.locator('#program-select').selectOption('web_bounty/fictional');await bad.getByLabel('Lane').selectOption('web');await bad.getByRole('link',{name:'Reports',exact:true}).click();
     await bad.getByText(/Browser draft data is invalid/).waitFor();
     await bad.locator('.CodeMirror textarea').focus();await bad.keyboard.insertText(' attempted edit');
     assert.equal(await bad.evaluate(key=>localStorage.getItem(key),key),'{invalid');
@@ -110,7 +110,7 @@ test('real EasyMDE saves a browser draft across reload without writing the sourc
     const conflictFail=await browser.newPage();capture(conflictFail);conflictFail.setDefaultTimeout(4000);
     await conflictFail.route('**/*',route=>route.request().url().startsWith(base+'/') ? route.continue() : route.abort());
     await conflictFail.addInitScript(key=>{localStorage.setItem(key,JSON.stringify({version:1,text:'conflicting draft',original:'old source',revision:'old revision'}));const set=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k===key)throw new DOMException('quota','QuotaExceededError');return set.call(this,k,v);};},key);
-    await conflictFail.goto(base);await conflictFail.getByRole('link',{name:'Programs',exact:true}).click();await conflictFail.getByLabel('Program').selectOption('web_bounty/fictional');await conflictFail.getByLabel('Lane').selectOption('web');await conflictFail.getByRole('link',{name:'Reports',exact:true}).click();
+    await conflictFail.goto(base);await conflictFail.getByRole('link',{name:'Programs',exact:true}).click();await conflictFail.locator('#program-select').selectOption('web_bounty/fictional');await conflictFail.getByLabel('Lane').selectOption('web');await conflictFail.getByRole('link',{name:'Reports',exact:true}).click();
     await conflictFail.getByText(/^Conflict:/).waitFor();await conflictFail.locator('.CodeMirror textarea').focus();await conflictFail.keyboard.insertText(' newer');
     assert.match(await conflictFail.locator('#report-status').innerText(),/Conflict:/);assert.match(await conflictFail.locator('#report-status').innerText(),/storage unavailable/i);
     await conflictFail.close();

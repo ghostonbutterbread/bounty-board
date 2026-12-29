@@ -765,8 +765,7 @@ test('settings page: sidebar link, tab title, persistence, live apply across tab
     for(const name of ['Copy on select','Ctrl+C copies a selection','Ctrl+V pastes'])assert.equal(await page.getByRole('switch',{name}).isChecked(),true,name);
     // Middle click opens Settings in a new tab (a real link).
     const [popup]=await Promise.all([page.context().waitForEvent('page'),link.click({button:'middle'})]);
-    await popup.waitForLoadState();
-    assert.match(popup.url(),/#\/settings$/);
+    await popup.waitForURL(/#\/settings$/,{timeout:15000}); // a new tab starts on about:blank
     await popup.close();
     // A registered section renders inside the Terminal card, after the built-in controls; re-registering replaces it.
     await page.evaluate(()=>{window.__cleaned=0;window.BoardSettings.register({id:'fake-ports',group:'terminal',title:'Ports',order:50,render(h){h.innerHTML='<p data-fake>Fake ports section</p>';return ()=>{window.__cleaned++;};}});});

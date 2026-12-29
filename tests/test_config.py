@@ -25,7 +25,8 @@ class ConfigCliTest(unittest.TestCase):
     def test_main_forwards_explicit_acknowledgement(self):
         import app
         from unittest.mock import patch
-        with patch.object(sys, 'argv', ['app.py', '--root', '/fixture', '--bbh', '/fake', '--accept-uncoordinated-writes']), patch.object(app, 'make_server') as make_server:
+        with patch.object(sys, 'argv', ['app.py', '--root', '/fixture', '--bbh', '/fake', '--accept-uncoordinated-writes']), patch.object(app, 'make_server') as make_server, \
+                patch('recon_intel.default_artifact_root', return_value=None):  # it depends on this host's mounts
             app.main()
         make_server.assert_called_once_with(Path('/fixture'), 9001, writer=Path('/fake'), accept_uncoordinated_writes=True,
                                             tailnet_host=None, collaboration_dir=None, experimental_fixture_publish=False,

@@ -631,7 +631,10 @@ class AgentServiceTests(unittest.TestCase):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(10)
         sock.connect(path)
-        sock.sendall(b'POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}')
+        try:
+            sock.sendall(b'POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}')
+        except BrokenPipeError:
+            pass  # refused and closed before the request was sent; the answer is still there to read
         reply = sock.recv(4096)
         sock.close()
         self.assertTrue(reply.startswith(b'HTTP/1.1 403'), reply[:60])
