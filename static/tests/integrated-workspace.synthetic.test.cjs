@@ -63,7 +63,7 @@ test('dashboard to search, row menu class change, report live edit, outside writ
   await page.locator('.search-dialog').waitFor();
   await page.locator('.search-results[data-results-for="project description"]').waitFor();
   assert.match(await page.locator('.search-item').first().innerText(),/Stored XSS in project description/);
-  await page.keyboard.press('Enter');
+  await page.keyboard.press('Shift+Enter');
   await page.locator('.search-dialog').waitFor({state:'hidden'});
   const row=page.locator('tr[data-finding-id="A101"]');
   await row.waitFor();
