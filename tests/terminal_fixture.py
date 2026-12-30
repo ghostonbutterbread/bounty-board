@@ -91,7 +91,7 @@ def make_root(base):
         (reports / odd / 'x.md').write_text('# odd\n')
     (lane / 'ledgers').mkdir()
     (lane / 'ledgers/ledger.json').write_text(json.dumps({'findings': [
-        {'fid': 'D1', 'report_dir': 'reports/D1-sqli-login', 'evidence_path': 'reports/D1-sqli-login/EVIDENCE.md'},
+        {'fid': 'D1', 'class_name': 'sql-injection', 'report_dir': 'reports/D1-sqli-login', 'evidence_path': 'reports/D1-sqli-login/EVIDENCE.md'},
         {'fid': 'D10', 'report_dir': 'reports/D10-xss'},
         {'fid': 'AC-1'},
         {'fid': 'D11', 'report_dir': 'reports/D11-ctrl'},

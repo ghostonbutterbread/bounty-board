@@ -754,7 +754,7 @@
     try {
       const result = await api('api/agents/spawn', body);
       form.busy = false;
-      window.BoardUI?.toast?.(result.warning || `Agent spawned: ${result.name}.`, result.warning ? 'warning' : 'success', {timeout: result.warning ? 8000 : 3500});
+      window.BoardUI?.toast?.(result.warning || `Agent spawned in Herdr: ${result.workspace}, tab ${result.tab}.`, result.warning ? 'warning' : 'success', {timeout: result.warning ? 8000 : 5000});
       if (key !== selKey) return;
       form.text = ''; spawnView.name = ''; spawnView.kind = 'claude'; spawnView.open = false;
       const item = result.agent;

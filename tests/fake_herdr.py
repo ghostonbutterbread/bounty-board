@@ -8,8 +8,12 @@ Implements the subset the service uses:
   herdr --session S agent attach <target> [--takeover]
   herdr --session S agent start <NAME> --kind KIND --pane ID
   herdr --session S agent prompt <TARGET> <TEXT>
+  herdr --session S workspace list
   herdr --session S workspace create --cwd PATH [--label TEXT] [--no-focus]
-  herdr --session S workspace close <ID>
+  herdr --session S pane list
+  herdr --session S tab create --workspace ID --cwd PATH [--label TEXT] [--no-focus]
+  herdr --session S tab rename <ID> <TEXT>
+  herdr --session S tab close <ID>
   herdr --session S status --json
 
 ``serve_api`` is Herdr's API socket for the same state: agent.get, agent.focus,
@@ -18,11 +22,13 @@ pane.focus and session.snapshot, where focusing a done agent makes it idle.
 State comes from the JSON file in ``FAKE_HERDR_STATE`` ({"agents": [...],
 "busy": [pane ids where attach fails], "fullscreen": {pane id: log path}}); a
 pane in ``fullscreen`` attaches like the real client (tests/fake_fullscreen.py).
-``workspace create`` records a shell
-pane in ``shell_panes``; ``agent start`` consumes that pane and appends the new
-agent to ``agents`` so list/get/attach see it like a real one. A state
-``start_error`` / ``prompt_error`` / ``workspace_error`` ({"code", "message"})
-makes that command answer with the given CLI error instead. Every call appends
+``workspaces`` holds {"workspace_id", "label"} rows, which is what ``workspace list``
+shows. ``workspace create`` and ``tab create`` record a shell pane in ``shell_panes``
+(a new workspace's first tab is called "1"); ``agent start`` consumes that pane and
+appends the new agent to ``agents`` so list/get/attach see it like a real one. ``tab
+close`` drops the tab, and its workspace when that was the last one. A state
+``start_error`` / ``prompt_error`` / ``workspace_error`` / ``tab_error`` / ``rename_error``
+({"code", "message"}) makes that command answer with the given CLI error instead. Every call appends
 its argv to ``FAKE_HERDR_LOG``. ``attach`` is an interactive echo program: it
 prints ``ATTACHED <pane> <cols>x<rows>``, echoes input lines, prints its size on
 SIGWINCH, and records each signal it receives (``SIGNAL <name>``) to the log
@@ -111,7 +117,7 @@ def workspace_numbers(data):
     out = [int(data.get('next_workspace', 1)) - 1]
     ids = [item.get('workspace_id') for item in data.get('agents', []) if isinstance(item, dict)]
     ids += [item.get('workspace_id') for item in data.get('shell_panes', []) if isinstance(item, dict)]
-    ids += [item for item in data.get('workspaces', []) if isinstance(item, str)]
+    ids += [item.get('workspace_id') for item in data.get('workspaces', [])]
     for value in ids:
         match = re.fullmatch(r'w(\d+)', str(value or ''))
         if match:
@@ -119,14 +125,17 @@ def workspace_numbers(data):
     return out
 
 
-def workspace_create(rest):
-    cwd = label = None
+def create_options(rest):
+    """(cwd, label, workspace) of a create command."""
+    cwd = label = workspace = None
     index = 0
     while index < len(rest):
         arg = rest[index]
-        if arg in ('--cwd', '--label') and index + 1 < len(rest):
+        if arg in ('--cwd', '--label', '--workspace') and index + 1 < len(rest):
             if arg == '--cwd':
                 cwd = rest[index + 1]
+            elif arg == '--workspace':
+                workspace = rest[index + 1]
             else:
                 label = rest[index + 1]
             index += 2
@@ -138,6 +147,11 @@ def workspace_create(rest):
             index += 2
             continue
         index += 1
+    return cwd, label, workspace
+
+
+def workspace_create(rest):
+    cwd, label, _ = create_options(rest)
     data = state()
     error = data.get('workspace_error')
     if isinstance(error, dict):
@@ -146,13 +160,13 @@ def workspace_create(rest):
     number = max(workspace_numbers(data)) + 1
     workspace_id, tab_id, pane_id, terminal_id = f'w{number}', f'w{number}:t1', f'w{number}:p1', f'term_s{number}'
     data['next_workspace'] = number + 1
-    data.setdefault('workspaces', []).append(workspace_id)
+    data.setdefault('workspaces', []).append({'workspace_id': workspace_id, 'label': label or cwd or 'workspace'})
     data.setdefault('shell_panes', []).append({'pane_id': pane_id, 'workspace_id': workspace_id, 'tab_id': tab_id,
                                                'terminal_id': terminal_id, 'cwd': cwd})
     save_state(data)
     workspace = {'workspace_id': workspace_id, 'number': number, 'label': label or cwd or 'workspace', 'focused': False,
                  'pane_count': 1, 'tab_count': 1, 'active_tab_id': tab_id, 'agent_status': 'idle'}
-    tab = {'tab_id': tab_id, 'workspace_id': workspace_id, 'focused': False}
+    tab = {'tab_id': tab_id, 'workspace_id': workspace_id, 'focused': False, 'label': '1'}
     pane = {'pane_id': pane_id, 'terminal_id': terminal_id, 'workspace_id': workspace_id, 'tab_id': tab_id,
             'cwd': cwd, 'focused': False}
     print(json.dumps({'id': 'cli:workspace:create', 'result': {'type': 'workspace_created', 'workspace': workspace,
@@ -160,14 +174,46 @@ def workspace_create(rest):
     return 0
 
 
-def workspace_close(rest):
-    workspace_id = rest[0] if rest else None
+def panes(data):
+    return [item for item in data.get('agents', []) + data.get('shell_panes', []) if isinstance(item, dict)]
+
+
+def tab_create(rest):
+    cwd, label, workspace_id = create_options(rest)
     data = state()
-    data['workspaces'] = [w for w in data.get('workspaces', []) if w != workspace_id]
-    data['shell_panes'] = [p for p in data.get('shell_panes', []) if p.get('workspace_id') != workspace_id]
-    data['agents'] = [a for a in data.get('agents', []) if a.get('workspace_id') != workspace_id]
+    error = data.get('tab_error')
+    if isinstance(error, dict):
+        return fail('cli:tab:create', str(error.get('code')), str(error.get('message')))
+    if workspace_id not in [w.get('workspace_id') for w in data.get('workspaces', [])]:
+        return fail('cli:tab:create', 'workspace_not_found', f'workspace {workspace_id} not found')
+    number = 1 + max([int(m.group(1)) for p in panes(data) if p.get('workspace_id') == workspace_id
+                      and (m := re.search(r':p(\d+)$', p['pane_id']))] or [0])
+    pane = {'pane_id': f'{workspace_id}:p{number}', 'workspace_id': workspace_id, 'tab_id': f'{workspace_id}:t{number}',
+            'terminal_id': f'term_s{workspace_id[1:]}_{number}', 'cwd': cwd}
+    data.setdefault('shell_panes', []).append(pane)
     save_state(data)
-    print(json.dumps({'id': 'cli:workspace:close', 'result': {'type': 'ok'}}))
+    tab = {'tab_id': pane['tab_id'], 'workspace_id': workspace_id, 'focused': False, 'label': label or str(number)}
+    print(json.dumps({'id': 'cli:tab:create', 'result': {'type': 'tab_created', 'tab': tab, 'root_pane': {**pane, 'focused': False}}}))
+    return 0
+
+
+def tab_rename(rest):
+    error = state().get('rename_error')
+    if isinstance(error, dict):
+        return fail('cli:tab:rename', str(error.get('code')), str(error.get('message')))
+    print(json.dumps({'id': 'cli:tab:rename', 'result': {'type': 'tab_info', 'tab': {'tab_id': rest[0], 'label': rest[1]}}}))
+    return 0
+
+
+def tab_close(rest):
+    data = state()
+    for key in ('agents', 'shell_panes'):
+        data[key] = [p for p in data.get(key, []) if p.get('tab_id') != rest[0]]
+    workspace_id = rest[0].split(':')[0]
+    if not any(p.get('workspace_id') == workspace_id for p in panes(data)):
+        data['workspaces'] = [w for w in data.get('workspaces', []) if w.get('workspace_id') != workspace_id]
+    save_state(data)
+    print(json.dumps({'id': 'cli:tab:close', 'result': {'type': 'ok'}}))
     return 0
 
 
@@ -301,12 +347,15 @@ def main():
     if argv[2] == 'workspace':
         if command == 'create':
             return workspace_create(rest)
-        if command == 'close':
-            return workspace_close(rest)
         if command == 'list':
-            print(json.dumps({'id': 'cli:workspace:list', 'result': {'type': 'workspace_list', 'workspaces': []}}))
+            print(json.dumps({'id': 'cli:workspace:list', 'result': {'type': 'workspace_list', 'workspaces': state().get('workspaces', [])}}))
             return 0
         return 2
+    if argv[2] == 'tab' and command in ('create', 'rename', 'close'):
+        return {'create': tab_create, 'rename': tab_rename, 'close': tab_close}[command](rest)
+    if argv[2] == 'pane' and command == 'list':
+        print(json.dumps({'id': 'cli:pane:list', 'result': {'type': 'pane_list', 'panes': panes(state())}}))
+        return 0
     if argv[2] != 'agent':
         print('usage: herdr --session S agent ...', file=sys.stderr)
         return 2

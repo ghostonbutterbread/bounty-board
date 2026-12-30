@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -274,24 +275,34 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((status, payload['error']), (502, 'herdr_failed'))
 
     # -- spawn (non-sandbox Herdr agents) ---------------------------------------------
-    def test_spawn_creates_a_herdr_workspace_and_agent_in_the_report_folder(self):
+    LANE = {'family': fx.FAMILY, 'program': fx.PROGRAM, 'lane': fx.LANE}
+
+    def argvs(self, *command):
+        """Herdr commands so far, without the session flag; only those that start with ``command``."""
+        calls = [e['argv'][2:] for e in self.log_entries() if 'argv' in e]
+        return [argv for argv in calls if argv[:len(command)] == list(command)]
+
+    def spawn(self, **body):
+        if 'lane' not in body:
+            body.setdefault('selector', fx.selector())
+        return self.post('/terminal/api/agents/spawn', {'kind': 'claude', **body})
+
+    def test_spawn_makes_the_programs_workspace_with_a_tab_named_after_the_finding(self):
         packet = os.path.realpath(self.root / fx.FAMILY / fx.PROGRAM / fx.LANE / 'reports/D1-sqli-login')
-        status, payload = self.post('/terminal/api/agents/spawn',
-                                    {'selector': fx.selector(), 'kind': 'claude', 'name': 'report-helper',
-                                     'prompt': 'Check the report'})
+        status, payload = self.spawn(prompt='Check the report')
         self.assertEqual(status, 200, payload)
-        self.assertEqual((payload['name'], payload['workspace_id'], payload['prompted'], payload['warning']),
-                         ('report-helper', 'w2', True, None))
+        name = f'{fx.PROGRAM}-d1'
+        self.assertEqual({k: payload[k] for k in ('name', 'workspace_id', 'workspace', 'tab', 'prompted', 'warning')},
+                         {'name': name, 'workspace_id': 'w2', 'workspace': fx.PROGRAM, 'tab': 'D1 SQLi', 'prompted': True, 'warning': None})
         item = payload['agent']
         self.assertEqual((item['pane_id'], item['terminal_id'], item['session_ref'], item['agent'], item['status']),
                          ('w2:p1', 'term_s2', 'claude-spawn-1', 'claude', 'idle'))
         self.assertEqual(item['cwd_relative'], f'{fx.FAMILY}/{fx.PROGRAM}/{fx.LANE}/reports/D1-sqli-login')
         self.assertEqual(item['match'], 'lane')
-        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
-        self.assertIn(['--session', 'test-session', 'workspace', 'create', '--cwd', packet, '--label', 'report-helper',
-                       '--no-focus'], argvs)
-        self.assertIn(['--session', 'test-session', 'agent', 'start', 'report-helper', '--kind', 'claude', '--pane', 'w2:p1'], argvs)
-        self.assertIn(['--session', 'test-session', 'agent', 'prompt', 'report-helper', 'Check the report'], argvs)
+        self.assertEqual(self.argvs('workspace', 'create'), [['workspace', 'create', '--cwd', packet, '--label', fx.PROGRAM, '--no-focus']])
+        self.assertEqual(self.argvs('tab'), [['tab', 'rename', 'w2:t1', 'D1 SQLi']])
+        self.assertEqual(self.argvs('agent', 'start'), [['agent', 'start', name, '--kind', 'claude', '--pane', 'w2:p1']])
+        self.assertEqual(self.argvs('agent', 'prompt'), [['agent', 'prompt', name, 'Check the report']])
         status, active = self.get(fx.selector())
         self.assertEqual(status, 200)
         self.assertTrue(any(i['pane_id'] == 'w2:p1' and i['match'] == 'lane' and i['session_ref'] == 'claude-spawn-1'
@@ -302,46 +313,95 @@ class ConnectTests(unittest.TestCase):
             client.wait_output('ATTACHED w2:p1')
         finally:
             client.close()
+        # The next ones are tabs beside it: the same finding again, and the lane, which has no finding to be named after.
+        status, second = self.spawn()
+        self.assertEqual((status, second['name'], second['workspace_id'], second['tab'], second['agent']['pane_id']),
+                         (200, f'{name}-2', 'w2', 'D1 SQLi', 'w2:p2'), second)
+        status, third = self.spawn(lane=self.LANE, kind='omp')
+        self.assertEqual((status, third['name'], third['workspace_id'], third['tab'], third['agent']['cwd_relative']),
+                         (200, f'{fx.PROGRAM}-omp', 'w2', 'omp', f'{fx.FAMILY}/{fx.PROGRAM}/{fx.LANE}'), third)
+        self.assertEqual(len(self.argvs('workspace', 'create')), 1)
+        self.assertEqual([argv[2:4] for argv in self.argvs('tab', 'create')], [['--workspace', 'w2']] * 2)
+        # A typed name is the agent's and the tab's.
+        status, typed = self.spawn(name='helper')
+        self.assertEqual((status, typed['name'], typed['tab'], typed['workspace_id']), (200, 'helper', 'helper', 'w2'))
 
-    def test_spawn_from_a_lane_auto_name_prompt_warning_and_start_failure_cleanup(self):
-        lane = os.path.realpath(self.root / fx.FAMILY / fx.PROGRAM / fx.LANE)
-        status, payload = self.post('/terminal/api/agents/spawn',
-                                    {'lane': {'family': fx.FAMILY, 'program': fx.PROGRAM, 'lane': fx.LANE}, 'kind': 'omp'})
-        self.assertEqual(status, 200, payload)
-        self.assertRegex(payload['name'], r'^board-omp-[0-9a-f]{6}$')
-        self.assertEqual((payload['prompted'], payload['warning']), (False, None))
-        self.assertEqual(payload['agent']['cwd_relative'], f'{fx.FAMILY}/{fx.PROGRAM}/{fx.LANE}')
-        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
-        self.assertIn(['--session', 'test-session', 'workspace', 'create', '--cwd', lane, '--label', payload['name'],
-                       '--no-focus'], argvs)
-        # A duplicate Herdr name is 409 agent_name_taken, and the workspace created for it is closed again.
-        status, duplicate = self.post('/terminal/api/agents/spawn',
-                                      {'selector': fx.selector(), 'kind': 'claude', 'name': 'same-name'})
-        self.assertEqual(status, 200)
-        status, duplicate = self.post('/terminal/api/agents/spawn',
-                                      {'selector': fx.selector(), 'kind': 'claude', 'name': 'same-name'})
+    def test_spawn_finds_the_workspace_ryu_already_has(self):
+        program = os.path.realpath(self.root / fx.FAMILY / fx.PROGRAM)
+        pane = lambda ident, cwd: {'pane_id': f'{ident}:p1', 'tab_id': f'{ident}:t1', 'workspace_id': ident, 'terminal_id': f't{ident}', 'cwd': cwd}
+        named, typo, later = ({'workspace_id': 'w5', 'label': fx.PROGRAM.upper()}, {'workspace_id': 'w6', 'label': 'syntetic'},
+                              {'workspace_id': 'w7', 'label': 'board-claude-b6e7da'})
+        mixed, sibling = {'workspace_id': 'w8', 'label': 'general'}, {'workspace_id': 'w9', 'label': 'other'}
+        shells = [pane('w5', '/etc'), pane('w6', program + '/web'), pane('w7', program), pane('w8', program), {**pane('w8', '/etc'), 'pane_id': 'w8:p2'},
+                  pane('w9', program + '2/web')]
+        for spaces, want in (([mixed, sibling, later, typo, named], 'w5'),   # its name wins, wherever its panes are
+                             ([mixed, sibling, typo, later], 'w6'),          # a typo: the first one working in the folder
+                             ([mixed, sibling], 'w10')):                     # half a workspace, or a folder that only starts alike, is not it
+            with self.subTest(want=want):
+                self.write_state([])
+                self.set_state(workspaces=spaces, shell_panes=shells)
+                status, payload = self.spawn()
+                self.assertEqual((status, payload['workspace_id'], payload['tab']), (200, want, 'D1 SQLi'), payload)
+
+    def test_program_and_agent_names(self):
+        for folder, name in (('pinterest', 'pinterest'), ('sumsub-mbb-og', 'sumsub'), ('paddle-com-public-bug-bounty-program', 'paddle'),
+                             ('neon_bbp', 'neon'), ('nord-security-mbb', 'nord-security'), ('files.com', 'files.com'), ('program', 'program')):
+            self.assertEqual(tc.short_program(folder), name)
+        for program in ('sumsub-mbb-og', '1password', 'x' * 60, '\u30c6\u30b9\u30c8'):
+            for name in tc.auto_names(program, 'D20'):
+                self.assertTrue(tc.SPAWN_NAME_RE.fullmatch(name), name)
+        self.assertEqual(tc.finding_topic('D7', None), 'D7')
+        self.assertEqual(tc.finding_topic('D7', {'class_name': 'unknown'}), 'D7')
+
+    def test_two_spawns_at_once_share_one_new_workspace(self):
+        herdr, calls = self.hub.herdr, []
+        listed = herdr.find_workspace
+
+        def slow(program):
+            found = listed(program)
+            time.sleep(0.3)
+            return found
+        with mock.patch.object(herdr, 'find_workspace', slow):
+            threads = [threading.Thread(target=lambda: calls.append(herdr.open_tab('/etc', 'x', '/data/fresh-bbp'))) for _ in range(2)]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+        self.assertEqual([c['workspace'] for c in calls], ['fresh', 'fresh'])
+        self.assertEqual(len({c['workspace_id'] for c in calls}), 1)
+        self.assertEqual(len(self.argvs('workspace', 'create')), 1)
+
+    def test_spawn_prompt_warning_and_failure_cleanup(self):
+        self.assertEqual(self.spawn(name='same-name')[0], 200)
+        # A typed name that is taken is 409 agent_name_taken, and only the tab made for it is closed again.
+        status, duplicate = self.spawn(name='same-name')
         self.assertEqual((status, duplicate['error']), (409, 'agent_name_taken'))
-        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
-        self.assertIn(['--session', 'test-session', 'workspace', 'close', 'w4'], argvs)
+        self.assertEqual(self.argvs('tab', 'close'), [['tab', 'close', 'w2:t2']])
         # A first prompt that Herdr refuses still leaves the agent running, with a warning.
         self.set_state(prompt_error={'code': 'agent_blocked', 'message': 'blocked'})
-        status, payload = self.post('/terminal/api/agents/spawn',
-                                    {'selector': fx.selector(), 'kind': 'claude', 'name': 'prompt-refused',
-                                     'prompt': 'Do the thing'})
+        status, payload = self.spawn(name='prompt-refused', prompt='Do the thing')
         self.assertEqual(status, 200, payload)
         self.assertEqual(payload['prompted'], False)
         self.assertIn('first prompt was not sent', payload['warning'])
         self.assertIn('waiting at a prompt', payload['warning'])
-        self.assertEqual(payload['agent']['pane_id'], 'w5:p1')
-        self.assertIn('w5:p1', [i['pane_id'] for i in self.get(fx.selector())[1]['agents']])
-        # A failed agent start is 502 and closes the workspace it created.
+        self.assertIn(payload['agent']['pane_id'], [i['pane_id'] for i in self.get(fx.selector())[1]['agents']])
+        # A tab Herdr will not rename still gets its agent; the answer says what the tab is called.
+        self.write_state([])
+        self.set_state(rename_error={'code': 'nope', 'message': 'x'})
+        status, payload = self.spawn()
+        self.assertEqual((status, payload['tab']), (200, '1'), payload)
+        # A failed agent start is 502 and closes its tab, and with it a workspace made for it.
+        self.write_state([])
         self.set_state(start_error={'code': 'agent_not_ready', 'message': 'blocked during startup'})
-        status, payload = self.post('/terminal/api/agents/spawn',
-                                    {'selector': fx.selector(), 'kind': 'claude', 'name': 'blocked-one'})
+        status, payload = self.spawn(name='blocked-one')
         self.assertEqual((status, payload['error']), (502, 'spawn_failed'))
-        argvs = [e['argv'] for e in self.log_entries() if 'argv' in e]
-        self.assertIn(['--session', 'test-session', 'workspace', 'close', 'w6'], argvs)
-        self.assertFalse(any(i['pane_id'] == 'w6:p1' for i in self.get(fx.selector())[1]['agents']))
+        left = json.loads(self.state.read_text())
+        self.assertEqual((left['workspaces'], left['shell_panes'], left['agents']), ([], [], []))
+        # Herdr refusing the tab is an error, and nothing was started.
+        started = len(self.argvs('agent', 'start'))
+        self.set_state(workspaces=[{'workspace_id': 'w5', 'label': fx.PROGRAM}], tab_error={'code': 'workspace_not_found', 'message': 'x'})
+        status, payload = self.spawn()
+        self.assertEqual((status, payload['error']), (502, 'spawn_failed'))
+        self.assertIn('workspace_not_found', payload['message'])
+        self.assertEqual(len(self.argvs('agent', 'start')), started)
 
     def test_spawn_validation(self):
         bad = [
@@ -362,7 +422,7 @@ class ConnectTests(unittest.TestCase):
             with self.subTest(body=body):
                 status, payload = self.post('/terminal/api/agents/spawn', body)
                 self.assertEqual((status, payload['error']), (code, error))
-        self.assertFalse([e for e in self.log_entries() if 'argv' in e and e['argv'][2:4] == ['workspace', 'create']])
+        self.assertFalse(self.argvs('workspace', 'create') + self.argvs('tab', 'create'))
 
     def test_spawn_ip_allowlist_localhost_and_tailscale_only(self):
         for ip in ('127.0.0.1', '::1', '100.64.0.7', '100.127.255.254', 'fd7a:115c:a1e0::7', '::ffff:100.64.0.7'):
@@ -424,7 +484,8 @@ class ConnectTests(unittest.TestCase):
             status, payload = resume()
             self.assertEqual((status, payload['agent']['session_ref']), (200, session), payload)
             log = [json.loads(line)['argv'] for line in self.log.read_text().splitlines() if '"argv"' in line]
-            self.assertIn(['--session', 'test-session', 'workspace', 'create', '--cwd', str(cwd), '--label', payload['name'], '--no-focus'], log)
+            self.assertEqual((payload['name'], payload['workspace'], payload['tab']), (f'{fx.PROGRAM}-d1', fx.PROGRAM, 'D1 SQLi'))
+            self.assertIn(['--session', 'test-session', 'workspace', 'create', '--cwd', str(cwd), '--label', fx.PROGRAM, '--no-focus'], log)
             self.assertIn(['--session', 'test-session', 'agent', 'start', payload['name'], '--kind', 'claude', '--pane',
                            payload['agent']['pane_id'], '--', '--resume', session], log)
             self.assertFalse(any('prompt' in argv for argv in log), 'nothing is typed into it')
@@ -434,7 +495,7 @@ class ConnectTests(unittest.TestCase):
             state.update(agents=[], start_error={'code': 'agent_start_failed', 'message': 'x'})
             self.state.write_text(json.dumps(state))
             self.assertEqual(resume()[1]['error'], 'spawn_failed')
-            self.assertIn('close', self.log.read_text().splitlines()[-1], 'the empty workspace is closed again')
+            self.assertIn('close', self.log.read_text().splitlines()[-1], 'the empty tab is closed again')
             shutil.rmtree(cwd)
             self.assertEqual(finished()[1]['resume'], False)
             self.assertEqual(resume()[1]['error'], 'folder_gone')

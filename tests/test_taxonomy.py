@@ -41,6 +41,15 @@ class TaxonomyTests(unittest.TestCase):
             category, subclass = target.split('/')
             self.assertIn(subclass, known[category], target)
 
+    def test_short_class_names_a_tab(self):
+        for raw, short in (('dom-xss', 'XSS'), ('stored-xss', 'XSS'), ('idor', 'IDOR'), ('access-control', 'access control'),
+                           ('ato', 'ATO'), ('information-disclosure', 'info leak'), ('mass-assignment', 'mass assignment'),
+                           ('no rule knows this long class name', 'no rule knows this long'), ('unknown', ''), ('', ''), (None, '')):
+            with self.subTest(raw=raw):
+                self.assertEqual(taxonomy.short_class(raw), short)
+        for category in json.loads(taxonomy.RULES_PATH.read_text())['categories']:
+            self.assertTrue(category['short'], category['id'])
+
     def test_annotate_is_additive(self):
         entry = {'class_name': 'dom-xss', 'severity': 'P2'}
         self.assertEqual(taxonomy.annotate_finding(entry), {'class_category': 'xss', 'class_subclass': 'dom'})
