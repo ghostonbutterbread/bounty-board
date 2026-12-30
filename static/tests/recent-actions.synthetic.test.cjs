@@ -8,6 +8,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright');
+const newTab=require('./new-tab.cjs');
 
 const repo=path.resolve(__dirname,'../..');
 
@@ -107,7 +108,7 @@ test('a stale Recent pick is refused, not overwritten; context menu offers the f
   await panelRow(page,REPORT).locator('.recent-where').click({button:'right'});
   const menu=page.locator('.context-menu');await menu.waitFor();
   assert.deepEqual(await menuNames(menu),['Open report in new tab','Open finding','Change severity…','Duplicate risk…','Submission…','Copy ID','Add to Submit next','Mark Hard path','Mark N/A']);
-  const [tab]=await Promise.all([context.waitForEvent('page'),menu.getByRole('menuitem',{name:'Open report in new tab'}).click()]);
+  const tab=await newTab(context,()=>menu.getByRole('menuitem',{name:'Open report in new tab'}).click());
   assert.match(tab.url(),/#\/programs\/web_bounty%2Forchard\/web\/reports\/F001-stored-xss%2Forchard\.example-xss-F001\.md$/);
   await tab.close();
   await panelRow(page,REPORT).locator('.recent-where').click({button:'right'});

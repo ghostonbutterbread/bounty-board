@@ -6,6 +6,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright');
+const newTab=require('./new-tab.cjs');
 
 const repo=path.resolve(__dirname,'../..');
 const shots=process.env.EVIDENCE_SCREENSHOT_DIR;
@@ -125,7 +126,7 @@ test('finding rows link evidence with real anchors; old evidence URLs open the r
   assert.equal(await icon.locator('i.fa-paperclip').count(),1);
   if(shots){await icon.hover();await page.waitForTimeout(200);await page.locator('#drill-sev-critical').screenshot({path:path.join(shots,'dashboard-drill-light.png')});}
   // Ctrl+click opens a new tab on the evidence view; a plain click stays in the app.
-  const [tab]=await Promise.all([context.waitForEvent('page'),icon.click({modifiers:['Control']})]);
+  const tab=await newTab(context,()=>icon.click({modifiers:['Control']}));
   await tab.waitForLoadState();
   await evidenceView(tab,'F02-idor/EVIDENCE.md');
   await tab.close();

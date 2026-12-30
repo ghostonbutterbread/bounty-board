@@ -8,6 +8,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright');
+const newTab=require('./new-tab.cjs');
 
 const repo=path.resolve(__dirname,'../..');
 
@@ -134,7 +135,7 @@ test('context menu by right-click and keyboard, navigation items, copy and viewp
   await until(()=>page.evaluate(()=>location.hash==='#/programs/web_bounty%2Falpha/web/reports/A01%2FREPORT.md'),'report route');
   // Open in new tab uses the real link.
   await page.goBack();await page.locator('tr[data-finding-id]').first().waitFor();
-  const [popup]=await Promise.all([page.context().waitForEvent('page'),(async()=>{await page.locator('tr[data-finding-id="A01"] .finding-title').click({button:'right'});await menu.getByRole('menuitem',{name:'Open finding in new tab'}).click();})()]);
+  const popup=await newTab(page.context(),async()=>{await page.locator('tr[data-finding-id="A01"] .finding-title').click({button:'right'});await menu.getByRole('menuitem',{name:'Open finding in new tab'}).click();});
   await until(()=>popup.url().endsWith('#/programs/web_bounty%2Falpha/web/findings/A01'),'new tab url');
   await popup.close();
 }));

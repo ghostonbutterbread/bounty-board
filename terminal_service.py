@@ -727,6 +727,7 @@ def make_service(root, *, port=9011, allowed_origins=(), allowed_users=(), hash_
     class Server(ThreadingHTTPServer):
         """Thread per connection with bounded admission (see Handler)."""
         daemon_threads = True
+        request_queue_size = 128   # as app.py: past the default of 5 a burst of connections stalls for seconds
 
         def process_request(self, request, client_address):
             with self.pending_lock:

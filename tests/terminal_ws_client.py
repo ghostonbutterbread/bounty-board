@@ -26,9 +26,15 @@ class Client:
         self.controls = []
 
     def send_json(self, message):
-        payload = json.dumps(message).encode()
+        self._send(1, json.dumps(message).encode())
+
+    def pong(self):
+        """Say "still here", as a browser does by itself when the service pings."""
+        self._send(10, b'')
+
+    def _send(self, opcode, payload):
         mask = os.urandom(4)
-        header = bytes([0x81])
+        header = bytes([0x80 | opcode])
         n = len(payload)
         if n < 126:
             header += bytes([0x80 | n])
