@@ -3107,7 +3107,13 @@ def make_server(root, port=9001, writer=None, accept_uncoordinated_writes=False,
 
         def log_message(self, format, *args):
             pass
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+
+    class Server(ThreadingHTTPServer):
+        # Connections waiting to be accepted. A page opens many at once; past Python's default of 5 the kernel
+        # drops them, and on a busy machine the page then stalls for seconds (retries after 1, 2, 4 s) or gets a reset.
+        request_queue_size = 128
+
+    server = Server(('127.0.0.1', port), Handler)
     server.collaboration_slots = threading.BoundedSemaphore(4)
     server.live_streams = threading.BoundedSemaphore(32)
     server.live = live

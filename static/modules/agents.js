@@ -365,7 +365,7 @@
         view.spawn.open = false; view.spawn.busy = false; view.spawn.error = '';
         view.spawn.name = ''; view.spawn.prompt = ''; view.spawn.kind = 'claude';
         if (result.warning) toast(result.warning, 'warning', 8000);
-        else toast(`Agent spawned: ${result.name}.`, 'success', 3500);
+        else toast(`Agent spawned in Herdr: ${result.workspace}, tab ${result.tab}.`, 'success', 5000);
         await load();
       } catch (error) {
         view.spawn.busy = false; view.spawn.error = error.message || 'The agent could not be spawned.';

@@ -2,6 +2,7 @@
 import gzip
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -290,6 +291,19 @@ class CachedSourcesTests(unittest.TestCase):
 
 
 class HttpPerfTests(unittest.TestCase):
+    def test_a_burst_of_connections_waits_its_turn(self):
+        # With Python's default queue of 5 the kernel drops the seventh, and a page load stalls for seconds.
+        gate, accept = threading.Event(), self.server.process_request
+        self.server.process_request = lambda *args: (gate.wait(20), accept(*args))
+        held = []
+        try:
+            for _ in range(40):
+                held.append(socket.create_connection(self.server.server_address, timeout=2))
+        finally:
+            gate.set()
+            for sock in held:
+                sock.close()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)

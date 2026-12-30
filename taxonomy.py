@@ -7,6 +7,7 @@ Severity handling mirrors bounty_core.finding.normalize_severity (BBH).
 """
 import json
 import re
+import textwrap
 from pathlib import Path
 
 RULES_PATH = Path(__file__).resolve().parent / 'static' / 'taxonomy-rules.json'
@@ -73,6 +74,17 @@ def normalize_class(raw):
     words = len(text.split())
     confidence = 'low' if words > 8 or re.search(r'\b(hunter|auditor)$', text) else 'medium'
     return _result(category, subclass, raw, confidence, alternates=alternates)
+
+
+def short_class(raw):
+    """A class as one says it ("XSS", "IDOR", "info leak"), for a tab name; '' when none was recorded.
+    A class no rule knows keeps its own first words."""
+    found = normalize_class(raw)
+    category, subclass = found['category'], found['subclass']
+    if category != 'unclassified':
+        t = _get()
+        return t['subclasses'][category].get(subclass, {}).get('short') or t['categories'][category]['short']
+    return textwrap.shorten(normalize_label(raw), 24, placeholder='') if found['reason'] == 'no_rule' else ''
 
 
 def normalize_severity(raw):

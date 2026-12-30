@@ -246,7 +246,8 @@ class ServiceTests(unittest.TestCase):
         # pasted block arrives whole and its command still runs.
         pasted = '#' + 'x' * (80 * 1024) + '\necho BIG-INPUT-$((6*7))\r'
         client.send_json({'t': 'in', 'd': pasted})
-        client.wait_output('BIG-INPUT-42')
+        # The echo comes in as many frames as the machine is slow: the socket's own timeout is the limit.
+        client.pump_until(lambda c: b'BIG-INPUT-42' in c.output, limit=10 ** 5)
         client.close()
 
     def test_mount_endpoint_reports_the_folder_or_why_not(self):
@@ -644,6 +645,17 @@ class HardeningTests(unittest.TestCase):
         time.sleep(2)
         self.assertEqual(self.tailnet_status(), 200, 'slots are released')
 
+    def test_a_burst_of_connections_waits_its_turn(self):
+        import socket as socket_mod
+        held = []
+        try:
+            with self.server.pending_lock:   # the service cannot take any of them yet
+                for _ in range(40):
+                    held.append(socket_mod.create_connection(('127.0.0.1', self.port), timeout=2))
+        finally:
+            for sock in held:
+                sock.close()
+
     def test_stalled_viewer_is_dropped(self):
         # Review item 3: a client that stops reading used to pin its thread (and its
         # viewer slot) forever: the sender sat in sendall() holding the send lock.
@@ -653,29 +665,25 @@ class HardeningTests(unittest.TestCase):
         reader.pump_until(lambda c: any(m['type'] == 'hello' for m in c.controls))
         stalled = self.ws(sel)
         stalled.sock.setsockopt(socket_mod.SOL_SOCKET, socket_mod.SO_RCVBUF, 4096)
-        stop = threading.Event()
-
-        def keep_reading():  # the healthy device keeps up and answers nothing else
-            reader.sock.settimeout(0.5)
-            while not stop.is_set():
-                try:
-                    reader.frame()
-                except Exception:
-                    pass
-        drain = threading.Thread(target=keep_reading, daemon=True)
-        drain.start()
-        reader.send_json({'t': 'in', 'd': 'yes stall-output-line-padding-padding | head -c 20000000; echo done-$((6*7))\r'})
-        deadline = time.time() + 25
+        # Both answer pings (this service drops a silent viewer after 2 s), so only not reading can cost one its place.
+        # The next piece is asked for once the reader has the last, so it is never behind itself, however slow the machine;
+        # 24 MB is well past the 4 MB backlog plus what the kernel holds for a socket.
         viewers = 2
-        while time.time() < deadline:
+        for piece in range(1000, 1060):
+            reader.output.clear()
+            reader.send_json({'t': 'in', 'd': f'yes stall-output-line-padding-padding | head -c 400000; echo piece-$(({piece}+0))\r'})
+            reader.pump_until(lambda c: f'piece-{piece}'.encode() in c.output[-5000:], limit=10 ** 6)
+            reader.pong()
+            with contextlib.suppress(OSError):   # already dropped
+                stalled.pong()
             _, _, payload = self.request('GET', '/terminal/api/session?' + urlencode(sel))
             viewers = payload['session']['viewers']
-            if viewers == 1:
+            if viewers != 2:
                 break
-            time.sleep(0.3)
-        stop.set()
-        drain.join(5)
         self.assertEqual(viewers, 1, 'the stalled viewer was detached and the reading one stayed')
+        reader.output.clear()
+        reader.send_json({'t': 'in', 'd': 'echo still-$((6*7))\r'})
+        reader.wait_output('still-42')
         stalled.close()
         reader.close()
 

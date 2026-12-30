@@ -24,6 +24,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import stat
 import struct
@@ -669,7 +670,6 @@ class Session:
         self.transcript = collections.deque()
         self.transcript_bytes = 0
         self.transcript_dropped = False
-        self.generation = 0
 
     def info(self):
         return {'id': self.id, 'created': int(self.created), 'idle_timeout': self.manager.remove_after,
@@ -713,9 +713,12 @@ class Session:
         env = backend.shell_env()
         self.proc, self.master = spawn_pty(backend.shell_argv(self), cols=self.size[0], rows=self.size[1],
                                            cwd=backend.shell_cwd(self), env=env)
-        self.generation += 1
-        threading.Thread(target=self._read_loop, args=(self.master, self.proc, self.generation),
-                         name=f'bbterm-pty-{self.id}', daemon=True).start()
+        try:
+            fd = os.dup(self.master)
+        except OSError:
+            self._stop_shell()
+            raise
+        threading.Thread(target=self._read_loop, args=(fd, self.proc), name=f'bbterm-pty-{self.id}', daemon=True).start()
 
     def _stop_shell(self):
         proc, master = self.proc, self.master
@@ -736,21 +739,31 @@ class Session:
             except Exception:
                 pass
 
-    def _read_loop(self, master, proc, generation):
-        while True:
-            try:
-                data = os.read(master, 65536)
-            except OSError:
-                data = b''
-            if not data:
-                break
-            self._output(data)
-        with self.lock:
-            if self.generation == generation and self.proc is proc:
-                self._stop_shell()
-                if not self.closed:
-                    self._output(b'\r\n[Shell exited. Press Enter to start a new shell.]\r\n')
-                    self._broadcast({'type': 'exit'})
+    def _read_loop(self, fd, proc):
+        """Pass on what this shell prints. ``fd`` is this thread's own copy of the PTY: a stop closes ``master`` while
+        the thread may be waiting for the lock, and the number can be a web request's socket by the time it reads again."""
+        ready = select.poll()
+        ready.register(fd, select.POLLIN)
+        try:
+            while self.proc is proc:
+                if not ready.poll(1000):   # a job the shell left behind can keep the PTY open and silent after a stop
+                    continue
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    data = b''
+                with self.lock:
+                    if self.proc is not proc:
+                        return   # stopped meanwhile: this is not the new shell's output
+                    if data:
+                        self._output(data)
+                        continue
+                    self._stop_shell()
+                    if not self.closed:
+                        self._output(b'\r\n[Shell exited. Press Enter to start a new shell.]\r\n')
+                        self._broadcast({'type': 'exit'})
+        finally:
+            os.close(fd)
 
     def _output(self, data):
         with self.lock:
@@ -780,8 +793,11 @@ class Session:
                 if self.started and (b'\r' in data or b'\n' in data):
                     self._spawn_shell()
                 return
-            master = self.master
-        write_all(master, data)
+            fd = os.dup(self.master)   # a stop may close master, and its number be reused, before all is written
+        try:
+            write_all(fd, data)
+        finally:
+            os.close(fd)
 
     def resize(self, cols, rows, viewer=None):
         with self.lock:

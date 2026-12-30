@@ -6,6 +6,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright');
+const newTab=require('./new-tab.cjs');
 
 const repo=path.resolve(__dirname,'../..');
 const shots=process.env.PACKETS_SCREENSHOT_DIR;
@@ -152,7 +153,7 @@ test('Packet files switcher: real links, current marker, collapsed groups; old p
   // Ctrl+click opens a packet file in a new tab.
   await page.goto(base+'/'+route('reports','D16/SUBMISSION.md'));
   const link=page.locator('[data-packet-switcher] a.packet-link',{hasText:'REPORT.md'});
-  const [tab]=await Promise.all([context.waitForEvent('page'),link.click({modifiers:['Control']})]);
+  const tab=await newTab(context,()=>link.click({modifiers:['Control']}));
   await tab.waitForURL(/REPORT\.md/,{timeout:15000}); // a new tab starts on about:blank
   assert.equal(reportOf(tab.url()),'D16/REPORT.md');
   await tab.locator('[data-packet-note]').waitFor();

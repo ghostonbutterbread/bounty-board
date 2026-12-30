@@ -51,6 +51,7 @@ import time
 from pathlib import Path
 
 import report_artifacts as ra
+import taxonomy
 import terminal_finished
 import terminal_pty
 import terminal_sandbox as sb
@@ -72,7 +73,9 @@ SPAWN_KINDS = ('claude', 'codex', 'omp', 'opencode')
 SPAWN_NAME_RE = re.compile(r'[a-z][a-z0-9_-]{0,31}')
 SPAWN_PROMPT_MAX = 8 * 1024
 SPAWN_UNSAFE = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\u2028\u2029]')
-WORKSPACE_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}')
+HERDR_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9:_.-]{0,63}')   # a workspace or tab id
+# Words bounty platforms add to a program's folder name: sumsub-mbb-og, paddle-com-public-bug-bounty-program.
+PROGRAM_TAIL_RE = re.compile(r'(.+?)[-_ ]+(?:og|bb|bbp|mbb|vdp|com|public|bug|bounty|program)', re.IGNORECASE)
 CREATE_TIMEOUT = 30
 START_TIMEOUT = 45
 API_TIMEOUT = 3         # seconds for one request on Herdr's API socket
@@ -111,6 +114,30 @@ def _str(value):
     return value if isinstance(value, str) else None
 
 
+def slug(value):
+    return re.sub(r'[^a-z0-9]+', '-', value.lower()).strip('-')
+
+
+def short_program(program):
+    """What a program is called in Herdr: its folder name without the platform's words (sumsub-mbb-og: sumsub)."""
+    while match := PROGRAM_TAIL_RE.fullmatch(program):
+        program = match.group(1)
+    return program
+
+
+def finding_topic(fid, finding):
+    """The tab of an agent on a finding: "D20 XSS", or "D20" when the ledger has no class for it."""
+    finding = finding or {}
+    return f'{fid} {taxonomy.short_class(finding.get("class_name", finding.get("class")))}'.strip()
+
+
+def auto_names(program, what):
+    """Names to try for an agent nobody named: pinterest-d20, then pinterest-d20-2 while that one runs."""
+    base = slug(f'{short_program(program)}-{what}')
+    base = (base if SPAWN_NAME_RE.match(base) else f'agent-{base}')[:25].rstrip('-')
+    return [base, *(f'{base}-{n}' for n in range(2, 6)), f'{base}-{secrets.token_hex(3)}']
+
+
 class Herdr:
     """The subset of the Herdr CLI used here. ``binary`` and ``session`` come from flags."""
 
@@ -119,6 +146,7 @@ class Herdr:
         self.env = env
         self.socket_path = None
         self.focus_lock = threading.Lock()
+        self.place_lock = threading.Lock()
 
     def list_agents(self):
         try:
@@ -246,30 +274,76 @@ class Herdr:
                 raise ConnectError(502, 'not_cleared', 'Herdr still shows this agent as done.')
             return True
 
-    def create_workspace(self, cwd, label):
-        """(workspace_id, pane_id) of a new unfocused workspace whose root pane is a shell."""
-        result, code = self._call(['workspace', 'create', '--cwd', cwd, '--label', label, '--no-focus'], CREATE_TIMEOUT)
-        if code is not None:
-            raise ConnectError(502, 'spawn_failed', 'Herdr could not create a workspace for the agent.')
-        workspace, pane = result.get('workspace'), result.get('root_pane')
-        workspace_id = workspace.get('workspace_id') if isinstance(workspace, dict) else None
-        pane_id = pane.get('pane_id') if isinstance(pane, dict) else None
-        if not (isinstance(workspace_id, str) and WORKSPACE_RE.fullmatch(workspace_id)
-                and isinstance(pane_id, str) and PANE_RE.fullmatch(pane_id)):
-            raise ConnectError(502, 'herdr_failed', 'Herdr returned something unexpected.')
-        return workspace_id, pane_id
+    def _rows(self, group):
+        """``herdr workspace list`` or ``herdr pane list``."""
+        result, code = self._call([group, 'list'], LIST_TIMEOUT)
+        rows = result.get(f'{group}s') if code is None else None
+        if not isinstance(rows, list):
+            raise ConnectError(502, 'herdr_failed', f'Herdr could not list its {group}s.')
+        return [row for row in rows if isinstance(row, dict)]
 
-    def close_workspace(self, workspace_id):
-        """Best effort: remove a workspace this service created when the agent could not start."""
-        if not isinstance(workspace_id, str) or not WORKSPACE_RE.fullmatch(workspace_id):
-            return
+    def find_workspace(self, program):
+        """The workspace Ryu has for a program (its folder), or None: the one with its name, else the first in
+        the sidebar where most panes run in its folder. Labels are typed by hand ("pintrest", "valuve"), and a
+        named workspace can have its panes elsewhere, so neither is enough alone."""
+        folder = os.path.basename(program)
+        names = [slug(folder), slug(short_program(folder))]
+        total, here = {}, {}
+        for pane in self._rows('pane'):
+            where = pane.get('workspace_id')
+            total[where] = total.get(where, 0) + 1
+            if any(_str(pane.get(key)) and '\0' not in pane[key] and inside(os.path.realpath(pane[key]), program)
+                   for key in ('cwd', 'foreground_cwd')):
+                here[where] = here.get(where, 0) + 1
+        best = None
+        for space in self._rows('workspace'):
+            ident, label = space.get('workspace_id'), slug(_str(space.get('label')) or '')
+            if not isinstance(ident, str) or not HERDR_ID_RE.fullmatch(ident):
+                continue
+            rank = names.index(label) if label in names else 2 if here.get(ident, 0) * 2 > total.get(ident, 0) else None
+            if rank is not None and (best is None or rank < best[0]):
+                best = rank, space
+        return best and best[1]
+
+    def open_tab(self, cwd, label, program):
+        """A new unfocused tab ``label`` with a shell in ``cwd``, in the workspace of ``program`` (its folder; made
+        when there is none): {pane_id, tab_id, tab, workspace_id, workspace}, the last of each its label."""
+        with self.place_lock:   # two at once would each make the program's workspace
+            space = self.find_workspace(program)
+            if space is not None:
+                result, code = self._call(['tab', 'create', '--workspace', space['workspace_id'], '--cwd', cwd, '--label', label,
+                                           '--no-focus'], CREATE_TIMEOUT)
+            else:
+                result, code = self._call(['workspace', 'create', '--cwd', cwd, '--label', short_program(os.path.basename(program)),
+                                           '--no-focus'], CREATE_TIMEOUT)
+                space = result.get('workspace') if code is None else None
+            if code is not None:
+                raise ConnectError(502, 'spawn_failed', f'Herdr could not open a tab for the agent ({escape(code)}).')
+            tab, pane = result.get('tab'), result.get('root_pane')
+            ids = [row.get(key) if isinstance(row, dict) else None
+                   for row, key in ((space, 'workspace_id'), (tab, 'tab_id'), (pane, 'pane_id'))]
+            if not all(isinstance(ident, str) and HERDR_ID_RE.fullmatch(ident) for ident in ids):
+                raise ConnectError(502, 'herdr_failed', 'Herdr returned something unexpected.')
+            if tab.get('label') != label:   # a new workspace's first tab is called "1"
+                renamed, code = self._call(['tab', 'rename', ids[1], label], LIST_TIMEOUT)
+                if code is None:
+                    tab = renamed.get('tab') if isinstance(renamed.get('tab'), dict) else tab
+                else:   # only its name: the agent can start all the same, and the answer says what the tab is called
+                    print(f'agent connect: Herdr did not rename tab {ids[1]} ({escape(code)})', file=sys.stderr, flush=True)
+        return {'workspace_id': ids[0], 'workspace': escape(space.get('label')), 'tab_id': ids[1], 'tab': escape(tab.get('label')),
+                'pane_id': ids[2]}
+
+    def close_tab(self, tab_id):
+        """Remove a tab this service opened when its agent could not start; Herdr closes a workspace with its last tab."""
         try:
-            self._call(['workspace', 'close', workspace_id], LIST_TIMEOUT)
-        except ConnectError:
-            pass
+            _, code = self._call(['tab', 'close', tab_id], LIST_TIMEOUT)
+        except ConnectError as error:
+            code = error.code
+        if code is not None:   # the start's own error is what the user gets
+            print(f'agent connect: the empty Herdr tab {tab_id} is still open ({escape(code)})', file=sys.stderr, flush=True)
 
     def start_agent(self, name, kind, pane_id, args=()):
-        """Start a supported interactive agent in the new workspace's shell pane; returns Herdr's AgentInfo.
+        """Start a supported interactive agent in the new tab's shell pane; returns Herdr's AgentInfo.
         ``args`` go to the agent's own command line."""
         extra = ['--', *args] if args else []
         result, code = self._call(['agent', 'start', name, '--kind', kind, '--pane', pane_id, *extra], START_TIMEOUT)
@@ -280,7 +354,7 @@ class Herdr:
                 raise ConnectError(400, 'bad_name', 'That agent name is invalid.')
             if code == 'unsupported_agent_kind':
                 raise ConnectError(400, 'bad_kind', 'Herdr does not support that agent kind.')
-            raise ConnectError(502, 'spawn_failed', 'Herdr could not start the agent in the new workspace.')
+            raise ConnectError(502, 'spawn_failed', 'Herdr could not start the agent in its new tab.')
         agent = result.get('agent')
         if not isinstance(agent, dict) or not isinstance(agent.get('pane_id'), str) or not isinstance(agent.get('terminal_id'), str):
             raise ConnectError(502, 'herdr_failed', 'Herdr returned something unexpected.')
@@ -320,15 +394,8 @@ def clean_author(raw):
     return out if ('id' in out or 'pane_id' in out) else None
 
 
-def report_author(root, sel):
-    """``agent_session`` of the ledger finding this report belongs to (same mapping as the
-    sandbox mount: packet folder, or the finding's recorded report path), or None."""
-    try:
-        mount = sb.resolve_mount(root, sel)
-    except sb.SandboxError:
-        return None
-    if not mount.fid:
-        return None
+def ledger_finding(root, sel, fid):
+    """The lane ledger's finding ``fid``, or None."""
     try:
         lane_fd = ra.open_lane(str(root), sel['family'], sel['program'], sel['lane'])
     except OSError:
@@ -337,10 +404,22 @@ def report_author(root, sel):
         findings = sb._ledger_findings(lane_fd)
     finally:
         os.close(lane_fd)
-    for finding in findings:
-        if finding['fid'] == mount.fid:
-            return clean_author(finding.get('agent_session'))
-    return None
+    return next((finding for finding in findings if finding['fid'] == fid), None)
+
+
+def report_finding(root, sel):
+    """The ledger finding this report belongs to (same mapping as the sandbox mount: packet
+    folder, or the finding's recorded report path), or None."""
+    try:
+        mount = sb.resolve_mount(root, sel)
+    except sb.SandboxError:
+        return None
+    return ledger_finding(root, sel, mount.fid) if mount.fid else None
+
+
+def report_author(root, sel):
+    """``agent_session`` of the finding this report belongs to, or None."""
+    return clean_author((report_finding(root, sel) or {}).get('agent_session'))
 
 
 class ConnectSession:
@@ -430,7 +509,7 @@ class ConnectHub:
         return None
 
     def _spawn_location(self, body):
-        """(cwd, lane): a report's finding packet folder, or a lane folder inside --root."""
+        """(cwd, lane, topic): a report's finding packet folder and "D20 XSS", or a lane folder inside --root and None."""
         if 'selector' in body:
             try:
                 sel = sb.clean_selector(body['selector'])
@@ -441,7 +520,7 @@ class ConnectHub:
             if not mount.still_valid():
                 raise ConnectError(409, 'report_gone', 'The report folder moved or changed. Refresh and try again.')
             lane = os.path.join(self.root, sel['family'], sel['program'], sel['lane'])
-            return mount.path, lane
+            return mount.path, lane, finding_topic(mount.fid, ledger_finding(self.root, sel, mount.fid)) if mount.fid else None
         lane = body.get('lane')
         if (not isinstance(lane, dict) or set(lane) != {'family', 'program', 'lane'}
                 or any(not isinstance(lane.get(k), str) for k in ('family', 'program', 'lane'))):
@@ -456,11 +535,30 @@ class ConnectHub:
             raise ConnectError(404, 'lane_not_found', 'That lane folder was not found.') from None
         os.close(fd)
         path = os.path.join(self.root, family, program, lane_name)
-        return path, path
+        return path, path, None
+
+    def _open_agent(self, kind, folder, lane, topic, name=None, args=()):
+        """Start an agent in ``folder``, in a new tab of its program's Herdr workspace: (row, name, the tab).
+        The tab is called what Ryu typed, else after the finding ("D20 XSS"), else after the agent."""
+        program = os.path.dirname(lane)
+        names = [name] if name else auto_names(os.path.basename(program), topic.split()[0] if topic else kind)
+        tab = self.herdr.open_tab(folder, name or topic or kind, program)
+        try:
+            for name in names:
+                try:
+                    started = self.herdr.start_agent(name, kind, tab['pane_id'], args)
+                    break
+                except ConnectError as error:
+                    if error.code != 'agent_name_taken' or name == names[-1]:
+                        raise
+        except BaseException:
+            self.herdr.close_tab(tab['tab_id'])
+            raise
+        return self._row(started, lane=lane) or self._row(started), name, tab
 
     def spawn(self, body):
-        """POST /api/agents/spawn: create a Herdr workspace in a report's finding folder or a lane folder and
-        start an agent there (no sandbox). terminal_service enforces the client IP allowlist before this runs."""
+        """POST /api/agents/spawn: start an agent (no sandbox) in a report's finding folder or a lane folder, in a
+        tab of the program's Herdr workspace. terminal_service enforces the client IP allowlist before this runs."""
         if not self.enabled:
             raise ConnectError(409, 'agent_connect_disabled', 'Agent connect is off (start the terminal service with --agent-connect).')
         if self.herdr is None:
@@ -473,9 +571,7 @@ class ConnectHub:
         if not isinstance(kind, str) or kind not in SPAWN_KINDS:
             raise ConnectError(400, 'bad_kind', 'Pick claude, codex, omp or opencode.')
         name = body.get('name')
-        if name is None:
-            name = f'board-{kind}-{secrets.token_hex(3)}'
-        elif not isinstance(name, str) or not SPAWN_NAME_RE.fullmatch(name):
+        if name is not None and (not isinstance(name, str) or not SPAWN_NAME_RE.fullmatch(name)):
             raise ConnectError(400, 'bad_name', 'A name is 1-32 lowercase letters, digits, dashes or underscores, starting with a letter.')
         prompt = body.get('prompt')
         if prompt is not None:
@@ -489,13 +585,8 @@ class ConnectHub:
                 raise ConnectError(400, 'bad_prompt', 'The first prompt is longer than 8 KiB.')
             if SPAWN_UNSAFE.search(prompt):
                 raise ConnectError(400, 'unsafe_chars', 'The first prompt contains control or invisible characters.')
-        folder, lane = self._spawn_location(body)
-        workspace_id, pane_id = self.herdr.create_workspace(folder, name)
-        try:
-            started = self.herdr.start_agent(name, kind, pane_id)
-        except BaseException:
-            self.herdr.close_workspace(workspace_id)
-            raise
+        folder, lane, topic = self._spawn_location(body)
+        item, name, tab = self._open_agent(kind, folder, lane, topic, name)
         prompted, warning = False, None
         if prompt is not None:
             try:
@@ -503,8 +594,8 @@ class ConnectHub:
                 prompted = True
             except ConnectError as error:
                 warning = f'The agent started, but the first prompt was not sent: {error.message}'
-        item = self._row(started, lane=lane) or self._row(started)
-        return {'agent': item, 'name': name, 'workspace_id': workspace_id, 'prompted': prompted, 'warning': warning}
+        return {'agent': item, 'name': name, 'workspace_id': tab['workspace_id'], 'workspace': tab['workspace'], 'tab': tab['tab'],
+                'prompted': prompted, 'warning': warning}
 
     # -- the agent that wrote a report, after it closed --------------------------------
     def _writer(self, sel):
@@ -532,7 +623,7 @@ class ConnectHub:
 
     def resume_writer(self, body):
         """POST /api/agents/resume {selector}: open the conversation of the agent that wrote this report again
-        (``claude --resume``) in a new Herdr workspace, in the folder it ran in. No prompt is sent."""
+        (``claude --resume``) in a tab of the program's Herdr workspace, in the folder it ran in. No prompt is sent."""
         if not self.enabled or self.herdr is None:
             raise ConnectError(409, 'agent_connect_disabled', 'Agent connect is off (start the terminal service with --agent-connect).')
         if not isinstance(body, dict) or set(body) != {'selector'}:
@@ -553,15 +644,10 @@ class ConnectHub:
             cwd = None
         if cwd is None:
             raise ConnectError(409, 'folder_gone', 'The folder that agent ran in is gone, so its conversation cannot be continued.')
-        name = f'board-claude-{secrets.token_hex(3)}'
-        workspace_id, pane_id = self.herdr.create_workspace(cwd, name)
-        try:
-            started = self.herdr.start_agent(name, 'claude', pane_id, ['--resume', ref])
-        except BaseException:
-            self.herdr.close_workspace(workspace_id)
-            raise
-        lane = os.path.join(self.root, sel['family'], sel['program'], sel['lane'])
-        return {'agent': self._row(started, lane=lane) or self._row(started), 'name': name, 'workspace_id': workspace_id}
+        finding = report_finding(self.root, sel)
+        item, name, tab = self._open_agent('claude', cwd, os.path.join(self.root, sel['family'], sel['program'], sel['lane']),
+                                           finding_topic(finding['fid'], finding) if finding else None, args=['--resume', ref])
+        return {'agent': item, 'name': name, 'workspace_id': tab['workspace_id'], 'workspace': tab['workspace'], 'tab': tab['tab']}
 
     # -- listing -----------------------------------------------------------------------
     def _relative(self, path):

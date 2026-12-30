@@ -7,6 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const {spawn} = require('node:child_process');
 const {chromium} = require('playwright');
+const newTab = require('./new-tab.cjs');
 
 const repo = path.resolve(__dirname, '../..');
 const ACME = encodeURIComponent('web_bounty/acme-cloud');
@@ -49,8 +50,7 @@ async function waitReport(page, id) {
 }
 // A modified click on a link opens a new tab; returns the new page once its report is open.
 async function openedInNewTab(context, action, id) {
-  const [popup] = await Promise.all([context.waitForEvent('page'), action()]);
-  popup.setDefaultTimeout(10000);
+  const popup = await newTab(context, action);
   await popup.waitForLoadState('domcontentloaded');
   if (id) await waitReport(popup, id);
   return popup;
@@ -356,8 +356,7 @@ test('Recent view: 7-day default, every filter round-trips through the URL with 
   assert.equal(hashOf(remembered), '#/recent?within=all&program=web_bounty%2Facme-cloud&program=web_bounty%2Fglobex&lane=web&order=oldest&nav=1');
   await remembered.close();
   // Middle-click on the sidebar item opens the same filtered view in a new tab.
-  const [popup] = await Promise.all([context.waitForEvent('page'), page.locator('.nav a[data-view="recent"]').click({button: 'middle'})]);
-  popup.setDefaultTimeout(10000);
+  const popup = await newTab(context, () => page.locator('.nav a[data-view="recent"]').click({button: 'middle'}));
   await recentSettled(popup, FULL_ROWS);
   assert.equal(hashOf(popup), FULL);
   await popup.close();
@@ -431,38 +430,32 @@ test('Sidebar items and section tabs are links: correct hrefs, modified clicks o
   await page.waitForFunction(want => location.hash === want, `#/programs/${ACME}/web/coverage`);
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.section), 'coverage');
   // Ctrl+click and middle click on tabs open new pages on that section; this page stays.
-  const [ctrlTab] = await Promise.all([context.waitForEvent('page'), tab('Findings').click({modifiers: ['Control']})]);
-  ctrlTab.setDefaultTimeout(10000);
+  const ctrlTab = await newTab(context, () => tab('Findings').click({modifiers: ['Control']}));
   await ctrlTab.locator('.workspace-nav a[data-section="findings"][aria-current="page"]').waitFor();
   assert.equal(hashOf(ctrlTab), `#/programs/${ACME}/web/findings`);
   await ctrlTab.locator('tr[data-finding-id="AC-1"]').waitFor();
   await ctrlTab.close();
-  const [midTab] = await Promise.all([context.waitForEvent('page'), tab('Gadgets').click({button: 'middle'})]);
-  midTab.setDefaultTimeout(10000);
+  const midTab = await newTab(context, () => tab('Gadgets').click({button: 'middle'}));
   await midTab.locator('.workspace-nav a[data-section="gadgets"][aria-current="page"]').waitFor();
   await midTab.close();
   assert.equal(hashOf(page), `#/programs/${ACME}/web/coverage`);
   // Sidebar: modified clicks open new pages on the right view.
-  const [dash] = await Promise.all([context.waitForEvent('page'), nav('Dashboard').click({modifiers: ['Control']})]);
-  dash.setDefaultTimeout(10000);
+  const dash = await newTab(context, () => nav('Dashboard').click({modifiers: ['Control']}));
   await dash.getByRole('heading', {name: 'Portfolio overview'}).waitFor();
   assert.equal(hashOf(dash), '#/dashboard');
   await dash.close();
-  const [recent] = await Promise.all([context.waitForEvent('page'), nav('Recent reports').click({button: 'middle'})]);
-  recent.setDefaultTimeout(10000);
+  const recent = await newTab(context, () => nav('Recent reports').click({button: 'middle'}));
   await recent.getByRole('heading', {name: 'Recent reports', level: 1}).waitFor();
   await recentSettled(recent, ['Globex SQLi report', 'Stored XSS report', 'Initech APK notes', 'Invoice IDOR report']);
   await recent.close();
-  const [prog] = await Promise.all([context.waitForEvent('page'), nav('Programs').click({modifiers: ['Control']})]);
-  prog.setDefaultTimeout(10000);
+  const prog = await newTab(context, () => nav('Programs').click({modifiers: ['Control']}));
   await prog.locator('.workspace-nav a[data-section="coverage"][aria-current="page"]').waitFor();
   assert.equal(await prog.getByRole('heading', {level: 1}).innerText(), 'acme-cloud');
   await prog.close();
   // Recently used programs in the sidebar are links too.
   const side = page.locator('#recent-programs a[data-recent-program="web_bounty/acme-cloud"]');
   assert.equal(await side.getAttribute('href'), `#/programs/${ACME}/web/coverage`);
-  const [sideTab] = await Promise.all([context.waitForEvent('page'), side.click({modifiers: ['Control']})]);
-  sideTab.setDefaultTimeout(10000);
+  const sideTab = await newTab(context, () => side.click({modifiers: ['Control']}));
   await sideTab.locator('.workspace-nav a[data-section="coverage"][aria-current="page"]').waitFor();
   await sideTab.close();
   // Plain clicks on sidebar items stay in-app.

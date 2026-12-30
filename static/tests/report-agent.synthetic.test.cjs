@@ -1113,7 +1113,9 @@ test('spawn non-sandbox agents: report popover in the report folder, Agents page
     const laneReal=fs.realpathSync(lane), packet=fs.realpathSync(path.join(lane,'reports','D1-sqli-login'));
     const argvs=()=>fs.readFileSync(herdr_log,'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.argv).map(e=>e.argv);
     let log=argvs();
-    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','workspace','create','--cwd',packet,'--label','spawned-helper','--no-focus'])),'workspace create in the report folder');
+    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','workspace','create','--cwd',packet,'--label','synthetic-term','--no-focus'])),'the program\'s workspace, in the report folder');
+    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','tab','rename','w2:t1','spawned-helper'])),'a typed name names the tab');
+    await page.locator('#toasts .toast').filter({hasText:'Agent spawned in Herdr: synthetic-term, tab spawned-helper.'}).waitFor({timeout:5000});
     assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','agent','start','spawned-helper','--kind','omp','--pane','w2:p1'])),'agent start');
     assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','agent','prompt','spawned-helper','Review the report'])),'first prompt');
     // The spawned agent is listed for this report and can be connected again. The slider stays where it was put.
@@ -1135,11 +1137,11 @@ test('spawn non-sandbox agents: report popover in the report folder, Agents page
     for(const t of ['light','dark']){await theme(page,t);await page.waitForTimeout(150);await shot(page,`agents-page-spawn-${t}`,page.locator('#agents-host'));}
     await theme(page,'light');
     await page.locator('[data-ag-spawn-form] [data-ag-spawn]').click();
-    const row=page.locator('[data-ag-herdr-row="term_s3"]');
+    const row=page.locator('[data-ag-herdr-row="term_s2_2"]');
     await row.waitFor({timeout:15000});
     assert.match(await row.textContent(),/Codex/);
     log=argvs();
-    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','workspace','create','--cwd',laneReal,'--label','lane-helper','--no-focus'])),'workspace create in the lane folder');
+    assert.ok(log.some(a=>JSON.stringify(a)===JSON.stringify(['--session','test-session','tab','create','--workspace','w2','--cwd',laneReal,'--label','lane-helper','--no-focus'])),'a tab beside it, in the lane folder');
     assert.equal(await page.locator('[data-ag-spawn-form]').count(),0,'the form closes after a spawn');
     // The same slider here: on, it picks a report and starts its sandbox agent without a prompt.
     await page.locator('[data-ag-spawn-open]').click();

@@ -4,6 +4,7 @@ Uses the test-only LocalBackend (plain bash in the folder); the real Docker
 sandbox is exercised in test_terminal_docker.py.
 """
 import email.message
+import fcntl
 import json
 import os
 import shutil
@@ -786,6 +787,60 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(viewer2.controls[0]['event'], 'recreated_idle')
         self.manager.detach(again, viewer2)
         self.manager.detach(again, viewer2)  # double detach is harmless
+
+
+
+class ShellFileReuseTests(unittest.TestCase):
+    """A stopped shell's reader must not read the file that got the PTY's number next: after a reset that was a web
+    request, which then hung for 10 s while its headers showed up in the sandbox's terminal."""
+
+    def setUp(self):
+        self.base = fx.tmp_base('fd-reuse')
+        self.manager = sb.SessionManager(fx.make_root(self.base), sb.LocalBackend(self.base / 'local'), reap_interval=0,
+                                         min_free_memory=0)
+
+    def tearDown(self):
+        self.manager.close()
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def test_a_stopped_shell_reads_nothing_more(self):
+        session = self.manager.attach(fx.selector(), FakeViewer())
+        deadline = time.monotonic() + 10
+        while not session.scrollback and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(session.scrollback, 'the shell showed its prompt')
+        theirs, ours = os.pipe()
+        copies = [theirs, ours]
+        try:
+            with session.lock:
+                number = session.master
+                os.write(number, b'echo late\r')
+                time.sleep(0.5)            # the reader has some of that and waits for the lock
+                session._stop_shell()
+                copies.append(fcntl.fcntl(theirs, fcntl.F_DUPFD, number))
+                self.assertEqual(copies[-1], number, 'the number is in use again')
+                os.write(ours, b'POST /someone-else')
+                session.clear_output()
+            time.sleep(0.5)
+            self.assertNotIn(b'someone-else', session.scrollback)
+            self.assertNotIn(b'late', session.scrollback, 'nor does the old shell print into the new one')
+            os.set_blocking(theirs, False)
+            self.assertEqual(os.read(theirs, 100), b'POST /someone-else', 'its owner still gets it')
+        finally:
+            for fd in copies:
+                os.close(fd)
+
+    def test_the_reader_ends_with_its_shell(self):
+        def readers():
+            return [t for t in threading.enumerate() if t.name == f'bbterm-pty-{session.id}']
+        session = self.manager.attach(fx.selector(), FakeViewer())
+        self.assertEqual(len(readers()), 1)
+        with session.lock:
+            session._stop_shell()
+        deadline = time.monotonic() + 10
+        while readers() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(readers(), [])
 
 
 if __name__ == '__main__':

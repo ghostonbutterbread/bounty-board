@@ -7,6 +7,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {spawn}=require('node:child_process');
 const {chromium}=require('playwright');
+const newTab=require('./new-tab.cjs');
 
 const repo=path.resolve(__dirname,'../..');
 const shots=process.env.TERMINAL_SCREENSHOT_DIR;
@@ -174,7 +175,8 @@ test('drawer connects; play, Run and checks work; nothing reaches the Markdown o
     // Screenshots: drawer open with play/check controls.
     await sideBySide(page);
     await bar(page,1).locator('[data-term-run]').click();
-    await waitScreen(page,l=>l.some(x=>/^(ls poc\.py)?poc\.py$/.test(x.trim())),'ls output'); // on one line when typed before the fresh shell was ready
+    // The output, on whatever line: Run sends this screen's size first, and bash redraws its prompt over the line it is on when that lands with Enter.
+    await waitScreen(page,l=>l.some(x=>/(?<!ls )poc\.py/.test(x)),'ls output');
     await theme(page,'light');await page.waitForTimeout(300);await shot(page,'report-terminal-light.png');
     await theme(page,'dark');await page.waitForTimeout(300);await shot(page,'report-terminal-dark.png');
     assert.deepEqual([...page.errors,...other.errors],[]);
@@ -787,7 +789,7 @@ test('settings page: sidebar link, tab title, persistence, live apply across tab
     await card.locator('.settings-note').filter({hasText:'Settings are saved on the Board server.'}).waitFor();
     for(const name of ['Copy on select','Ctrl+C copies a selection','Ctrl+V pastes'])assert.equal(await page.getByRole('switch',{name}).isChecked(),true,name);
     // Middle click opens Settings in a new tab (a real link).
-    const [popup]=await Promise.all([page.context().waitForEvent('page'),link.click({button:'middle'})]);
+    const popup=await newTab(page.context(),()=>link.click({button:'middle'}));
     await popup.waitForURL(/#\/settings$/,{timeout:15000}); // a new tab starts on about:blank
     await popup.close();
     // A registered section renders inside the Terminal card, after the built-in controls; re-registering replaces it.

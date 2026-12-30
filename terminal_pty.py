@@ -164,10 +164,13 @@ class PtyFanout:
 
     def write(self, data):
         with self.lock:
-            master = self.master if self.running else None
-        if master is None:
-            return
-        sb.write_all(master, data)
+            if self.master is None or not self.running:
+                return
+            fd = os.dup(self.master)   # the reader may close master, and its number be reused, before all is written
+        try:
+            sb.write_all(fd, data)
+        finally:
+            os.close(fd)
 
     def resize(self, cols, rows, viewer=None):
         """One size for every viewer: the last one asked for. The pages decide when to ask (terminal-size.js)."""

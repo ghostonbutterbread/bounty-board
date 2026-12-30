@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "notes": "Single source of truth for display-time class and severity normalization. Consumed by taxonomy.py and static/modules/taxonomy.js. Raw values are never rewritten. Rules are tried in order; the first match is primary and later matching categories are reported as alternates. Patterns run against the normalized label: lowercase, every run of non-alphanumeric characters replaced by one space. Keep patterns to the common subset of Python re and JavaScript RegExp (no lookbehind, no named groups, no inline flags).",
+  "notes": "Single source of truth for display-time class and severity normalization. Consumed by taxonomy.py and static/modules/taxonomy.js. Raw values are never rewritten. Rules are tried in order; the first match is primary and later matching categories are reported as alternates. `short` is the name in a tab (a subclass without one uses its category's). Patterns run against the normalized label: lowercase, every run of non-alphanumeric characters replaced by one space. Keep patterns to the common subset of Python re and JavaScript RegExp (no lookbehind, no named groups, no inline flags).",
   "severity": {
     "canonical": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"],
     "passthrough": ["EXCEPTIONAL"],
@@ -12,74 +12,74 @@
   "unclassified": {"id": "unclassified", "label": "Unclassified"},
   "junk": ["", "unknown", "novel", "none", "n a", "na", "tbd", "todo", "other", "misc", "short vulnerability label", "vulnerability class", "class", "type"],
   "categories": [
-    {"id": "broken_access_control", "label": "Broken Access Control", "subclasses": [
-      {"id": "idor", "label": "IDOR / object-level"},
-      {"id": "privilege_escalation", "label": "Privilege escalation"},
+    {"id": "broken_access_control", "label": "Broken Access Control", "short": "access control", "subclasses": [
+      {"id": "idor", "label": "IDOR / object-level", "short": "IDOR"},
+      {"id": "privilege_escalation", "label": "Privilege escalation", "short": "privesc"},
       {"id": "missing_authorization", "label": "Missing or bypassable authorization"}]},
-    {"id": "authentication_session", "label": "Authentication and Session", "subclasses": [
+    {"id": "authentication_session", "label": "Authentication and Session", "short": "auth", "subclasses": [
       {"id": "broken_authentication", "label": "Broken authentication"},
       {"id": "missing_authentication", "label": "Missing authentication"},
-      {"id": "account_takeover", "label": "Account takeover / password reset"},
-      {"id": "oauth", "label": "OAuth / SSO"},
-      {"id": "mfa", "label": "MFA"},
-      {"id": "session_management", "label": "Session management"},
-      {"id": "token_jwt", "label": "Token / JWT"},
-      {"id": "brute_force", "label": "Brute force / rate limiting"},
-      {"id": "enumeration", "label": "Account enumeration"}]},
-    {"id": "xss", "label": "Cross-Site Scripting", "subclasses": [
+      {"id": "account_takeover", "label": "Account takeover / password reset", "short": "ATO"},
+      {"id": "oauth", "label": "OAuth / SSO", "short": "OAuth"},
+      {"id": "mfa", "label": "MFA", "short": "MFA"},
+      {"id": "session_management", "label": "Session management", "short": "session"},
+      {"id": "token_jwt", "label": "Token / JWT", "short": "JWT"},
+      {"id": "brute_force", "label": "Brute force / rate limiting", "short": "rate limit"},
+      {"id": "enumeration", "label": "Account enumeration", "short": "enumeration"}]},
+    {"id": "xss", "label": "Cross-Site Scripting", "short": "XSS", "subclasses": [
       {"id": "stored", "label": "Stored"},
       {"id": "reflected", "label": "Reflected"},
       {"id": "dom", "label": "DOM-based"},
       {"id": "other", "label": "Unspecified"}]},
-    {"id": "server_injection", "label": "Server-Side Injection", "subclasses": [
-      {"id": "sqli", "label": "SQL injection"},
-      {"id": "ssti", "label": "Template injection"},
-      {"id": "command", "label": "Command injection"},
-      {"id": "xxe", "label": "XXE"},
+    {"id": "server_injection", "label": "Server-Side Injection", "short": "injection", "subclasses": [
+      {"id": "sqli", "label": "SQL injection", "short": "SQLi"},
+      {"id": "ssti", "label": "Template injection", "short": "SSTI"},
+      {"id": "command", "label": "Command injection", "short": "command injection"},
+      {"id": "xxe", "label": "XXE", "short": "XXE"},
       {"id": "parameter", "label": "Parameter injection"},
       {"id": "input_validation", "label": "Input validation"}]},
-    {"id": "client_injection", "label": "Client-Side Injection", "subclasses": [
-      {"id": "prototype_pollution", "label": "Prototype pollution"},
-      {"id": "css", "label": "CSS injection"},
-      {"id": "csv_formula", "label": "CSV formula injection"}]},
-    {"id": "rce", "label": "Remote Code Execution", "subclasses": [
+    {"id": "client_injection", "label": "Client-Side Injection", "short": "client injection", "subclasses": [
+      {"id": "prototype_pollution", "label": "Prototype pollution", "short": "prototype pollution"},
+      {"id": "css", "label": "CSS injection", "short": "CSS injection"},
+      {"id": "csv_formula", "label": "CSV formula injection", "short": "CSV injection"}]},
+    {"id": "rce", "label": "Remote Code Execution", "short": "RCE", "subclasses": [
       {"id": "deserialization", "label": "Unsafe deserialization"},
       {"id": "ai_agent", "label": "Via AI agent or sandbox"},
       {"id": "exec_sink", "label": "Exec sink reachability"},
       {"id": "other", "label": "Other / unspecified"}]},
-    {"id": "ssrf", "label": "Server-Side Request Forgery", "subclasses": [
+    {"id": "ssrf", "label": "Server-Side Request Forgery", "short": "SSRF", "subclasses": [
       {"id": "other", "label": "Unspecified"}]},
-    {"id": "sensitive_data_exposure", "label": "Sensitive Data Exposure", "subclasses": [
+    {"id": "sensitive_data_exposure", "label": "Sensitive Data Exposure", "short": "info leak", "subclasses": [
       {"id": "information_disclosure", "label": "Information disclosure"},
-      {"id": "secrets", "label": "Secrets / hardcoded credentials"},
-      {"id": "source_disclosure", "label": "Source or config disclosure"}]},
-    {"id": "misconfiguration", "label": "Security Misconfiguration", "subclasses": [
-      {"id": "cors", "label": "CORS"},
-      {"id": "security_control_bypass", "label": "Security control bypass"},
-      {"id": "subdomain_takeover", "label": "Subdomain takeover / dangling DNS"},
+      {"id": "secrets", "label": "Secrets / hardcoded credentials", "short": "secrets"},
+      {"id": "source_disclosure", "label": "Source or config disclosure", "short": "source leak"}]},
+    {"id": "misconfiguration", "label": "Security Misconfiguration", "short": "misconfig", "subclasses": [
+      {"id": "cors", "label": "CORS", "short": "CORS"},
+      {"id": "security_control_bypass", "label": "Security control bypass", "short": "control bypass"},
+      {"id": "subdomain_takeover", "label": "Subdomain takeover / dangling DNS", "short": "subdomain takeover"},
       {"id": "error_handling", "label": "Error handling"},
       {"id": "environment", "label": "Environment confusion"}]},
-    {"id": "business_logic", "label": "Business Logic", "subclasses": [
-      {"id": "race_condition", "label": "Race condition"},
-      {"id": "payment", "label": "Payment / value"},
+    {"id": "business_logic", "label": "Business Logic", "short": "logic", "subclasses": [
+      {"id": "race_condition", "label": "Race condition", "short": "race"},
+      {"id": "payment", "label": "Payment / value", "short": "payment"},
       {"id": "other", "label": "Workflow / other"}]},
-    {"id": "csrf", "label": "CSRF", "subclasses": [{"id": "other", "label": "Unspecified"}]},
-    {"id": "open_redirect", "label": "Open Redirect", "subclasses": [{"id": "other", "label": "Unspecified"}]},
-    {"id": "file_handling", "label": "File Handling", "subclasses": [
-      {"id": "path_traversal", "label": "Path traversal / LFI"},
-      {"id": "upload", "label": "File upload"}]},
-    {"id": "app_integration", "label": "Insecure Application Integration", "subclasses": [
-      {"id": "ipc", "label": "IPC / RPC bridge"},
-      {"id": "deeplink_protocol", "label": "Deep link / custom protocol"},
-      {"id": "webview_native", "label": "WebView / native module"},
-      {"id": "debug_surface", "label": "Debug surface"},
+    {"id": "csrf", "label": "CSRF", "short": "CSRF", "subclasses": [{"id": "other", "label": "Unspecified"}]},
+    {"id": "open_redirect", "label": "Open Redirect", "short": "open redirect", "subclasses": [{"id": "other", "label": "Unspecified"}]},
+    {"id": "file_handling", "label": "File Handling", "short": "files", "subclasses": [
+      {"id": "path_traversal", "label": "Path traversal / LFI", "short": "path traversal"},
+      {"id": "upload", "label": "File upload", "short": "upload"}]},
+    {"id": "app_integration", "label": "Insecure Application Integration", "short": "app integration", "subclasses": [
+      {"id": "ipc", "label": "IPC / RPC bridge", "short": "IPC"},
+      {"id": "deeplink_protocol", "label": "Deep link / custom protocol", "short": "deep link"},
+      {"id": "webview_native", "label": "WebView / native module", "short": "WebView"},
+      {"id": "debug_surface", "label": "Debug surface", "short": "debug surface"},
       {"id": "other", "label": "Other"}]},
-    {"id": "memory_safety", "label": "Memory Safety", "subclasses": [{"id": "other", "label": "Unspecified"}]},
-    {"id": "ai_security", "label": "AI Feature Security", "subclasses": [
-      {"id": "prompt_injection", "label": "Prompt injection"},
-      {"id": "indirect_prompt_injection", "label": "Indirect prompt injection"},
-      {"id": "agent_tool_abuse", "label": "Agent / tool abuse"}]},
-    {"id": "denial_of_service", "label": "Denial of Service", "subclasses": [{"id": "other", "label": "Unspecified"}]}
+    {"id": "memory_safety", "label": "Memory Safety", "short": "memory", "subclasses": [{"id": "other", "label": "Unspecified"}]},
+    {"id": "ai_security", "label": "AI Feature Security", "short": "AI", "subclasses": [
+      {"id": "prompt_injection", "label": "Prompt injection", "short": "prompt injection"},
+      {"id": "indirect_prompt_injection", "label": "Indirect prompt injection", "short": "indirect prompt injection"},
+      {"id": "agent_tool_abuse", "label": "Agent / tool abuse", "short": "tool abuse"}]},
+    {"id": "denial_of_service", "label": "Denial of Service", "short": "DoS", "subclasses": [{"id": "other", "label": "Unspecified"}]}
   ],
   "aliases": {
     "ato": "authentication_session/account_takeover",
