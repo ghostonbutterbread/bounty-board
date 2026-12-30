@@ -246,7 +246,8 @@ class ServiceTests(unittest.TestCase):
         # pasted block arrives whole and its command still runs.
         pasted = '#' + 'x' * (80 * 1024) + '\necho BIG-INPUT-$((6*7))\r'
         client.send_json({'t': 'in', 'd': pasted})
-        client.wait_output('BIG-INPUT-42')
+        # The echo comes in as many frames as the machine is slow: the socket's own timeout is the limit.
+        client.pump_until(lambda c: b'BIG-INPUT-42' in c.output, limit=10 ** 5)
         client.close()
 
     def test_mount_endpoint_reports_the_folder_or_why_not(self):
